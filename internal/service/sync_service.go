@@ -55,7 +55,8 @@ type SyncService struct {
 	lock        *snapshot.GraphLock
 	publisher   events.EventPublisher        // 事件写入端（Channel 或 Kafka 实现）
 	consumer    events.EventConsumer         // 事件消费端（与 publisher 共享底层通道）
-	syncLogRepo repository.SyncLogRepository // V2-07: 同步日志（可为 nil）
+	syncLogRepo repository.SyncLogRepository     // V2-07: 同步日志（可为 nil）
+	snapshotMgr *snapshot.SnapshotManager        // V2-21: FullSync 后自动导出快照（可为 nil）
 }
 
 // SyncOption SyncService 选项函数。
@@ -65,6 +66,14 @@ type SyncOption func(*SyncService)
 func WithSyncLogRepository(repo repository.SyncLogRepository) SyncOption {
 	return func(s *SyncService) {
 		s.syncLogRepo = repo
+	}
+}
+
+// WithSnapshotManager 注入 SnapshotManager，FullSync 完成后自动导出快照。
+// 未注入时为 nil，FullSync 跳过快照导出。
+func WithSnapshotManager(mgr *snapshot.SnapshotManager) SyncOption {
+	return func(s *SyncService) {
+		s.snapshotMgr = mgr
 	}
 }
 
@@ -187,6 +196,16 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 
 	// V2-07: 记录同步日志
 	s.recordSyncLog(ctx, "full", "success", result, start, nil)
+
+	// V2-21: FullSync 完成后自动导出快照（snapshotMgr 为 nil 时跳过）
+	if s.snapshotMgr != nil {
+		snapshotName := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
+		if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations); snapErr != nil {
+			slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
+		} else {
+			slog.Info("snapshot created after fullsync", "snapshot", snapshotName)
+		}
+	}
 
 	return result, nil
 }

@@ -4,6 +4,7 @@ package snapshot
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
@@ -45,6 +46,11 @@ type yamlRelsDoc struct {
 // exportToYAML 将快照数据导出为 YAML 多文档文件。
 // 文件包含三个 YAML 文档: SnapshotMeta → Nodes → Relations。
 func exportToYAML(filePath string, meta SnapshotMeta, nodes []assembler.Node, rels []assembler.Relation) error {
+	// 确保父目录存在
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return fmt.Errorf("create snapshot dir: %w", err)
+	}
+
 	f, err := os.Create(filePath)
 	if err != nil {
 		return fmt.Errorf("create yaml file: %w", err)

@@ -291,6 +291,74 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta Snapsh
 	return meta, nil
 }
 
+// CreateFromData 从内存数据直接创建快照（不查询 GraphDB）。
+// 调用者（如 FullSync）必须已持有 GraphLock，本方法不加锁。
+// 复用 exportToYAML + cache + repo + cleanupExpired 逻辑，与 Create 一致。
+func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation) (meta SnapshotMeta, err error) {
+	// V2-16: OpenTelemetry 手动 Span
+	tracer := otel.Tracer(observability.TracerName)
+	ctx, span := tracer.Start(ctx, "snapshot.create_from_data",
+		trace.WithAttributes(attribute.String("snapshot.name", name)),
+	)
+	defer span.End()
+
+	// V1-18: 审计日志 — 无论成功失败都记录
+	defer func() { //nolint:contextcheck // defer 闭包中无法传递 ctx
+		sm.auditLog.Record(AuditEntry{
+			Action:   "create_from_data",
+			Snapshot: name,
+			Actor:    "system",
+			Detail:   fmt.Sprintf("nodes=%d, rels=%d", meta.NodeCount, meta.RelCount),
+			Error:    errStr(err),
+		})
+		// V2-15: Prometheus 指标上报
+		if err != nil {
+			observability.SnapshotOperationsTotal.WithLabelValues("create", "error").Inc()
+		} else {
+			observability.SnapshotOperationsTotal.WithLabelValues("create", "success").Inc()
+			observability.SnapshotCount.Inc()
+		}
+	}()
+
+	filePath := filepath.Join(sm.snapDir, name+".yaml")
+	meta = SnapshotMeta{
+		Name:      name,
+		CreatedAt: time.Now(),
+		NodeCount: len(nodes),
+		RelCount:  len(rels),
+		FilePath:  filePath,
+	}
+
+	if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
+		return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
+	}
+
+	// 写入缓存
+	sm.cacheMu.Lock()
+	sm.metaCache[meta.Name] = meta
+	sm.cacheReady = true
+	sm.cacheMu.Unlock()
+
+	// V2-06: 同步写入 Repository
+	if sm.repo != nil {
+		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
+			Name:      meta.Name,
+			CreatedAt: meta.CreatedAt,
+			NodeCount: meta.NodeCount,
+			RelCount:  meta.RelCount,
+			FilePath:  meta.FilePath,
+			Status:    "active",
+		}); repoErr != nil {
+			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
+		}
+	}
+
+	// V1-20: Create 后触发 TTL 过期清理
+	sm.cleanupExpired(ctx)
+
+	return meta, nil
+}
+
 // List 列出所有 YAML 归档快照的元数据。
 // V2-06: 优先从 Repository 读取；失败或 nil 时降级到 metaCache/warmCache。
 func (sm *SnapshotManager) List(ctx context.Context) ([]SnapshotMeta, error) {

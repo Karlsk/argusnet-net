@@ -214,6 +214,22 @@ func main() {
 		}
 	}
 
+	// 7.0 初始化 SnapshotManager（先于 SyncService，用于 FullSync 后自动导出快照）
+	var snapOpts []snapshot.Option
+	if pgPool != nil {
+		snapOpts = append(snapOpts, snapshot.WithSnapshotRepository(
+			repository.NewPGSnapshotRepository(pgPool),
+		))
+		snapOpts = append(snapOpts, snapshot.WithAuditRepository(
+			repository.NewPGAuditLogRepository(pgPool),
+		))
+		slog.Info("postgresql snapshot + audit repository enabled")
+	}
+	snapMgr := snapshot.NewSnapshotManager(
+		gdb, lock, cfg.Snapshot.Dir, cfg.Snapshot.MaxActive, snapOpts...,
+	)
+	snapMgr.SetRetentionDays(cfg.Snapshot.RetentionDays) // V1-20: TTL 保留策略
+
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
 	if pgPool != nil {
@@ -221,6 +237,7 @@ func main() {
 			repository.NewPGSyncLogRepository(pgPool),
 		))
 	}
+	syncOpts = append(syncOpts, service.WithSnapshotManager(snapMgr))
 	syncSvc := service.NewSyncService(
 		connRegistry, norm, asm, gdb, lock, publisher, consumer, syncOpts...,
 	)
@@ -264,23 +281,7 @@ func main() {
 		}
 	}
 
-	// 8. 初始化 SnapshotManager
-	var snapOpts []snapshot.Option
-	if pgPool != nil {
-		snapOpts = append(snapOpts, snapshot.WithSnapshotRepository(
-			repository.NewPGSnapshotRepository(pgPool),
-		))
-		snapOpts = append(snapOpts, snapshot.WithAuditRepository(
-			repository.NewPGAuditLogRepository(pgPool),
-		))
-		slog.Info("postgresql snapshot + audit repository enabled")
-	}
-	snapMgr := snapshot.NewSnapshotManager(
-		gdb, lock, cfg.Snapshot.Dir, cfg.Snapshot.MaxActive, snapOpts...,
-	)
-	snapMgr.SetRetentionDays(cfg.Snapshot.RetentionDays) // V1-20: TTL 保留策略
-
-	// 9. 初始化 AnalysisService 和 SnapshotService
+	// 8. 初始化 AnalysisService 和 SnapshotService
 	analysisSvc := service.NewAnalysisService(gdb, lock)
 	snapshotSvc := service.NewSnapshotService(snapMgr)
 
