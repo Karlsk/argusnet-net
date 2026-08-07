@@ -117,6 +117,16 @@ make docker-up    # 启动 Neo4j + App
 make docker-down  # 停止所有服务
 ```
 
+### 5. 启动前端（可选）
+
+```bash
+cd web
+npm install
+npm run dev       # 开发模式，默认 http://localhost:5173
+```
+
+前端基于 React + TypeScript + Vite，对接后端 MCP Streamable HTTP API（`localhost:8080`）。
+
 ## 配置说明
 
 ### 全局配置 (`configs/config.yaml`)

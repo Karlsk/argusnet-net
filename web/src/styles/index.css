@@ -1,0 +1,294 @@
+/* ============================================================
+ * Network Digital Twin — 全局样式
+ * 暗色主题 + 科技感配色
+ * ============================================================ */
+
+/* ---------- CSS 变量 ---------- */
+:root {
+  /* 主色调 — 科技蓝 */
+  --color-primary: #1677ff;
+  --color-primary-hover: #4096ff;
+  --color-primary-bg: rgba(22, 119, 255, 0.08);
+
+  /* 背景层次 — 暗色默认 */
+  --bg-base: #0a0e1a;
+  --bg-elevated: #111827;
+  --bg-surface: #1a2332;
+  --bg-card: linear-gradient(135deg, #141e30 0%, #1a2740 100%);
+
+  /* 文本 */
+  --text-primary: #e8eaed;
+  --text-secondary: #9ca3af;
+  --text-tertiary: #6b7280;
+
+  /* 边框 */
+  --border-color: rgba(255, 255, 255, 0.06);
+  --border-glow: rgba(22, 119, 255, 0.3);
+
+  /* 节点着色 — 实体类型 */
+  --node-device: #3b82f6;
+  --node-interface: #10b981;
+  --node-link: #f59e0b;
+  --node-isis: #8b5cf6;
+  --node-bgp: #ec4899;
+  --node-alarm: #ef4444;
+  --node-vpn: #06b6d4;
+  --node-tunnel: #f97316;
+  --node-slice: #84cc16;
+  --node-default: #6b7280;
+
+  /* 阴影 */
+  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.3), 0 1px 4px rgba(0, 0, 0, 0.2);
+  --shadow-glow: 0 0 20px rgba(22, 119, 255, 0.15);
+
+  /* 圆角 */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+
+  /* 过渡 */
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s ease;
+}
+
+/* ---------- 浅色主题覆盖 ---------- */
+[data-theme='light'] {
+  --bg-base: #f5f7fa;
+  --bg-elevated: #ffffff;
+  --bg-surface: #f0f2f5;
+  --bg-card: linear-gradient(135deg, #f8fafc 0%, #e8edf3 100%);
+
+  --text-primary: #1f2937;
+  --text-secondary: #6b7280;
+  --text-tertiary: #9ca3af;
+
+  --border-color: rgba(0, 0, 0, 0.06);
+  --border-glow: rgba(22, 119, 255, 0.3);
+
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-glow: 0 0 16px rgba(22, 119, 255, 0.1);
+}
+
+/* ---------- 全局重置 ---------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'Helvetica Neue', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: var(--bg-base);
+  color: var(--text-primary);
+}
+
+/* ---------- 滚动条定制 ---------- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* ---------- 统计卡片 ---------- */
+.stat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-card);
+  transition: all var(--transition-normal);
+  position: relative;
+  overflow: hidden;
+}
+
+.stat-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--color-primary), transparent);
+  opacity: 0;
+  transition: opacity var(--transition-normal);
+}
+
+.stat-card:hover {
+  border-color: var(--border-glow);
+  box-shadow: var(--shadow-card), var(--shadow-glow);
+  transform: translateY(-2px);
+}
+
+.stat-card:hover::before {
+  opacity: 1;
+}
+
+.stat-card .stat-value {
+  font-size: 36px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #e8eaed, #9ca3af);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  line-height: 1.2;
+}
+
+.stat-card .stat-label {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-top: 8px;
+}
+
+.stat-card .stat-icon {
+  font-size: 28px;
+  opacity: 0.6;
+  position: absolute;
+  top: 20px;
+  right: 24px;
+}
+
+/* ---------- Cytoscape 容器 ---------- */
+.cytoscape-container {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+}
+
+/* ---------- 页面内容区域 ---------- */
+.page-content {
+  padding: 24px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.page-title {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ---------- 状态指示灯 ---------- */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.status-dot.online {
+  background: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.5);
+}
+
+.status-dot.offline {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);
+}
+
+/* ---------- 工具栏 ---------- */
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  margin-bottom: 16px;
+}
+
+/* ---------- 属性面板 ---------- */
+.property-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.property-panel .property-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.property-panel .property-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.property-panel .property-key {
+  color: var(--text-secondary);
+  font-size: 13px;
+  flex-shrink: 0;
+  margin-right: 12px;
+}
+
+.property-panel .property-value {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  text-align: right;
+  word-break: break-all;
+}
+
+/* ---------- Ant Design 主题覆盖 ---------- */
+.ant-layout {
+  background: var(--bg-base) !important;
+}
+
+.ant-layout-sider {
+  background: var(--bg-elevated) !important;
+  border-right: 1px solid var(--border-color) !important;
+}
+
+.ant-table {
+  background: transparent !important;
+}
+
+.ant-table-thead > tr > th {
+  background: var(--bg-surface) !important;
+  border-bottom-color: var(--border-color) !important;
+}
+
+.ant-modal-content {
+  background: var(--bg-elevated) !important;
+}
