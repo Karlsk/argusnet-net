@@ -67,6 +67,16 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		desSecretKey = "9mng65v8jf4lxn93nabf981m" // 默认密钥
 	}
 
+	slog.Info("NewControllerClient parsed config",
+		"name", name,
+		"username", username,
+		"password_len", len(password),
+		"device_id", deviceID,
+		"token_url", tokenURL,
+		"base_url", baseURL,
+		"cfg_keys", mapKeys(cfg),
+	)
+
 	return &ControllerClient{
 		http:         client,
 		name:         name,
@@ -78,6 +88,15 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		desSecretKey: desSecretKey,
 		cacheTTL:     5 * time.Minute,
 	}
+}
+
+// mapKeys 返回 map 的所有 key，用于调试日志。
+func mapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 // ──────────────────────────────

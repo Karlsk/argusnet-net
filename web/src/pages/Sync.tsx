@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Button, Card, Row, Col, Statistic, Space, message, Alert } from 'antd';
+import { useState, useEffect } from 'react';
+import { Button, Card, Row, Col, Statistic, Space, message, Alert, Table, Tag, Tooltip, Modal } from 'antd';
 import {
   SyncOutlined,
   CheckCircleOutlined,
@@ -7,31 +7,166 @@ import {
   ClockCircleOutlined,
   NodeIndexOutlined,
   ApartmentOutlined,
+  HistoryOutlined,
+  CloseCircleOutlined,
 } from '@ant-design/icons';
-import { triggerFullSync } from '../api/sync';
+import { triggerFullSync, fetchSyncLogs, type SyncLog } from '../api/sync';
 import type { SyncResultData } from '../api/types';
 
 export default function Sync() {
   const [syncing, setSyncing] = useState(false);
   const [result, setResult] = useState<SyncResultData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  
+  // 日志列表状态
+  const [logs, setLogs] = useState<SyncLog[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const handleSync = async () => {
-    setSyncing(true);
-    setError(null);
-    setResult(null);
+  const loadLogs = async () => {
+    setLoadingLogs(true);
     try {
-      const data = await triggerFullSync();
-      setResult(data);
-      message.success('全量同步完成');
+      const data = await fetchSyncLogs(20); // 默认加载最近20条
+      setLogs(data);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '未知错误';
-      setError(msg);
-      message.error(`同步失败：${msg}`);
+      // 避免阻塞主流程，仅控制台输出
+      console.error('Failed to load sync logs', err);
     } finally {
-      setSyncing(false);
+      setLoadingLogs(false);
     }
   };
+
+  useEffect(() => {
+    loadLogs();
+  }, []);
+
+  const handleSync = () => {
+    Modal.confirm({
+      title: '确认执行全量同步？',
+      content: '此操作将清除当前图数据库中的所有数据并从 Connector 重新拉取。同步期间会持有写锁，阻塞增量同步和快照恢复。',
+      okText: '确认同步',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setSyncing(true);
+        setError(null);
+        setResult(null);
+        try {
+          const data = await triggerFullSync();
+          setResult(data);
+          message.success('全量同步完成');
+          loadLogs();
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : '未知错误';
+          setError(msg);
+          message.error(`同步失败：${msg}`);
+          loadLogs();
+        } finally {
+          setSyncing(false);
+        }
+      },
+    });
+  };
+
+  // 格式化时间字符串
+  const formatTime = (timeStr: string) => {
+    if (!timeStr) return '-';
+    try {
+      const date = new Date(timeStr);
+      return date.toLocaleString('zh-CN', { hour12: false });
+    } catch {
+      return timeStr;
+    }
+  };
+
+  // Table 列定义
+  const columns = [
+    {
+      title: '状态',
+      dataIndex: 'Status',
+      key: 'Status',
+      render: (status: string, record: SyncLog) => {
+        if (status === 'success') {
+          if (record.ErrorMessage) {
+            return (
+              <Tooltip
+                overlayStyle={{ maxWidth: '600px' }}
+                title={
+                  <div style={{ whiteSpace: 'pre-line', fontSize: '13px' }}>
+                    {record.ErrorMessage}
+                  </div>
+                }
+              >
+                <Tag color="warning" style={{ cursor: 'pointer' }}>
+                  PARTIAL <WarningOutlined />
+                </Tag>
+              </Tooltip>
+            );
+          }
+          return <Tag color="success">SUCCESS</Tag>;
+        }
+        return (
+          <Tooltip
+            overlayStyle={{ maxWidth: '600px' }}
+            title={
+              <div style={{ whiteSpace: 'pre-line', fontSize: '13px' }}>
+                {record.ErrorMessage || '未记录详细报错'}
+              </div>
+            }
+          >
+            <Tag color="error" style={{ cursor: 'pointer' }}>
+              FAILED <CloseCircleOutlined />
+            </Tag>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: '类型',
+      dataIndex: 'SyncType',
+      key: 'SyncType',
+      render: (type: string) => {
+        return type === 'full' ? (
+          <Tag color="blue">全量同步</Tag>
+        ) : (
+          <Tag color="cyan">增量同步</Tag>
+        );
+      },
+    },
+    {
+      title: '节点创建',
+      dataIndex: 'NodesCreated',
+      key: 'NodesCreated',
+      render: (val: number) => <span style={{ color: val > 0 ? '#3b82f6' : 'inherit' }}>+{val}</span>,
+    },
+    {
+      title: '关系创建',
+      dataIndex: 'RelationsCreated',
+      key: 'RelationsCreated',
+      render: (val: number) => <span style={{ color: val > 0 ? '#10b981' : 'inherit' }}>+{val}</span>,
+    },
+    {
+      title: '跳过孤儿边',
+      dataIndex: 'OrphanEdges',
+      key: 'OrphanEdges',
+      render: (val: number) => (
+        <span style={{ color: val > 0 ? '#f59e0b' : 'inherit', fontWeight: val > 0 ? 'bold' : 'normal' }}>
+          {val}
+        </span>
+      ),
+    },
+    {
+      title: '耗时',
+      dataIndex: 'DurationMs',
+      key: 'DurationMs',
+      render: (val: number) => `${val}ms`,
+    },
+    {
+      title: '执行时间',
+      dataIndex: 'StartedAt',
+      key: 'StartedAt',
+      render: (val: string) => formatTime(val),
+    },
+  ];
 
   return (
     <div className="page-content">
@@ -39,7 +174,7 @@ export default function Sync() {
         <h1 className="page-title">同步控制</h1>
       </div>
 
-      <Space direction="vertical" size="large" style={{ width: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', width: '100%' }}>
         {/* 同步操作卡片 */}
         <div className="stat-card">
           <h3 style={{ color: 'var(--text-primary)', marginBottom: 8, fontSize: 16, fontWeight: 600 }}>
@@ -73,13 +208,13 @@ export default function Sync() {
           />
         )}
 
-        {/* 同步结果 */}
+        {/* 联调单次结果 */}
         {result && (
           <Card
             title={
               <Space>
                 <CheckCircleOutlined style={{ color: '#10b981' }} />
-                <span style={{ color: 'var(--text-primary)' }}>同步结果</span>
+                <span style={{ color: 'var(--text-primary)' }}>本次同步统计</span>
               </Space>
             }
             style={{
@@ -130,7 +265,35 @@ export default function Sync() {
             </Row>
           </Card>
         )}
-      </Space>
+
+        {/* 同步历史日志 Table */}
+        <Card
+          title={
+            <Space style={{ color: 'var(--text-primary)' }}>
+              <HistoryOutlined />
+              <span>同步历史日志</span>
+            </Space>
+          }
+          style={{
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-color)',
+          }}
+          styles={{
+            header: {
+              borderBottom: '1px solid var(--border-color)',
+            },
+          }}
+        >
+          <Table
+            dataSource={logs}
+            columns={columns}
+            rowKey={(record) => record.ID || record.StartedAt}
+            loading={loadingLogs}
+            pagination={{ pageSize: 10, showSizeChanger: false }}
+            locale={{ emptyText: '暂无同步历史日志记录' }}
+          />
+        </Card>
+      </div>
     </div>
   );
 }

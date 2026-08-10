@@ -213,7 +213,12 @@ export default function Snapshots() {
         columns={columns}
         rowKey="name"
         loading={loading}
-        pagination={false}
+        pagination={{
+          pageSize: 10,
+          showSizeChanger: true,
+          pageSizeOptions: ['5', '10', '20', '50'],
+          showTotal: (total) => `共 ${total} 个快照`,
+        }}
         size="middle"
         style={{ background: 'transparent' }}
       />

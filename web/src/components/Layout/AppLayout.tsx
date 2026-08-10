@@ -7,6 +7,7 @@ import {
   SyncOutlined,
   SunOutlined,
   MoonOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -35,6 +36,11 @@ const menuItems = [
     key: '/sync',
     icon: <SyncOutlined />,
     label: '同步控制',
+  },
+  {
+    key: '/settings',
+    icon: <SettingOutlined />,
+    label: '系统设置',
   },
 ];
 

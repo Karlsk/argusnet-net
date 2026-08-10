@@ -35,14 +35,14 @@ func NewServer() *Server {
 
 	// 全局中间件链：Recovery → CORS → RequestID → Logger → Tracing → Metrics → RateLimit → CircuitBreaker
 	engine.Use(
-		gin.Recovery(),                               // panic 恢复
-		middleware.CORS(),                            // 跨域
-		middleware.RequestID(),                       // 请求 ID
-		middleware.Logger(),                          // 请求日志
-		middleware.Tracing(),                         // OpenTelemetry 追踪
-		middleware.Metrics(),                         // Prometheus 指标
-		middleware.RateLimit(100, 200),               // 限流
-		middleware.CircuitBreaker(5, 30*time.Second), // 熔断
+		gin.Recovery(),               // panic 恢复
+		middleware.CORS(),            // 跨域
+		middleware.RequestID(),       // 请求 ID
+		middleware.Logger(),          // 请求日志
+		middleware.Tracing(),         // OpenTelemetry 追踪
+		middleware.Metrics(),         // Prometheus 指标
+		middleware.RateLimit(),       // 动态限流
+		middleware.CircuitBreaker(),  // 动态熔断
 	)
 
 	// /metrics 端点（Prometheus 抓取）
@@ -66,10 +66,12 @@ func (s *Server) V1() *gin.RouterGroup { return s.router }
 
 // HandlerDeps 注入 Service 层依赖。
 type HandlerDeps struct {
-	SyncSvc     *service.SyncService
-	SnapshotSvc *service.SnapshotService
-	AnalysisSvc *service.AnalysisService
-	DeviceSvc   *service.DeviceService
+	SyncSvc      *service.SyncService
+	SnapshotSvc  *service.SnapshotService
+	AnalysisSvc  *service.AnalysisService
+	DeviceSvc    *service.DeviceService
+	ConfigMgr    *service.ConfigManager
+	ConnectorSvc *service.ConnectorService
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -87,11 +89,23 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	snapshotH := handlers.NewSnapshotHandler(deps.SnapshotSvc)
 	topologyH := handlers.NewTopologyHandler(deps.AnalysisSvc, deps.DeviceSvc)
 	deviceH := handlers.NewDeviceHandler(deps.DeviceSvc)
+	configH := handlers.NewConfigHandler(deps.ConfigMgr)
+	connectorH := handlers.NewConnectorHandler(deps.ConnectorSvc)
 
 	// V1 API 路由
+	// Config
+	s.router.GET("/config", configH.GetConfig)
+	s.router.POST("/config", configH.SaveConfig)
+
+	// Connector
+	s.router.GET("/connectors", connectorH.ListConnectors)
+	s.router.PUT("/connectors/:name", connectorH.UpdateConnector)
+	s.router.POST("/connectors/:name/test", connectorH.TestConnector)
+
 	// Sync
 	s.router.POST("/sync", syncH.FullSync)
 	s.router.POST("/sync/webhook", syncH.Webhook)
+	s.router.GET("/sync/logs", syncH.GetSyncLogs)
 
 	// Snapshot
 	s.router.GET("/snapshot", snapshotH.ListSnapshots)

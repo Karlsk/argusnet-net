@@ -1,8 +1,8 @@
 # 服务全局配置
 neo4j:
-  uri: "bolt://172.17.1.224:7687"
+  uri: "bolt://localhost:7687"
   user: "neo4j"
-  password: "password123"
+  password: "dms123!!"
   default_db: "neo4j"
 
 server:
@@ -11,21 +11,21 @@ server:
 snapshot:
   dir: "snapshots"
   max_active: 5
-  retention_days: 30  # 0 = 不自动清理
+  retention_days: 30 # 0 = 不自动清理
 
 schema:
   ontology_dir: "ontology"
 
 channel:
-  buffer_size: 100        # EventBus Channel 模式缓冲区大小
+  buffer_size: 100 # EventBus Channel 模式缓冲区大小
 
 # ==================== 数据源层 (DataSource Layer) ====================
 # 负责从外部系统接收数据变更事件
 # 支持两种数据源：Webhook（HTTP 回调）和 Kafka（消息队列）
 kafka:
-  enabled: false                      # V1 兼容默认关闭，需外部 Kafka 可用时启用
+  enabled: false # V1 兼容默认关闭，需外部 Kafka 可用时启用
   brokers: ["172.17.1.224:9092"]
-  topic: "external-sync-events"       # 外部事件 Topic（DataSource 层）
+  topic: "external-sync-events" # 外部事件 Topic（DataSource 层）
   group_id: "network-twin"
 
 # ==================== 事件总线层 (EventBus Layer) ====================
@@ -33,18 +33,18 @@ kafka:
 # 支持两种实现："channel"（内存）和 "kafka"（持久化）
 # Fallback 机制仅作用于 EventBus 层：当 mode=kafka 且 Kafka 不可用时自动降级到 channel
 event_bus:
-  mode: "channel"                     # V1 兼容默认 Channel 模式（内存），"kafka" = 持久化
+  mode: "channel" # V1 兼容默认 Channel 模式（内存），"kafka" = 持久化
   kafka:
     brokers: ["172.17.1.224:9092"]
-    topic: "internal-sync-events"     # 内部事件 Topic（EventBus 层）
+    topic: "internal-sync-events" # 内部事件 Topic（EventBus 层）
     group_id: "network-twin"
 
 # ==================== PostgreSQL 元数据存储 ====================
 # V2: 结构化元数据持久化（快照记录、同步历史、连接器配置、审计日志、Schema版本）
 # enabled=false 时不初始化连接，不影响现有功能
 postgres:
-  enabled: false                        # V2 默认关闭
-  url: "postgres://twin:twin@localhost:5432/twin?sslmode=disable"
+  enabled: true # V2 默认关闭
+  url: "postgres://postgres:123456@localhost:5432/testdb?sslmode=disable"
   max_conns: 10
   min_conns: 2
 
@@ -52,5 +52,5 @@ postgres:
 # V2-16: OpenTelemetry 分布式追踪 + Prometheus 指标
 # otel_endpoint 为空时使用 Noop Tracer，零开销，向后兼容 V1
 observability:
-  otel_endpoint: ""                       # OTLP Collector 地址，空 = Noop
-  service_name: "network-digital-twin"    # 服务名称（用于 Span 资源标签）
+  otel_endpoint: "" # OTLP Collector 地址，空 = Noop
+  service_name: "network-digital-twin" # 服务名称（用于 Span 资源标签）

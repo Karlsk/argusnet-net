@@ -128,6 +128,20 @@ func (c *HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 	// 注入认证头
 	c.applyAuth(req)
 
+	// // 快照请求体用于失败时日志输出，同时设置 GetBody 让重试可重建 body
+	// var reqBodySnapshot string
+	// if req.Body != nil && req.Body != http.NoBody {
+	// 	bodyBytes, readErr := io.ReadAll(req.Body)
+	// 	req.Body.Close()
+	// 	if readErr == nil {
+	// 		reqBodySnapshot = string(bodyBytes)
+	// 		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	// 		req.GetBody = func() (io.ReadCloser, error) {
+	// 			return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+	// 		}
+	// 	}
+	// }
+
 	var lastResp *http.Response
 	var lastErr error
 
@@ -178,6 +192,7 @@ func (c *HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 				"url", req.URL.String(),
 				"status", resp.StatusCode,
 				"attempt", attempt+1,
+				//"body", reqBodySnapshot,
 			)
 			continue
 		}

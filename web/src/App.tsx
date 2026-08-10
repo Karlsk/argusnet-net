@@ -4,6 +4,7 @@ import Dashboard from './pages/Dashboard';
 import Topology from './pages/Topology';
 import Snapshots from './pages/Snapshots';
 import Sync from './pages/Sync';
+import Settings from './pages/Settings';
 
 export default function App() {
   return (
@@ -14,6 +15,7 @@ export default function App() {
           <Route path="/topology" element={<Topology />} />
           <Route path="/snapshots" element={<Snapshots />} />
           <Route path="/sync" element={<Sync />} />
+          <Route path="/settings" element={<Settings />} />
         </Route>
       </Routes>
     </BrowserRouter>

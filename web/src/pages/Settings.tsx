@@ -1,0 +1,709 @@
+import { useState, useEffect } from 'react';
+import {
+  Tabs,
+  Form,
+  InputNumber,
+  Switch,
+  Button,
+  Card,
+  message,
+  Spin,
+  Space,
+  Select,
+  Table,
+  Tag,
+  Modal,
+  Input,
+  Row,
+  Col,
+} from 'antd';
+import {
+  SettingOutlined,
+  SyncOutlined,
+  CameraOutlined,
+  SafetyCertificateOutlined,
+  CheckCircleOutlined,
+  CloudServerOutlined,
+  EditOutlined,
+  LinkOutlined,
+} from '@ant-design/icons';
+import { fetchSystemConfig, saveSystemConfig, type SystemConfig } from '../api/config';
+import { fetchConnectors, updateConnector, testConnector, type ConnectorItem } from '../api/connector';
+
+export default function Settings() {
+  const [form] = Form.useForm();
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // 连接器配置相关状态
+  const [connectors, setConnectors] = useState<ConnectorItem[]>([]);
+  const [loadingConnectors, setLoadingConnectors] = useState(false);
+  const [editConnModalOpen, setEditConnModalOpen] = useState(false);
+  const [editingConnector, setEditingConnector] = useState<ConnectorItem | null>(null);
+  const [connForm] = Form.useForm();
+  const [testingConn, setTestingConn] = useState(false);
+  const [savingConn, setSavingConn] = useState(false);
+  const [activeTab, setActiveTab] = useState('sync');
+
+  const loadConfig = async () => {
+    setLoading(true);
+    try {
+      const cfg = await fetchSystemConfig();
+      form.setFieldsValue({
+        ...cfg,
+        sync_interval_mins: Math.round(parseDurationToMins(cfg.sync_interval)),
+      });
+    } catch (err: unknown) {
+      message.error(`加载配置失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadConnectors = async () => {
+    setLoadingConnectors(true);
+    try {
+      const data = await fetchConnectors();
+      setConnectors(data);
+    } catch (err: unknown) {
+      message.error(`加载连接器失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setLoadingConnectors(false);
+    }
+  };
+
+  useEffect(() => {
+    loadConfig();
+    loadConnectors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onFinish = async (values: any) => {
+    setSaving(true);
+    try {
+      const payload: SystemConfig = {
+        ...values,
+        sync_interval: `${values.sync_interval_mins}m`,
+      };
+      await saveSystemConfig(payload);
+      message.success('系统设置已更新并实时生效');
+      loadConfig();
+    } catch (err: unknown) {
+      message.error(`保存失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // 简易 Duration 解析器
+  const parseDurationToMins = (dur: string): number => {
+    if (!dur) return 60;
+    const match = dur.match(/^(\d+)h/);
+    if (match) {
+      return parseInt(match[1], 10) * 60;
+    }
+    const matchMin = dur.match(/^(\d+)m/);
+    if (matchMin) {
+      return parseInt(matchMin[1], 10);
+    }
+    return 60;
+  };
+
+  // ---------------------------------------------------------------------------
+  // 连接器配置 Modal 控制交互逻辑
+  // ---------------------------------------------------------------------------
+  const openEditConnector = (record: ConnectorItem) => {
+    setEditingConnector(record);
+    
+    // 平铺连接器的 config JSON 属性，以填充到 form item
+    const formVals: Record<string, any> = {
+      priority: record.priority,
+      entity_types: record.entity_types,
+    };
+    
+    if (record.config) {
+      // 提取 auth 属性或类型特定配置填充表单
+      const configObj = record.config;
+      for (const k in configObj) {
+        if (k === 'auth') {
+          formVals.auth_type = configObj.auth?.type || 'none';
+          formVals.token = configObj.auth?.token || '';
+          // username/password 优先从 config 根层级读取；auth 中的值仅作兼容旧数据兜底
+          if (formVals.username == null) formVals.username = configObj.auth?.username || '';
+          if (formVals.password == null) formVals.password = configObj.auth?.password || '';
+        } else {
+          formVals[k] = configObj[k];
+        }
+      }
+    }
+    
+    connForm.setFieldsValue(formVals);
+    setEditConnModalOpen(true);
+  };
+
+  const handleTestConnection = async () => {
+    if (!editingConnector) return;
+    setTestingConn(true);
+    try {
+      const vals = await connForm.validateFields();
+      
+      // 组装 config JSON
+      const configObj: Record<string, any> = {};
+      const isController = editingConnector?.type === 'controller';
+      for (const k in vals) {
+        if (k !== 'priority' && k !== 'entity_types' && !['auth_type', 'token'].includes(k)) {
+          // Controller 的 username/password 是 OAuth 令牌参数，留在 config 根层级
+          if (!isController && (k === 'username' || k === 'password')) {
+            continue;
+          }
+          configObj[k] = vals[k];
+        }
+      }
+      
+      // 组装 auth
+      if (vals.auth_type && vals.auth_type !== 'none') {
+        const authObj: Record<string, any> = { type: vals.auth_type };
+        if (vals.token) authObj.token = vals.token;
+        // non-controller 类型才把 username/password 放入 auth（HTTP Basic Auth）
+        if (!isController) {
+          if (vals.username) authObj.username = vals.username;
+          if (vals.password) authObj.password = vals.password;
+        }
+        configObj.auth = authObj;
+      }
+
+      await testConnector(editingConnector.name, {
+        type: editingConnector.type,
+        config: configObj,
+        entity_types: vals.entity_types,
+      });
+      message.success(`数据源 "${editingConnector.name}" 测试连接成功！`);
+      loadConnectors(); // 刷新以获取最新状态和 last_ping
+    } catch (err: unknown) {
+      message.error(`测试连接失败：${err instanceof Error ? err.message : '请检查输入字段'}`);
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleSaveConnector = async () => {
+    if (!editingConnector) return;
+    setSavingConn(true);
+    try {
+      const vals = await connForm.validateFields();
+      
+      // 组装 config JSON
+      const configObj: Record<string, any> = {};
+      const isController = editingConnector?.type === 'controller';
+      for (const k in vals) {
+        if (k !== 'priority' && k !== 'entity_types' && !['auth_type', 'token'].includes(k)) {
+          // Controller 的 username/password 是 OAuth 令牌参数，留在 config 根层级
+          if (!isController && (k === 'username' || k === 'password')) {
+            continue;
+          }
+          configObj[k] = vals[k];
+        }
+      }
+      
+      // 组装 auth
+      if (vals.auth_type && vals.auth_type !== 'none') {
+        const authObj: Record<string, any> = { type: vals.auth_type };
+        if (vals.token) authObj.token = vals.token;
+        // non-controller 类型才把 username/password 放入 auth（HTTP Basic Auth）
+        if (!isController) {
+          if (vals.username) authObj.username = vals.username;
+          if (vals.password) authObj.password = vals.password;
+        }
+        configObj.auth = authObj;
+      }
+
+      await updateConnector(editingConnector.name, {
+        config: configObj,
+        entity_types: vals.entity_types,
+        priority: vals.priority || 0,
+      });
+
+      message.success(`连接器 "${editingConnector.name}" 配置更新并实时热重载生效`);
+      setEditConnModalOpen(false);
+      setEditingConnector(null);
+      loadConnectors();
+    } catch (err: unknown) {
+      message.error(`保存失败：${err instanceof Error ? err.message : '请检查输入字段'}`);
+    } finally {
+      setSavingConn(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // UI 元素及 Tab 定义
+  // ---------------------------------------------------------------------------
+  const connectorColumns = [
+    {
+      title: '连接器名称',
+      dataIndex: 'name',
+      key: 'name',
+      render: (name: string) => <strong style={{ color: 'var(--text-primary)' }}>{name}</strong>,
+    },
+    {
+      title: '类型',
+      dataIndex: 'type',
+      key: 'type',
+      width: 120,
+      render: (type: string) => {
+        const color = type === 'controller' ? 'purple' : type === 'mock' ? 'default' : 'blue';
+        return <Tag color={color}>{type.toUpperCase()}</Tag>;
+      },
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 120,
+      render: (status: string) => {
+        if (status === 'active') {
+          return <Tag color="success">ACTIVE</Tag>;
+        }
+        return <Tag color="error">ERROR</Tag>;
+      },
+    },
+    {
+      title: '上次连接测试',
+      dataIndex: 'last_ping',
+      key: 'last_ping',
+      render: (t: string) => t || <span style={{ color: 'var(--text-secondary)' }}>-</span>,
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 120,
+      render: (_: any, record: ConnectorItem) => (
+        <Button
+          type="link"
+          icon={<EditOutlined />}
+          onClick={() => openEditConnector(record)}
+        >
+          配置
+        </Button>
+      ),
+    },
+  ];
+
+  const tabItems = [
+    {
+      key: 'sync',
+      label: (
+        <span>
+          <SyncOutlined />
+          同步调度
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <Card
+          bordered={false}
+          style={{ background: 'transparent' }}
+          title={
+            <span style={{ color: 'var(--text-primary)' }}>
+              全量/增量同步参数
+            </span>
+          }
+        >
+          <Form.Item
+            name="sync_enabled"
+            label="定时全量同步"
+            valuePropName="checked"
+            extra="开启后系统将在后台自动定期执行全量数据拉取与覆盖写入"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name="sync_interval_mins"
+            label="同步周期 (分钟)"
+            rules={[{ required: true, message: '请输入同步周期' }]}
+            extra="设置自动同步执行的间隔，推荐不低于 10 分钟"
+          >
+            <InputNumber min={10} max={1440} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="event_bus_mode"
+            label="事件总线模式"
+            rules={[{ required: true }]}
+            extra="Channel 为纯内存模式，Kafka 为高可靠持久化管道。注意：修改此模式需要手动重启后端服务进程才能正式生效。"
+          >
+            <Select style={{ width: 200 }}>
+              <Select.Option value="channel">Channel (内存)</Select.Option>
+              <Select.Option value="kafka">Kafka (持久层)</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item
+            name="channel_buffer"
+            label="Webhook 队列容量"
+            rules={[{ required: true }]}
+            extra="Webhook 接收缓冲区队列上限，满时会返回 503 限流状态"
+          >
+            <InputNumber min={10} max={1000} style={{ width: 150 }} />
+          </Form.Item>
+        </Card>
+      ),
+    },
+    {
+      key: 'snapshot',
+      label: (
+        <span>
+          <CameraOutlined />
+          快照生命周期
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <Card
+          bordered={false}
+          style={{ background: 'transparent' }}
+          title={
+            <span style={{ color: 'var(--text-primary)' }}>
+              快照与逻辑 DB 策略
+            </span>
+          }
+        >
+          <Form.Item
+            name="snapshot_retention_days"
+            label="快照保留天数 (TTL)"
+            rules={[{ required: true }]}
+            extra="超出此天数的快照将被定期自动物理擦除。设置为 0 时表示永久保留"
+          >
+            <InputNumber min={0} max={365} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="snapshot_max_active"
+            label="最大活跃 DB 缓存"
+            rules={[{ required: true }]}
+            extra="内存中最多同时挂载的 Neo4j 活跃逻辑库上限，超出后走 LRU 淘汰机制"
+          >
+            <InputNumber min={1} max={20} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="auto_checkpoint"
+            label="自动 Checkpoint"
+            valuePropName="checked"
+            extra="全量同步成功后是否立即自动创建一份快照归档备份"
+          >
+            <Switch />
+          </Form.Item>
+        </Card>
+      ),
+    },
+    {
+      key: 'security',
+      label: (
+        <span>
+          <SafetyCertificateOutlined />
+          安全与限流
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <Card
+          bordered={false}
+          style={{ background: 'transparent' }}
+          title={
+            <span style={{ color: 'var(--text-primary)' }}>
+              网关限流与故障熔断
+            </span>
+          }
+        >
+          <Form.Item
+            name="rate_limit_rps"
+            label="API 最大限制速率 (RPS)"
+            rules={[{ required: true }]}
+            extra="每秒令牌桶生成的 API 请求令牌速率上限"
+          >
+            <InputNumber min={1} max={1000} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="rate_limit_burst"
+            label="最大突发请求数"
+            rules={[{ required: true }]}
+            extra="限流令牌桶的最大令牌囤积容量上限"
+          >
+            <InputNumber min={1} max={2000} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="cb_failure_threshold"
+            label="熔断触发阈值 (连续错误)"
+            rules={[{ required: true }]}
+            extra="API 连续出现 5xx 错误达到此限度时自动熔断拉闸"
+          >
+            <InputNumber min={1} max={50} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="cb_cooldown_seconds"
+            label="熔断冷却期 (秒)"
+            rules={[{ required: true }]}
+            extra="熔断器拉闸断路后，进入半开状态重新探测前的休眠秒数"
+          >
+            <InputNumber min={5} max={600} style={{ width: 150 }} />
+          </Form.Item>
+        </Card>
+      ),
+    },
+    {
+      key: 'connectors',
+      label: (
+        <span>
+          <CloudServerOutlined />
+          连接器对接
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <Card
+          bordered={false}
+          style={{ background: 'transparent' }}
+          title={
+            <span style={{ color: 'var(--text-primary)' }}>
+              多源适配适配器管理
+            </span>
+          }
+        >
+          <Table
+            dataSource={connectors}
+            columns={connectorColumns}
+            rowKey="name"
+            loading={loadingConnectors}
+            pagination={false}
+            size="middle"
+            style={{ background: 'transparent', width: '100%' }}
+          />
+        </Card>
+      ),
+    },
+  ];
+
+  return (
+    <div className="page-content">
+      <div className="page-header">
+        <h1 className="page-title">
+          <Space>
+            <SettingOutlined />
+            系统设置
+          </Space>
+        </h1>
+      </div>
+
+      <Spin spinning={loading}>
+        <Form
+          form={form}
+          layout="horizontal"
+          labelCol={{ span: 6 }}
+          wrapperCol={{ span: 14 }}
+          onFinish={onFinish}
+          preserve={true}
+        >
+          <Tabs
+            activeKey={activeTab}
+            onChange={setActiveTab}
+            items={tabItems}
+          />
+
+          {/* 只在非 connectors 激活时展示整体系统设置表单的保存栏 */}
+          {activeTab !== 'connectors' && (
+            <Form.Item wrapperCol={{ offset: 6, span: 14 }} style={{ marginTop: 24 }}>
+              <Space>
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  loading={saving}
+                  icon={<CheckCircleOutlined />}
+                >
+                  保存系统设置
+                </Button>
+                <Button onClick={loadConfig} disabled={saving}>
+                  重置
+                </Button>
+              </Space>
+            </Form.Item>
+          )}
+        </Form>
+      </Spin>
+
+      {/* 编辑连接器配置 Modal */}
+      <Modal
+        title={
+          <Space>
+            <CloudServerOutlined />
+            <span>配置连接器: {editingConnector?.name}</span>
+          </Space>
+        }
+        open={editConnModalOpen}
+        onOk={handleSaveConnector}
+        onCancel={() => {
+          setEditConnModalOpen(false);
+          setEditingConnector(null);
+        }}
+        confirmLoading={savingConn}
+        okText="保存并热更新"
+        cancelText="关闭"
+        width={650}
+      >
+        <Form
+          form={connForm}
+          layout="vertical"
+          style={{ marginTop: 20 }}
+          preserve={true}
+        >
+          {/* 通用基础选项 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                name="priority"
+                label="优先级 (Priority)"
+                rules={[{ required: true }]}
+                extra="数据归一化冲突时，高优先级覆盖低优先级"
+              >
+                <InputNumber min={0} max={100} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item
+                name="entity_types"
+                label="支持采集的实体类型"
+                rules={[{ required: true }]}
+                extra="逗号或多选，本适配器支持拉取的图本体标签"
+              >
+                <Select mode="tags" style={{ width: '100%' }} tokenSeparators={[',']} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* 针对 controller 连接器的特定字段 */}
+          {editingConnector?.type === 'controller' && (
+            <>
+              <Form.Item
+                name="base_url"
+                label="控制器 Base URL"
+                rules={[{ required: true, message: '请输入 Base URL' }]}
+              >
+                <Input placeholder="https://192.168.1.1:8711" />
+              </Form.Item>
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item
+                    name="token_url"
+                    label="OAuth Token URL"
+                  >
+                    <Input placeholder="/oauth/token" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item
+                    name="timeout"
+                    label="请求超时时间 (timeout)"
+                  >
+                    <Input placeholder="60s" />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Form.Item
+                name="device_id"
+                label="目标设备标识 (Device ID)"
+              >
+                <Input placeholder="a1b2c3d4-e5f6-7890-abcd-ef1234567890" />
+              </Form.Item>
+              <Form.Item
+                name="des_secret_key"
+                label="3DES 加密密钥 (des_secret_key)"
+                extra="用于在请求 OAuth 令牌时对密码进行 3DES 加密的密钥。必须为 24 字节。若为空，后台将默认降级为系统缺省密钥。"
+              >
+                <Input.Password placeholder="请输入 24 字节密钥，例如：9mng65v8jf4lxn93nabf981m" />
+              </Form.Item>
+
+              {/* 认证选项 */}
+              <div style={{ border: '1px solid var(--border-color)', padding: 16, borderRadius: 6, marginBottom: 20 }}>
+                <h4 style={{ color: 'var(--text-primary)', marginTop: 0, marginBottom: 12 }}>认证与安全 (AuthConfig)</h4>
+                <Form.Item
+                  name="auth_type"
+                  label="认证方式"
+                  rules={[{ required: true }]}
+                >
+                  <Select>
+                    <Select.Option value="none">None (不认证)</Select.Option>
+                    <Select.Option value="token">Bearer Token (秘钥校验)</Select.Option>
+                    <Select.Option value="basic">Basic Auth (密码校验)</Select.Option>
+                  </Select>
+                </Form.Item>
+                
+                {/* 动态显示 Username/Password/Token 的输入框 */}
+                <Form.Item noStyle shouldUpdate={(prev, curr) => prev.auth_type !== curr.auth_type}>
+                  {({ getFieldValue }) => {
+                    const authType = getFieldValue('auth_type');
+                    if (authType === 'basic') {
+                      return (
+                        <Row gutter={16}>
+                          <Col span={12}>
+                            <Form.Item
+                              name="username"
+                              label="Username"
+                              rules={[{ required: true }]}
+                            >
+                              <Input />
+                            </Form.Item>
+                          </Col>
+                          <Col span={12}>
+                            <Form.Item
+                              name="password"
+                              label="Password"
+                              rules={[{ required: true }]}
+                            >
+                              <Input.Password />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      );
+                    }
+                    if (authType === 'token') {
+                      return (
+                        <Form.Item
+                          name="token"
+                          label="Bearer Token / Secret Key"
+                          rules={[{ required: true }]}
+                        >
+                          <Input.Password placeholder="输入 OAuth Token" />
+                        </Form.Item>
+                      );
+                    }
+                    return null;
+                  }}
+                </Form.Item>
+              </div>
+            </>
+          )}
+
+          {/* 针对 mock 连接器的特定字段 */}
+          {editingConnector?.type === 'mock' && (
+            <Form.Item
+              name="data_dir"
+              label="Mock 数据文件夹 (data_dir)"
+              rules={[{ required: true }]}
+              extra="存放 JSON/YAML 静态 Mock 拓扑数据的目录路径"
+            >
+              <Input placeholder="testdata/mock_netbox" />
+            </Form.Item>
+          )}
+
+          {/* 测试连接按钮 */}
+          <div style={{ textAlign: 'right', marginTop: 10 }}>
+            <Button
+              type="dashed"
+              icon={<LinkOutlined />}
+              onClick={handleTestConnection}
+              loading={testingConn}
+              style={{ marginRight: 8 }}
+            >
+              测试连通性 (Ping)
+            </Button>
+          </div>
+        </Form>
+      </Modal>
+    </div>
+  );
+}

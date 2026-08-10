@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"gitlab.com/pml/network-digital-twin/internal/connector/netbox"
+
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,7 +35,6 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 	"gitlab.com/pml/network-digital-twin/internal/connector/controller"
 	"gitlab.com/pml/network-digital-twin/internal/connector/mock"
-	"gitlab.com/pml/network-digital-twin/internal/connector/netbox"
 	"gitlab.com/pml/network-digital-twin/internal/events"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	intmcp "gitlab.com/pml/network-digital-twin/internal/mcp"
@@ -99,12 +100,6 @@ func main() {
 	})
 	factory.RegisterBuilder("netbox", netbox.Builder())
 	factory.RegisterBuilder("controller", controller.Builder())
-
-	// 5.2 从 connectors.yaml 配置批量创建并注册
-	if err := factory.CreateFromConfig("configs/connectors.yaml", connRegistry); err != nil {
-		slog.Error("init connectors", "error", err)
-		os.Exit(1)
-	}
 
 	// 6. 初始化事件总线层（EventBus Layer）
 	// EventBus 是数据源和图数据库写入之间的中间管道层。
@@ -230,35 +225,101 @@ func main() {
 	)
 	snapMgr.SetRetentionDays(cfg.Snapshot.RetentionDays) // V1-20: TTL 保留策略
 
+	// 7.0.5 初始化 ConnectorConfigRepository 并且从 connectors.yaml 导入初始化
+	var connRepo repository.ConnectorConfigRepository
+	if pgPool != nil {
+		connRepo = repository.NewPGConnectorRepository(pgPool)
+		slog.Info("postgresql connector config repository enabled")
+	} else {
+		connRepo = repository.NewMemConnectorRepository()
+		slog.Info("memory connector config repository enabled (fallback)")
+	}
+
+	// 将 connectors.yaml 配置同步 Upsert 写入配置仓库（如果不存在）
+	defaultConnectors, err := connector.LoadConnectorConfig("configs/connectors.yaml")
+	if err != nil {
+		slog.Error("failed to load connectors.yaml config", "error", err)
+		os.Exit(1)
+	}
+	for _, entry := range defaultConnectors {
+		// 如果有 Auth，将其一并打包进 config 中，以便 factory 实例化解析
+		fullConfig := make(map[string]any)
+		for k, v := range entry.Config {
+			fullConfig[k] = v
+		}
+		if entry.Auth.Type != "" {
+			fullConfig["auth"] = entry.Auth
+		}
+
+		configJSON, _ := json.Marshal(fullConfig)
+		etJSON, _ := json.Marshal(entry.EntityTypes)
+
+		// 仅在配置不存在时写入，防止覆盖用户已通过界面更改的参数
+		if _, getErr := connRepo.GetByName(ctx, entry.Name); getErr != nil {
+			if upsertErr := connRepo.Upsert(ctx, repository.ConnectorConfigRecord{
+				Name:        entry.Name,
+				Type:        entry.Type,
+				Config:      configJSON,
+				EntityTypes: etJSON,
+				Status:      "active",
+			}); upsertErr != nil {
+				slog.Warn("init default connector config in db failed", "name", entry.Name, "error", upsertErr)
+			}
+		}
+	}
+
+	// 从配置仓库中加载所有连接器配置，并通过 Factory 动态实例化注册
+	connRecords, err := connRepo.List(ctx)
+	if err != nil {
+		slog.Error("failed to list connector configs from repository", "error", err)
+		os.Exit(1)
+	}
+	for _, rec := range connRecords {
+		var configMap map[string]any
+		_ = json.Unmarshal(rec.Config, &configMap)
+		var ets []string
+		_ = json.Unmarshal(rec.EntityTypes, &ets)
+
+		c, err := factory.Create(connector.ConnectorConfigEntry{
+			Name:        rec.Name,
+			Type:        rec.Type,
+			Config:      configMap,
+			EntityTypes: ets,
+		})
+		if err != nil {
+			slog.Error("failed to instantiate connector at startup", "name", rec.Name, "error", err)
+			os.Exit(1)
+		}
+		connRegistry.Register(c)
+		slog.Info("connector loaded from config repository", "name", rec.Name, "type", rec.Type)
+	}
+
+	connectorSvc := service.NewConnectorService(connRepo, connRegistry, factory)
+
+	var configMgr *service.ConfigManager
+
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
 	if pgPool != nil {
 		syncOpts = append(syncOpts, service.WithSyncLogRepository(
 			repository.NewPGSyncLogRepository(pgPool),
 		))
+	} else {
+		syncOpts = append(syncOpts, service.WithSyncLogRepository(
+			repository.NewMemSyncLogRepository(),
+		))
 	}
 	syncOpts = append(syncOpts, service.WithSnapshotManager(snapMgr))
+	syncOpts = append(syncOpts, service.WithAutoCheckpointFunc(func() bool {
+		if configMgr != nil {
+			return configMgr.Get().AutoCheckpoint
+		}
+		return true // 默认值
+	}))
+
 	syncSvc := service.NewSyncService(
 		connRegistry, norm, asm, gdb, lock, publisher, consumer, syncOpts...,
 	)
-
-	// 7.2 V2-08: 启动时同步 connectors.yaml 到 PostgreSQL
-	var connRepo repository.ConnectorConfigRepository
-	if pgPool != nil {
-		connRepo = repository.NewPGConnectorRepository(pgPool)
-		for _, meta := range connRegistry.List() {
-			configJSON, _ := json.Marshal(map[string]any{})
-			etJSON, _ := json.Marshal(meta.EntityTypes)
-			if err := connRepo.Upsert(ctx, repository.ConnectorConfigRecord{
-				Name: meta.Name, Type: meta.Type,
-				Config: configJSON, EntityTypes: etJSON,
-				Status: "active",
-			}); err != nil {
-				slog.Warn("upsert connector config", "name", meta.Name, "error", err)
-			}
-		}
-		slog.Info("connector configs synced to postgresql", "count", len(connRegistry.List()))
-	}
 
 	// 7.3 V2-08: Schema 版本追踪
 	var schemaRepo repository.SchemaVersionRepository
@@ -281,7 +342,25 @@ func main() {
 		}
 	}
 
-	// 8. 初始化 AnalysisService 和 SnapshotService
+	// 8. 初始化 ConfigRepository, SyncScheduler 与 ConfigManager
+	var configRepo repository.ConfigRepository
+	if pgPool != nil {
+		configRepo = repository.NewPGConfigRepository(pgPool)
+		slog.Info("postgresql config repository enabled")
+	} else {
+		configRepo = repository.NewMemConfigRepository()
+		slog.Info("memory config repository enabled (fallback)")
+	}
+
+	scheduler := service.NewSyncScheduler(syncSvc)
+	defer scheduler.Stop()
+
+	configMgr = service.NewConfigManager(configRepo, scheduler, snapMgr, "configs/config.yaml", *cfg)
+	if err := configMgr.LoadAndApply(ctx); err != nil {
+		slog.Warn("load dynamic configurations failed, using defaults", "error", err)
+	}
+
+	// 8.5 初始化 AnalysisService 和 SnapshotService
 	analysisSvc := service.NewAnalysisService(gdb, lock)
 	snapshotSvc := service.NewSnapshotService(snapMgr)
 
@@ -294,10 +373,12 @@ func main() {
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
 	apiServer.RegisterRoutes(&api.HandlerDeps{
-		SyncSvc:     syncSvc,
-		SnapshotSvc: snapshotSvc,
-		AnalysisSvc: analysisSvc,
-		DeviceSvc:   deviceSvc,
+		SyncSvc:      syncSvc,
+		SnapshotSvc:  snapshotSvc,
+		AnalysisSvc:  analysisSvc,
+		DeviceSvc:    deviceSvc,
+		ConfigMgr:    configMgr,
+		ConnectorSvc: connectorSvc,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

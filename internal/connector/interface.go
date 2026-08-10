@@ -6,6 +6,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"sync"
 )
 
 // Sentinel errors for connector operations.
@@ -36,13 +37,14 @@ type Connector interface {
 	Stream(ctx context.Context, entityType string) (<-chan Resource, error)
 
 	// Ping 健康检查，验证数据源连通性。
-	// 返回 nil 表示数据源可达，返回 error 表示不可达或超时。
+	// 返回 nil表示数据源可达，返回 error 表示不可达或超时。
 	Ping(ctx context.Context) error
 }
 
 // ConnectorRegistry 连接器注册中心。
 // 以 Connector 的 Metadata().Name 为 key 存储连接器。
 type ConnectorRegistry struct {
+	mu         sync.RWMutex
 	connectors map[string]Connector
 }
 
@@ -55,12 +57,16 @@ func NewConnectorRegistry() *ConnectorRegistry {
 
 // Register 注册连接器，以 Metadata().Name 为 key。
 func (r *ConnectorRegistry) Register(c Connector) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.connectors[c.Metadata().Name] = c
 }
 
 // Get 按名称获取连接器。
 // 未找到时返回 ErrConnectorNotFound。
 func (r *ConnectorRegistry) Get(name string) (Connector, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	c, ok := r.connectors[name]
 	if !ok {
 		return nil, ErrConnectorNotFound
@@ -70,6 +76,8 @@ func (r *ConnectorRegistry) Get(name string) (Connector, error) {
 
 // List 列出所有已注册连接器的元信息。
 func (r *ConnectorRegistry) List() []ConnectorMetadata {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	result := make([]ConnectorMetadata, 0, len(r.connectors))
 	for _, c := range r.connectors {
 		result = append(result, c.Metadata())

@@ -92,13 +92,52 @@ func (cb *circuitBreaker) recordFailure() {
 	}
 }
 
-// CircuitBreaker 返回三态熔断器中间件。
-// threshold: 连续失败次数触发熔断；timeout: 熔断后多久进入半开状态。
-func CircuitBreaker(threshold int, timeout time.Duration) gin.HandlerFunc {
-	cb := newCircuitBreaker(threshold, timeout)
+// CBManager 线程安全的动态熔断管理封装
+type CBManager struct {
+	mu sync.Mutex
+	cb *circuitBreaker
+}
 
+// SharedCB 全局共享的动态熔断器实例（默认连续 5 次 5xx 错误触发熔断，冷却 30s）
+var SharedCB = &CBManager{
+	cb: newCircuitBreaker(5, 30*time.Second),
+}
+
+// Update 动态更新熔断器的阈值与超时天数
+func (m *CBManager) Update(threshold int, timeout time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cb.mu.Lock()
+	defer m.cb.mu.Unlock()
+	m.cb.threshold = threshold
+	m.cb.timeout = timeout
+}
+
+// Allow 校验请求是否被允许通过
+func (m *CBManager) Allow() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cb.allow()
+}
+
+// RecordFailure 记录请求失败
+func (m *CBManager) RecordFailure() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cb.recordFailure()
+}
+
+// RecordSuccess 记录请求成功
+func (m *CBManager) RecordSuccess() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cb.recordSuccess()
+}
+
+// CircuitBreaker 返回三态熔断器中间件。
+func CircuitBreaker() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !cb.allow() {
+		if !SharedCB.Allow() {
 			response.Fail(c, http.StatusServiceUnavailable, response.CodeCircuitBreakOpen, "service unavailable, circuit breaker open")
 			c.Abort()
 			return
@@ -108,9 +147,9 @@ func CircuitBreaker(threshold int, timeout time.Duration) gin.HandlerFunc {
 
 		status := c.Writer.Status()
 		if status >= 500 && status < 600 {
-			cb.recordFailure()
+			SharedCB.RecordFailure()
 		} else {
-			cb.recordSuccess()
+			SharedCB.RecordSuccess()
 		}
 	}
 }

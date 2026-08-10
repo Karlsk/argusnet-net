@@ -3,11 +3,13 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
 	"gitlab.com/pml/network-digital-twin/internal/events"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
 
@@ -15,6 +17,7 @@ import (
 type syncService interface {
 	FullSync(ctx context.Context) (*service.SyncResult, error)
 	HandleWebhook(ctx context.Context, event events.SyncEvent) error
+	GetSyncLogs(ctx context.Context, limit int) ([]repository.SyncLogRecord, error)
 }
 
 // SyncHandler 同步相关请求处理器。
@@ -125,4 +128,29 @@ func (h *SyncHandler) Webhook(c *gin.Context) {
 	}
 
 	response.Accepted(c, gin.H{"message": "event queued"})
+}
+
+// GetSyncLogs 获取最近的同步历史日志记录。
+//
+// @Summary 获取同步日志列表
+// @Description 获取系统近期全量和增量同步的历史执行记录
+// @Tags sync
+// @Produce json
+// @Param limit query int false "获取记录最大上限，默认 50 条"
+// @Success 200 {object} response.Response
+// @Router /api/v1/sync/logs [get]
+func (h *SyncHandler) GetSyncLogs(c *gin.Context) {
+	limitStr := c.DefaultQuery("limit", "50")
+	limit, _ := strconv.Atoi(limitStr)
+	if limit <= 0 {
+		limit = 50
+	}
+
+	logs, err := h.svc.GetSyncLogs(c.Request.Context(), limit)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"logs": logs, "count": len(logs)})
 }

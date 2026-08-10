@@ -3,9 +3,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
@@ -48,15 +50,16 @@ type SyncEvent struct {
 // 编排 Connector → Normalizer → GraphAssembler → GraphDB 的完整数据流。
 // 通过 GraphLock 与 SnapshotManager 共享并发保护。
 type SyncService struct {
-	registry    *connector.ConnectorRegistry
-	normalizer  *normalizer.Normalizer
-	assembler   *assembler.GraphAssembler
-	graph       graph.GraphDB
-	lock        *snapshot.GraphLock
-	publisher   events.EventPublisher        // 事件写入端（Channel 或 Kafka 实现）
-	consumer    events.EventConsumer         // 事件消费端（与 publisher 共享底层通道）
-	syncLogRepo repository.SyncLogRepository     // V2-07: 同步日志（可为 nil）
-	snapshotMgr *snapshot.SnapshotManager        // V2-21: FullSync 后自动导出快照（可为 nil）
+	registry           *connector.ConnectorRegistry
+	normalizer         *normalizer.Normalizer
+	assembler          *assembler.GraphAssembler
+	graph              graph.GraphDB
+	lock               *snapshot.GraphLock
+	publisher          events.EventPublisher        // 事件写入端（Channel 或 Kafka 实现）
+	consumer           events.EventConsumer         // 事件消费端（与 publisher 共享底层通道）
+	syncLogRepo        repository.SyncLogRepository     // V2-07: 同步日志（可为 nil）
+	snapshotMgr        *snapshot.SnapshotManager        // V2-21: FullSync 后自动导出快照（可为 nil）
+	autoCheckpointFunc func() bool                  // 动态判定是否开启自动快照备份
 }
 
 // SyncOption SyncService 选项函数。
@@ -77,6 +80,13 @@ func WithSnapshotManager(mgr *snapshot.SnapshotManager) SyncOption {
 	}
 }
 
+// WithAutoCheckpointFunc 注入一个用于获取是否开启自动快照的函数。
+func WithAutoCheckpointFunc(fn func() bool) SyncOption {
+	return func(s *SyncService) {
+		s.autoCheckpointFunc = fn
+	}
+}
+
 // NewSyncService 创建 SyncService 实例。
 // publisher: 事件写入端（Channel 或 Kafka 实现）。
 // consumer: 事件消费端（与 publisher 共享底层通道，StartConsumer 通过此接口消费事件）。
@@ -92,13 +102,14 @@ func NewSyncService(
 	opts ...SyncOption,
 ) *SyncService {
 	s := &SyncService{
-		registry:   registry,
-		normalizer: norm,
-		assembler:  asm,
-		graph:      gdb,
-		lock:       lock,
-		publisher:  publisher,
-		consumer:   consumer,
+		registry:           registry,
+		normalizer:         norm,
+		assembler:          asm,
+		graph:              gdb,
+		lock:               lock,
+		publisher:          publisher,
+		consumer:           consumer,
+		autoCheckpointFunc: func() bool { return true }, // 默认开启
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -131,16 +142,25 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 
 	// 3. 全量拉取所有 Connector 的所有实体
 	var allResources []connector.Resource
+	var collectWarnings []assembler.ValidationWarning
 	for _, meta := range s.registry.List() {
 		conn, err := s.registry.Get(meta.Name)
 		if err != nil {
 			slog.Error("get connector failed", "connector", meta.Name, "error", err)
+			collectWarnings = append(collectWarnings, assembler.ValidationWarning{
+				Type:   "collect_error",
+				Detail: fmt.Sprintf("connector %s: get failed: %v", meta.Name, err),
+			})
 			continue
 		}
 		for _, et := range meta.EntityTypes {
 			resources, err := conn.Collect(ctx, et)
 			if err != nil {
 				slog.Error("collect failed", "connector", meta.Name, "entityType", et, "error", err)
+				collectWarnings = append(collectWarnings, assembler.ValidationWarning{
+					Type:   "collect_error",
+					Detail: fmt.Sprintf("connector %s: collect %s failed: %v", meta.Name, et, err),
+				})
 				continue // 单个 Connector 失败不阻断其他
 			}
 			allResources = append(allResources, resources...)
@@ -183,7 +203,7 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 		NodesCreated:       len(model.Nodes),
 		RelationsCreated:   len(model.Relations),
 		OrphanEdgesSkipped: len(warnings),
-		Warnings:           warnings,
+		Warnings:           append(warnings, collectWarnings...),
 		Duration:           time.Since(start),
 	}
 
@@ -197,8 +217,8 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// V2-07: 记录同步日志
 	s.recordSyncLog(ctx, "full", "success", result, start, nil)
 
-	// V2-21: FullSync 完成后自动导出快照（snapshotMgr 为 nil 时跳过）
-	if s.snapshotMgr != nil {
+	// V2-21: FullSync 完成后自动导出快照（snapshotMgr 为 nil 或未开启自动快照时跳过）
+	if s.snapshotMgr != nil && s.autoCheckpointFunc() {
 		snapshotName := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
 		if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations); snapErr != nil {
 			slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
@@ -383,10 +403,20 @@ func (s *SyncService) recordSyncLog(
 		rec.RelationsCreated = result.RelationsCreated
 		rec.OrphanEdges = result.OrphanEdgesSkipped
 		rec.DurationMs = result.Duration.Milliseconds()
+		if len(result.Warnings) > 0 {
+			warningsJSON, _ := json.Marshal(result.Warnings)
+			rec.Warnings = warningsJSON
+		}
 	}
 
 	if syncErr != nil {
 		rec.ErrorMessage = syncErr.Error()
+	} else if result != nil && len(result.Warnings) > 0 {
+		var warnDetails []string
+		for _, w := range result.Warnings {
+			warnDetails = append(warnDetails, fmt.Sprintf("[%s] %s", w.Type, w.Detail))
+		}
+		rec.ErrorMessage = strings.Join(warnDetails, "\n")
 	}
 
 	if logErr := s.syncLogRepo.Create(ctx, rec); logErr != nil {
@@ -396,6 +426,14 @@ func (s *SyncService) recordSyncLog(
 			"error", logErr,
 		)
 	}
+}
+
+// GetSyncLogs 获取同步历史日志。如果 syncLogRepo 未初始化，则返回空切片。
+func (s *SyncService) GetSyncLogs(ctx context.Context, limit int) ([]repository.SyncLogRecord, error) {
+	if s.syncLogRepo == nil {
+		return []repository.SyncLogRecord{}, nil
+	}
+	return s.syncLogRepo.List(ctx, limit)
 }
 
 // HandleWebhook Webhook Handler，委托 EventPublisher 发布事件到共享通道。
