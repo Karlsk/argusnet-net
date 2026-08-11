@@ -101,92 +101,9 @@ func main() {
 	factory.RegisterBuilder("netbox", netbox.Builder())
 	factory.RegisterBuilder("controller", controller.Builder())
 
-	// 6. 初始化事件总线层（EventBus Layer）
-	// EventBus 是数据源和图数据库写入之间的中间管道层。
-	// cfg.EventBus.Mode 决定使用哪种实现：
-	//   - "channel": 内存 Channel（默认，V1 兼容）
-	//   - "kafka":   Kafka Topic（持久化）
-	// Fallback 机制仅作用于 EventBus 层：Kafka 不可用时自动降级到 Channel。
-	var publisher events.EventPublisher
-	var consumer events.EventConsumer
-
-	switch cfg.EventBus.Mode {
-	case "kafka":
-		saramaCfg, err := events.NewSaramaConfig(cfg.EventBus.Kafka.SASLUser, cfg.EventBus.Kafka.SASLPass)
-		if err != nil {
-			slog.Error("create sarama config", "error", err)
-			os.Exit(1)
-		}
-
-		// Kafka Publisher（primary）
-		kafkaPub, err := events.NewKafkaPublisher(
-			cfg.EventBus.Kafka.Brokers, cfg.EventBus.Kafka.Topic, saramaCfg,
-		)
-		if err != nil {
-			slog.Error("create kafka publisher", "error", err)
-			os.Exit(1)
-		}
-
-		// Channel Publisher（fallback）：Kafka 不可用时自动降级
-		channelFallbackPub, _ := events.NewChannelEventBus(cfg.Channel.BufferSize)
-		publisher = events.NewFallbackPublisher(kafkaPub, channelFallbackPub, 30*time.Second)
-
-		// EventBus Consumer（V2-03）：与 Publisher 共享同一个 Topic
-		consumer, err = events.NewKafkaConsumer(
-			cfg.EventBus.Kafka.Brokers,
-			cfg.EventBus.Kafka.Topic,
-			cfg.EventBus.Kafka.GroupID,
-			saramaCfg,
-		)
-		if err != nil {
-			slog.Error("create kafka consumer", "error", err)
-			os.Exit(1)
-		}
-		slog.Info("event bus: Kafka mode (with Channel fallback)",
-			"brokers", cfg.EventBus.Kafka.Brokers,
-			"topic", cfg.EventBus.Kafka.Topic,
-		)
-	default: // "channel"
-		pub, con := events.NewChannelEventBus(cfg.Channel.BufferSize)
-		publisher = pub
-		consumer = con
-		slog.Info("event bus: Channel mode", "buffer_size", cfg.Channel.BufferSize)
-	}
-
-	// 6.0.5 Graceful shutdown context（提前初始化，供 DataSource Consumer 使用）
+		// 6.0.5 Graceful shutdown context（提前初始化，供全服务生命周期使用）
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
-	// 6.1 初始化数据源层（DataSource Layer）
-	// 数据源层负责从外部系统接收事件，通过 publisher.Publish(event) 写入 EventBus。
-	// Webhook 数据源始终可用（通过 HandleWebhook 接收 HTTP 回调）。
-	// Kafka 数据源可选启用（cfg.Kafka.Enabled），从外部 Kafka Topic 消费事件。
-	if cfg.Kafka.Enabled {
-		slog.Info("data source: Kafka enabled",
-			"brokers", cfg.Kafka.Brokers,
-			"topic", cfg.Kafka.Topic,
-		)
-		// V2-03: 启动 Kafka DataSource Consumer
-		dsSaramaCfg, err := events.NewSaramaConfig(cfg.Kafka.SASLUser, cfg.Kafka.SASLPass)
-		if err != nil {
-			slog.Error("create data source sarama config", "error", err)
-			os.Exit(1)
-		}
-		dsConsumer, err := events.NewKafkaDataSourceConsumer(
-			cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID, dsSaramaCfg,
-		)
-		if err != nil {
-			slog.Error("create kafka data source consumer", "error", err)
-			os.Exit(1)
-		}
-		defer dsConsumer.Close()
-		// 数据源消费者在后台运行：消费外部 Topic → publisher.Publish(event) → EventBus
-		go func() {
-			if err := dsConsumer.Start(ctx, publisher); err != nil && ctx.Err() == nil {
-				slog.Error("kafka data source consumer stopped", "error", err)
-			}
-		}()
-	}
 
 	// 7. 初始化 PostgreSQL 连接池（V2-05）
 	// pool 共享给 SnapshotRepository (V2-06) 和 SyncLogRepository (V2-07)
@@ -298,6 +215,134 @@ func main() {
 
 	var configMgr *service.ConfigManager
 
+	// 8. 初始化 ConfigRepository, SyncScheduler 与 ConfigManager
+	var configRepo repository.ConfigRepository
+	if pgPool != nil {
+		configRepo = repository.NewPGConfigRepository(pgPool)
+		slog.Info("postgresql config repository enabled")
+	} else {
+		configRepo = repository.NewMemConfigRepository()
+		slog.Info("memory config repository enabled (fallback)")
+	}
+
+
+	configMgr = service.NewConfigManager(configRepo, nil, snapMgr, "configs/config.yaml", *cfg)
+	if err := configMgr.LoadAndApply(ctx); err != nil {
+		slog.Warn("load dynamic configurations failed, using defaults", "error", err)
+	}
+
+	
+	// ── 从数据库动态配置覆盖 Kafka/EventBus 参数 ─────────────────
+	// 用 UI 保存到 PostgreSQL 的动态配置覆盖 config.yaml 默认值
+	{
+		dynCfg := configMgr.Get()
+		cfg.EventBus.Mode = dynCfg.EventBusMode
+		if dynCfg.EventBusKafkaBrokers != "" {
+			cfg.EventBus.Kafka.Brokers = splitBrokers(dynCfg.EventBusKafkaBrokers)
+		}
+		if dynCfg.EventBusKafkaTopic != "" {
+			cfg.EventBus.Kafka.Topic = dynCfg.EventBusKafkaTopic
+		}
+		if dynCfg.EventBusKafkaGroupID != "" {
+			cfg.EventBus.Kafka.GroupID = dynCfg.EventBusKafkaGroupID
+		}
+		cfg.Kafka.Enabled = dynCfg.KafkaEnabled
+		if dynCfg.KafkaBrokers != "" {
+			cfg.Kafka.Brokers = splitBrokers(dynCfg.KafkaBrokers)
+		}
+		if dynCfg.KafkaTopic != "" {
+			cfg.Kafka.Topic = dynCfg.KafkaTopic
+		}
+		if dynCfg.KafkaGroupID != "" {
+			cfg.Kafka.GroupID = dynCfg.KafkaGroupID
+		}
+		if dynCfg.ChannelBuffer > 0 {
+			cfg.Channel.BufferSize = dynCfg.ChannelBuffer
+		}
+	}
+// 6. 初始化事件总线层（EventBus Layer）
+	// EventBus 是数据源和图数据库写入之间的中间管道层。
+	// cfg.EventBus.Mode 决定使用哪种实现：
+	//   - "channel": 内存 Channel（默认，V1 兼容）
+	//   - "kafka":   Kafka Topic（持久化）
+	// Fallback 机制仅作用于 EventBus 层：Kafka 不可用时自动降级到 Channel。
+	var publisher events.EventPublisher
+	var consumer events.EventConsumer
+
+	switch cfg.EventBus.Mode {
+	case "kafka":
+		saramaCfg, err := events.NewSaramaConfig(cfg.EventBus.Kafka.SASLUser, cfg.EventBus.Kafka.SASLPass)
+		if err != nil {
+			slog.Error("create sarama config", "error", err)
+			os.Exit(1)
+		}
+
+		// Kafka Publisher（primary）
+		kafkaPub, err := events.NewKafkaPublisher(
+			cfg.EventBus.Kafka.Brokers, cfg.EventBus.Kafka.Topic, saramaCfg,
+		)
+		if err != nil {
+			slog.Error("create kafka publisher", "error", err)
+			os.Exit(1)
+		}
+
+		// Channel Publisher（fallback）：Kafka 不可用时自动降级
+		channelFallbackPub, _ := events.NewChannelEventBus(cfg.Channel.BufferSize)
+		publisher = events.NewFallbackPublisher(kafkaPub, channelFallbackPub, 30*time.Second)
+
+		// EventBus Consumer（V2-03）：与 Publisher 共享同一个 Topic
+		consumer, err = events.NewKafkaConsumer(
+			cfg.EventBus.Kafka.Brokers,
+			cfg.EventBus.Kafka.Topic,
+			cfg.EventBus.Kafka.GroupID,
+			saramaCfg,
+		)
+		if err != nil {
+			slog.Error("create kafka consumer", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("event bus: Kafka mode (with Channel fallback)",
+			"brokers", cfg.EventBus.Kafka.Brokers,
+			"topic", cfg.EventBus.Kafka.Topic,
+		)
+	default: // "channel"
+		pub, con := events.NewChannelEventBus(cfg.Channel.BufferSize)
+		publisher = pub
+		consumer = con
+		slog.Info("event bus: Channel mode", "buffer_size", cfg.Channel.BufferSize)
+	}
+
+	// 6.1 初始化数据源层（DataSource Layer）
+	// 数据源层负责从外部系统接收事件，通过 publisher.Publish(event) 写入 EventBus。
+	// Webhook 数据源始终可用（通过 HandleWebhook 接收 HTTP 回调）。
+	// Kafka 数据源可选启用（cfg.Kafka.Enabled），从外部 Kafka Topic 消费事件。
+	if cfg.Kafka.Enabled {
+		slog.Info("data source: Kafka enabled",
+			"brokers", cfg.Kafka.Brokers,
+			"topic", cfg.Kafka.Topic,
+		)
+		// V2-03: 启动 Kafka DataSource Consumer
+		dsSaramaCfg, err := events.NewSaramaConfig(cfg.Kafka.SASLUser, cfg.Kafka.SASLPass)
+		if err != nil {
+			slog.Error("create data source sarama config", "error", err)
+			os.Exit(1)
+		}
+		dsConsumer, err := events.NewKafkaDataSourceConsumer(
+			cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID, dsSaramaCfg,
+		)
+		if err != nil {
+			slog.Error("create kafka data source consumer", "error", err)
+			os.Exit(1)
+		}
+		defer dsConsumer.Close()
+		// 数据源消费者在后台运行：消费外部 Topic → publisher.Publish(event) → EventBus
+		go func() {
+			if err := dsConsumer.Start(ctx, publisher); err != nil && ctx.Err() == nil {
+				slog.Error("kafka data source consumer stopped", "error", err)
+			}
+		}()
+	}
+
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
 	if pgPool != nil {
@@ -342,25 +387,11 @@ func main() {
 		}
 	}
 
-	// 8. 初始化 ConfigRepository, SyncScheduler 与 ConfigManager
-	var configRepo repository.ConfigRepository
-	if pgPool != nil {
-		configRepo = repository.NewPGConfigRepository(pgPool)
-		slog.Info("postgresql config repository enabled")
-	} else {
-		configRepo = repository.NewMemConfigRepository()
-		slog.Info("memory config repository enabled (fallback)")
-	}
-
+	
 	scheduler := service.NewSyncScheduler(syncSvc)
 	defer scheduler.Stop()
-
-	configMgr = service.NewConfigManager(configRepo, scheduler, snapMgr, "configs/config.yaml", *cfg)
-	if err := configMgr.LoadAndApply(ctx); err != nil {
-		slog.Warn("load dynamic configurations failed, using defaults", "error", err)
-	}
-
-	// 8.5 初始化 AnalysisService 和 SnapshotService
+	configMgr.SetScheduler(scheduler)
+// 8.5 初始化 AnalysisService 和 SnapshotService
 	analysisSvc := service.NewAnalysisService(gdb, lock)
 	snapshotSvc := service.NewSnapshotService(snapMgr)
 
@@ -480,4 +511,16 @@ func marshalRelationTypes(reg schema.SchemaRegistry) []byte {
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	data, _ := json.Marshal(items)
 	return data
+}
+
+// splitBrokers 将逗号分隔的 broker 字符串转为 []string，供 Kafka 配置覆盖使用。
+func splitBrokers(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }

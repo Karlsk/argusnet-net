@@ -53,3 +53,11 @@ metadata:
 spec:
   source: [Tunnel]
   target: [VPN]
+---
+apiVersion: twin.io/v1
+kind: RelationType
+metadata:
+  name: SEGMENT_LIST_OF
+spec:
+  source: [SegmentList]
+  target: [Tunnel]

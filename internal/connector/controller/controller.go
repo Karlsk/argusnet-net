@@ -54,7 +54,7 @@ func (c *ControllerConnector) Ping(ctx context.Context) error {
 }
 
 // Collect 全量拉取指定实体类型的数据。
-// 支持 8 种实体类型：Device, Interface, Link, Alarm, VPN, Tunnel, ISIS, BGP。
+// 支持 9 种实体类型：Device, Interface, Link, Alarm, VPN, Tunnel, SegmentList, ISIS, BGP。
 func (c *ControllerConnector) Collect(ctx context.Context, entityType string) ([]connector.Resource, error) {
 	switch entityType {
 	case "Device":
@@ -69,6 +69,8 @@ func (c *ControllerConnector) Collect(ctx context.Context, entityType string) ([
 		return c.collectVPNs(ctx)
 	case "Tunnel":
 		return c.collectTunnels(ctx)
+	case "SegmentList":
+		return c.collectSegmentLists(ctx)
 	case "ISIS":
 		return c.collectISIS(ctx)
 	case "BGP":
@@ -234,6 +236,20 @@ func (c *ControllerConnector) collectTunnels(ctx context.Context) ([]connector.R
 	}
 
 	slog.Info("controller tunnels collected", "count", len(resources))
+	return resources, nil
+}
+
+// collectSegmentLists 编排：client.FetchTunnelsPaged() → extractSegmentLists()
+// 从 SR-TE 隧道策略分页接口中提取 SegmentList 实体。
+func (c *ControllerConnector) collectSegmentLists(ctx context.Context) ([]connector.Resource, error) {
+	rawList, err := c.client.FetchTunnelsPaged(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	resources := extractSegmentLists(rawList)
+
+	slog.Info("controller segment_lists collected", "count", len(resources))
 	return resources, nil
 }
 

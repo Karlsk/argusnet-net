@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 )
@@ -28,7 +29,7 @@ func (c *ControllerClient) FetchSRTEPathDetail(
 		return nil, fmt.Errorf("fetch srte path detail: %w", err)
 	}
 
-	path := fmt.Sprintf("/api/sr/config/terra-te-svc:te-policy-instance/%s", url.PathEscape(instanceID))
+	path := fmt.Sprintf(c.apiPaths.SRTEPathDetail+"/%s", url.PathEscape(instanceID))
 	resp, err := c.http.Get(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch srte path detail for %s: %w", instanceID, err)
@@ -79,4 +80,44 @@ func (c *ControllerClient) CreateSRTEPolicy(
 	_ context.Context, _ map[string]any,
 ) (map[string]any, error) {
 	return nil, connector.ErrNotImplemented
+}
+
+// FetchTunnelsPaged 分页获取 SR-TE 隧道策略列表，用于提取 SegmentList。
+// API: POST /api/sr/config/terra-te-svc:te-policy-instance/ByPage?pageNumber=N&pageSize=N
+// 请求体为空 JSON {}，响应为 Spring Boot Page 格式: {content, total_pages, total_elements, ...}
+// 返回展平后的所有 tunnel policy 实例。
+func (c *ControllerClient) FetchTunnelsPaged(ctx context.Context) ([]map[string]any, error) {
+	if err := c.ensureToken(ctx); err != nil {
+		return nil, fmt.Errorf("fetch tunnels paged: %w", err)
+	}
+
+	var allItems []map[string]any
+	pageNum := 1
+	pageSize := 50
+
+	for {
+		// pageNumber 为 1-based
+		path := fmt.Sprintf("%s?pageNumber=%d&pageSize=%d", c.apiPaths.SegmentLists, pageNum, pageSize)
+		resp, err := c.http.PostJSON(ctx, path, strings.NewReader("{}"))
+		if err != nil {
+			return nil, fmt.Errorf("fetch tunnels paged page %d: %w", pageNum, err)
+		}
+
+		// Spring Boot Page 响应: content / total_pages / total_elements 与 PagedResult 兼容
+		var pageResp PagedResult
+		if err := json.NewDecoder(resp.Body).Decode(&pageResp); err != nil {
+			resp.Body.Close()
+			return nil, fmt.Errorf("decode tunnels paged page %d: %w", pageNum, err)
+		}
+		resp.Body.Close()
+
+		allItems = append(allItems, pageResp.Content...)
+
+		if pageNum >= pageResp.TotalPages || len(pageResp.Content) == 0 {
+			break
+		}
+		pageNum++
+	}
+
+	return allItems, nil
 }

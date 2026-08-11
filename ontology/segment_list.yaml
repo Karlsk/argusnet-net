@@ -1,0 +1,26 @@
+apiVersion: twin.io/v1
+kind: EntityType
+metadata:
+  name: SegmentList
+  labels: [Service, Network]
+spec:
+  identity:
+    stableKeys: [segment_list_id]
+  uriTemplate: "segment_list:{segment_list_id}"
+  fieldMapping: {}
+  normalize: []
+  relationFields:
+    for_tunnel:
+      relationType: SEGMENT_LIST_OF
+  properties:
+    segment_list_id:
+      type: string
+      required: true
+    tunnel_id:
+      type: string
+    name:
+      type: string
+    hops:
+      type: list
+    hop_count:
+      type: int

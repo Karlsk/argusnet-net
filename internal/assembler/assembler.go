@@ -140,6 +140,11 @@ func (a *GraphAssembler) Assemble(resources []normalizer.NormalizedResource) (*G
 // []any 中非字符串元素会被静默跳过。
 func toStringSlice(val any) ([]string, bool) {
 	switch v := val.(type) {
+	case string:
+		if v == "" {
+			return nil, false
+		}
+		return []string{v}, true
 	case []string:
 		return v, true
 	case []any:

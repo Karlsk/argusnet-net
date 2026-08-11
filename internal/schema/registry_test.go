@@ -114,11 +114,11 @@ func TestNewSchemaRegistry(t *testing.T) {
 
 func TestLoad_ValidOntology(t *testing.T) {
 	r := loadTestOntology(t)
-	if got := len(r.ListEntityTypes()); got != 12 {
-		t.Errorf("ListEntityTypes() len = %d, want 12", got)
+	if got := len(r.ListEntityTypes()); got != 13 {
+		t.Errorf("ListEntityTypes() len = %d, want 13", got)
 	}
-	if got := len(r.ListRelationTypes()); got != 7 {
-		t.Errorf("ListRelationTypes() len = %d, want 7", got)
+	if got := len(r.ListRelationTypes()); got != 8 {
+		t.Errorf("ListRelationTypes() len = %d, want 8", got)
 	}
 }
 
@@ -208,14 +208,14 @@ func TestGetRelationType_NotFound(t *testing.T) {
 func TestListEntityTypes_Content(t *testing.T) {
 	r := loadTestOntology(t)
 	ets := r.ListEntityTypes()
-	if len(ets) != 12 {
-		t.Fatalf("ListEntityTypes() len = %d, want 12", len(ets))
+	if len(ets) != 13 {
+		t.Fatalf("ListEntityTypes() len = %d, want 13", len(ets))
 	}
 	names := make(map[string]bool)
 	for _, et := range ets {
 		names[et.Metadata.Name] = true
 	}
-	for _, name := range []string{"Device", "Interface", "ISIS", "Link", "Network_Slice", "Alarm", "VPN", "BGP", "Tunnel", "Resource", "Service", "Event"} {
+	for _, name := range []string{"Device", "Interface", "ISIS", "Link", "Network_Slice", "Alarm", "VPN", "BGP", "Tunnel", "SegmentList", "Resource", "Service", "Event"} {
 		if !names[name] {
 			t.Errorf("EntityType %q not found in list", name)
 		}
@@ -225,14 +225,14 @@ func TestListEntityTypes_Content(t *testing.T) {
 func TestListRelationTypes_Content(t *testing.T) {
 	r := loadTestOntology(t)
 	rts := r.ListRelationTypes()
-	if len(rts) != 7 {
-		t.Fatalf("ListRelationTypes() len = %d, want 7", len(rts))
+	if len(rts) != 8 {
+		t.Fatalf("ListRelationTypes() len = %d, want 8", len(rts))
 	}
 	names := make(map[string]bool)
 	for _, rt := range rts {
 		names[rt.Metadata.Name] = true
 	}
-	for _, name := range []string{"HAS_INTERFACE", "RUNS_ON", "ENDPOINT", "CONNECTS_TO", "OCCURRED_ON", "HAS_BGP_PEER", "TUNNEL_FOR"} {
+	for _, name := range []string{"HAS_INTERFACE", "RUNS_ON", "ENDPOINT", "CONNECTS_TO", "OCCURRED_ON", "HAS_BGP_PEER", "TUNNEL_FOR", "SEGMENT_LIST_OF"} {
 		if !names[name] {
 			t.Errorf("RelationType %q not found in list", name)
 		}

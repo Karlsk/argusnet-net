@@ -45,8 +45,12 @@ func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit
 		limit = 100
 	}
 
+	// 联合查询节点和它的一步出向关系（关系的目标节点需在相同 db 中）
 	cypher := fmt.Sprintf(
-		"MATCH (n:%s) WHERE n._db = $_db RETURN n LIMIT %d", label, limit,
+		"MATCH (n:%s) WHERE n._db = $_db "+
+			"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
+			"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri LIMIT %d",
+		label, limit,
 	)
 	rows, err := s.graph.Query(ctx, "default", cypher, map[string]any{
 		"_db": "default",
@@ -55,6 +59,71 @@ func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit
 		return nil, fmt.Errorf("query topology: %w", err)
 	}
 
-	slog.Info("query_topology completed", "label", label, "count", len(rows))
-	return &TopologyResult{Nodes: rows, Count: len(rows)}, nil
+	type nodeTemp struct {
+		props  map[string]any
+		labels any
+		rels   map[string][]string
+	}
+	nodeMap := make(map[string]*nodeTemp)
+	var orderedURIs []string
+
+	for _, row := range rows {
+		props, _ := row["props"].(map[string]any)
+		if props == nil {
+			continue
+		}
+		uri, _ := props["uri"].(string)
+		if uri == "" {
+			continue
+		}
+
+		labels := row["labels"]
+		relType, _ := row["rel_type"].(string)
+		targetURI, _ := row["target_uri"].(string)
+
+		item, exists := nodeMap[uri]
+		if !exists {
+			item = &nodeTemp{
+				props:  props,
+				labels: labels,
+				rels:   make(map[string][]string),
+			}
+			nodeMap[uri] = item
+			orderedURIs = append(orderedURIs, uri)
+		}
+
+		if relType != "" && targetURI != "" {
+			// 去重记录关系对端
+			existsTarget := false
+			for _, t := range item.rels[relType] {
+				if t == targetURI {
+					existsTarget = true
+					break
+				}
+			}
+			if !existsTarget {
+				item.rels[relType] = append(item.rels[relType], targetURI)
+			}
+		}
+	}
+
+	results := make([]map[string]any, 0, len(nodeMap))
+	for _, uri := range orderedURIs {
+		item := nodeMap[uri]
+		if item.labels != nil {
+			item.props["_labels"] = item.labels
+		}
+		// 将物理关系重新注入为属性，兼容前端推导连线的机制
+		for relType, targets := range item.rels {
+			if len(targets) == 1 {
+				item.props[relType] = targets[0]
+			} else {
+				item.props[relType] = targets
+			}
+		}
+		results = append(results, item.props)
+	}
+
+	slog.Info("query_topology completed", "label", label, "count", len(results))
+	return &TopologyResult{Nodes: results, Count: len(results)}, nil
 }

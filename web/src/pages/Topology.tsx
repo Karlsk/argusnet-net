@@ -1,46 +1,38 @@
 import { useState, useEffect } from 'react';
-import { Select, InputNumber, Button, Drawer, Spin, Tag, message } from 'antd';
+import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, message } from 'antd';
 import {
   ReloadOutlined,
   FullscreenOutlined,
   ExpandOutlined,
 } from '@ant-design/icons';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
-import { fetchTopology, fetchAllTopology } from '../api/topology';
+import { fetchAllTopology } from '../api/topology';
 import type { TopologyNode, TopologyData } from '../api/types';
 
-const LABEL_OPTIONS = [
-  { label: '全部', value: '__ALL__' },
-  { label: 'Device', value: 'Device' },
-  { label: 'Interface', value: 'Interface' },
-  { label: 'Link', value: 'Link' },
-  { label: 'ISIS', value: 'ISIS' },
-  { label: 'BGP', value: 'BGP' },
-  { label: 'Alarm', value: 'Alarm' },
-  { label: 'VPN', value: 'VPN' },
-  { label: 'Tunnel', value: 'Tunnel' },
-  { label: 'Network_Slice', value: 'Network_Slice' },
+const TOPO_TYPE_OPTIONS = [
+  { label: '物理拓扑', value: 'physical' },
+  { label: '逻辑拓扑', value: 'logical' },
 ];
 
-const ALL_LABELS = LABEL_OPTIONS.filter((o) => o.value !== '__ALL__').map(
-  (o) => o.value
-);
+const PHYSICAL_LABELS = ['Device', 'Link'];
+const LOGICAL_LABELS = ['VPN', 'Tunnel'];
 
 export default function Topology() {
-  const [selectedLabel, setSelectedLabel] = useState('__ALL__');
+  const [selectedType, setSelectedType] = useState('physical');
   const [limit, setLimit] = useState(200);
   const [data, setData] = useState<TopologyData>({ nodes: [], count: 0 });
   const [loading, setLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
+  const [showEdgeLabels, setShowEdgeLabels] = useState(true);
 
   const doQuery = async () => {
     setLoading(true);
     try {
       let result: TopologyData;
-      if (selectedLabel === '__ALL__') {
-        result = await fetchAllTopology(ALL_LABELS, limit);
+      if (selectedType === 'physical') {
+        result = await fetchAllTopology(PHYSICAL_LABELS, limit);
       } else {
-        result = await fetchTopology(selectedLabel, limit);
+        result = await fetchAllTopology(LOGICAL_LABELS, limit);
       }
       setData(result);
     } catch (err: unknown) {
@@ -55,7 +47,7 @@ export default function Topology() {
   useEffect(() => {
     doQuery();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedType]);
 
   /** 过滤内部字段，仅展示业务属性 */
   const displayProps = (node: TopologyNode) =>
@@ -68,9 +60,9 @@ export default function Topology() {
       {/* 工具栏 */}
       <div className="toolbar">
         <Select
-          value={selectedLabel}
-          onChange={setSelectedLabel}
-          options={LABEL_OPTIONS}
+          value={selectedType}
+          onChange={setSelectedType}
+          options={TOPO_TYPE_OPTIONS}
           style={{ width: 160 }}
           size="middle"
         />
@@ -91,6 +83,14 @@ export default function Topology() {
         >
           查询
         </Button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px' }}>
+          <span style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>显示连线文本</span>
+          <Switch
+            checked={showEdgeLabels}
+            onChange={setShowEdgeLabels}
+            size="small"
+          />
+        </div>
         <div style={{ flex: 1 }} />
         <Tag color="blue">{data.count} 节点</Tag>
         <Button
@@ -113,12 +113,13 @@ export default function Topology() {
         <TopologyGraph
           nodes={data.nodes}
           onNodeClick={setSelectedNode}
+          showEdgeLabels={showEdgeLabels}
         />
       </div>
 
       {/* 节点属性抽屉 */}
       <Drawer
-        title="节点属性"
+        title={selectedNode && (selectedNode._labels?.includes('Link') ? '链路属性' : '设备属性')}
         placement="right"
         open={!!selectedNode}
         onClose={() => setSelectedNode(null)}

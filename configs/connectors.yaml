@@ -21,6 +21,36 @@ connectors:
       password: "tgb.258"
       des_secret_key: "9mng65v8jf4lxn93nabf981m"
       device_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-    entity_types: [Device, Interface, Link, Alarm, VPN, Tunnel, ISIS, BGP]
+      # api_paths 允许覆盖 Controller API 的请求路径，未配置的路径使用 Go 代码中的默认值
+      api_paths:
+        # ── 拓扑采集（映射 entity_types → API）──
+        # devices: "/api/no/config/terra-pe:peInfos/peInfos"
+        # links: "/api/sr/config/network-topology:network-topology/topology/linksInfo"
+        # alarms: "/monitor/alert/list"
+        # l3vpns: "/api/no/config/ietf-l3vpn-ntw:l3vpn-ntw/page"
+        # l2vpns: "/api/no/config/ietf-l2vpn-svc:l2vpn-svc/page"
+        # tunnels: "/api/sr/config/terra-te-svc:te-policy-instance/all"
+        # segment_lists: "/api/sr/config/terra-te-svc:te-policy-instance/ByPage"
+        # ── Restconf RPC（ISIS/BGP 等设备配置查询）──
+        # isis_neighbors: "/restconf/operations/oper-rpc:isis-neighbor"
+        # bgp_peers: "/restconf/operations/oper-rpc:bgp-peer-config"
+        # vpn_config: "/restconf/operations/oper-rpc:vpn-config"
+        # current_config: "/restconf/operations/oper-rpc:current-config"
+        # global_route: "/restconf/operations/oper-rpc:global-route"
+        # ── 监控/日志查询 ──
+        # device_metrics: "/monitor/controller/history"
+        # port_metrics: "/monitor/switch/history"
+        # vpn_traffic: "/monitor/vpn/history"
+        # tunnel_traffic: "/monitor/te/history"
+        # system_logs: "/monitor/logs"
+        # login_logs: "/monitor/logs/login"
+        # ── 拓扑综合查询 ──
+        # topology: "/api/sr/config/network-topology:network-topology"
+        # topology_nodes: "/api/sr/config/network-topology:network-topology/nodes"
+        # topology_links: "/api/sr/config/network-topology:network-topology/links"
+        # link_metrics: "/api/sr/config/network-topology:network-topology/links-metrics"
+        # l2_links: "/api/sr/config/network-topology:network-topology/topology"
+        # srte_path_detail: "/api/sr/config/terra-te-svc:te-policy-instance"
+    entity_types: [Device, Interface, Link, Alarm, VPN, Tunnel, SegmentList, ISIS, BGP]
     auth:
       type: bearer

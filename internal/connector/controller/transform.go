@@ -212,20 +212,33 @@ func transformLink(raw map[string]any) map[string]any {
 	}
 
 	// 关系推导字段：source/destination
+	var sourceNode, sourceTp, destNode, destTp string
 	if src, ok := raw["source"].(map[string]any); ok {
 		if v, ok := src["source-node"].(string); ok {
 			props["source_node"] = v
+			sourceNode = v
 		}
 		if v, ok := src["source-tp"].(string); ok {
 			props["source_tp"] = v
+			sourceTp = v
 		}
 	}
 	if dst, ok := raw["destination"].(map[string]any); ok {
 		if v, ok := dst["dest-node"].(string); ok {
 			props["dest_node"] = v
+			destNode = v
 		}
 		if v, ok := dst["dest-tp"].(string); ok {
 			props["dest_tp"] = v
+			destTp = v
+		}
+	}
+
+	// 动态生成 endpoints 字段，使 GraphAssembler 能推导 ENDPOINT 边关系
+	if sourceNode != "" && sourceTp != "" && destNode != "" && destTp != "" {
+		props["endpoints"] = []string{
+			fmt.Sprintf("iface:%s_%s", sourceNode, sourceTp),
+			fmt.Sprintf("iface:%s_%s", destNode, destTp),
 		}
 	}
 
@@ -356,6 +369,9 @@ func transformTunnel(raw map[string]any) map[string]any {
 		}
 		if v, ok := targets["l3-vpn-id"].(string); ok {
 			props["vpn_id"] = v
+			// 生成关系字段 for_vpn，格式与 VPN 的 uriTemplate "vpn:{vpn_id}" 一致
+			// GraphAssembler 据此推导出 TUNNEL_FOR 关系边并写入 Neo4j
+			props["for_vpn"] = fmt.Sprintf("vpn:%s", v)
 		}
 	}
 
@@ -453,6 +469,112 @@ func transformBGPPeer(peName string, peer map[string]any) map[string]any {
 // ──────────────────────────────
 // 占位：确保 transform 函数被 collect 方法正确调用
 // ──────────────────────────────
+
+// ──────────────────────────────
+// SegmentList Transform
+// ──────────────────────────────
+
+// extractSegmentLists 从 Tunnel 分页响应中提取 SegmentList 资源。
+// 每个 tunnel policy 的 te-tuples[].explicit-tunnel[] 对应一条 SegmentList。
+func extractSegmentLists(rawList []map[string]any) []connector.Resource {
+	var resources []connector.Resource
+
+	for _, raw := range rawList {
+		tunnelID, _ := raw["instance-id"].(string)
+		if tunnelID == "" {
+			continue
+		}
+
+		tuples, ok := raw["te-tuples"].([]any)
+		if !ok {
+			continue
+		}
+
+		for _, t := range tuples {
+			tuple, ok := t.(map[string]any)
+			if !ok {
+				continue
+			}
+			tunnels, ok := tuple["explicit-tunnel"].([]any)
+			if !ok {
+				continue
+			}
+			for _, et := range tunnels {
+				tunnel, ok := et.(map[string]any)
+				if !ok {
+					continue
+				}
+				props := transformSegmentList(tunnelID, tunnel)
+				id, _ := props["segment_list_id"].(string)
+				resources = append(resources, connector.Resource{
+					Kind:       "SegmentList",
+					ID:         id,
+					Properties: props,
+				})
+			}
+		}
+	}
+
+	return resources
+}
+
+// transformSegmentList 将单个 explicit-tunnel 条目转换为 SegmentList 属性。
+// tunnelID 为所属 tunnel policy 的 instance-id。
+func transformSegmentList(tunnelID string, raw map[string]any) map[string]any {
+	props := make(map[string]any)
+
+	listName, _ := raw["tunnel-name"].(string)
+	// 生成稳定键: tunnel_{tunnelID}_{listName}
+	props["segment_list_id"] = fmt.Sprintf("%s_%s", tunnelID, listName)
+	props["tunnel_id"] = tunnelID
+	props["name"] = listName
+
+	// 生成关系字段 for_tunnel，格式与 Tunnel 的 uriTemplate "tunnel:{tunnel_id}" 一致
+	// GraphAssembler 据此推导出 SEGMENT_LIST_OF 关系边
+	props["for_tunnel"] = fmt.Sprintf("tunnel:%s", tunnelID)
+
+	// 提取 hop 信息：explicit-tunnel → te-path[] → explicit-path[] → hop
+	// 将全部 te-path 下的 explicit-path hops 聚合为一个列表
+	var hops []string
+	if tePaths, ok := raw["te-path"].([]any); ok {
+		for _, tp := range tePaths {
+			tePath, ok := tp.(map[string]any)
+			if !ok {
+				continue
+			}
+			expPaths, ok := tePath["explicit-path"].([]any)
+			if !ok {
+				continue
+			}
+			for _, ep := range expPaths {
+				hop, ok := ep.(map[string]any)
+				if !ok {
+					continue
+				}
+				hopType, _ := hop["hop-type"].(string)
+				nodeID, _ := hop["node-id"].(string)
+				linkID, _ := hop["link-id"].(string)
+				// 拼接 hop 标识: {hop-type}({node-id}:{link-id})
+				parts := make([]string, 0, 2)
+				if nodeID != "" {
+					parts = append(parts, nodeID)
+				}
+				if linkID != "" {
+					parts = append(parts, linkID)
+				}
+				if len(parts) > 0 {
+					hops = append(hops, fmt.Sprintf("%s(%s)", hopType, strings.Join(parts, ":")))
+				} else {
+					hops = append(hops, hopType)
+				}
+			}
+		}
+	}
+	props["hops"] = hops
+	props["hop_count"] = len(hops)
+
+	return props
+}
 
 // 确保 connector.Resource 被引用
 var _ = connector.Resource{}

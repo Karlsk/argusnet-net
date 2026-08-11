@@ -32,7 +32,7 @@ func (c *ControllerClient) FetchISISNeighbors(ctx context.Context, peName string
 		return "", fmt.Errorf("marshal isis request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, "/restconf/operations/oper-rpc:isis-neighbor", strings.NewReader(string(bodyBytes)))
+	resp, err := c.http.PostJSON(ctx, c.apiPaths.ISISNeighbors, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("fetch isis text for %s: %w", peName, err)
 	}
@@ -66,7 +66,7 @@ func (c *ControllerClient) FetchBGPPeers(ctx context.Context, peName string) (st
 		return "", fmt.Errorf("marshal bgp request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, "/restconf/operations/oper-rpc:bgp-peer-config", strings.NewReader(string(bodyBytes)))
+	resp, err := c.http.PostJSON(ctx, c.apiPaths.BGPPeers, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("fetch bgp text for %s: %w", peName, err)
 	}
@@ -99,7 +99,7 @@ func (c *ControllerClient) FetchVPNConfig(ctx context.Context, peName string) (s
 		return "", fmt.Errorf("marshal vpn config request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, "/restconf/operations/oper-rpc:vpn-config", strings.NewReader(string(bodyBytes)))
+	resp, err := c.http.PostJSON(ctx, c.apiPaths.VPNConfig, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("fetch vpn config for %s: %w", peName, err)
 	}
@@ -132,7 +132,7 @@ func (c *ControllerClient) FetchCurrentConfig(ctx context.Context, peName string
 		return "", fmt.Errorf("marshal current config request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, "/restconf/operations/oper-rpc:current-config", strings.NewReader(string(bodyBytes)))
+	resp, err := c.http.PostJSON(ctx, c.apiPaths.CurrentConfig, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("fetch current config for %s: %w", peName, err)
 	}
@@ -165,7 +165,7 @@ func (c *ControllerClient) FetchGlobalRoute(ctx context.Context, peName string) 
 		return "", fmt.Errorf("marshal global route request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, "/restconf/operations/oper-rpc:global-route", strings.NewReader(string(bodyBytes)))
+	resp, err := c.http.PostJSON(ctx, c.apiPaths.GlobalRoute, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("fetch global route for %s: %w", peName, err)
 	}

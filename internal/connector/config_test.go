@@ -54,8 +54,8 @@ func TestLoadConnectorConfig(t *testing.T) {
 	if e3.Type != "controller" {
 		t.Errorf("entries[2].Type = %q, want %q", e3.Type, "controller")
 	}
-	if len(e3.EntityTypes) != 8 {
-		t.Errorf("entries[2].EntityTypes len = %d, want 8", len(e3.EntityTypes))
+	if len(e3.EntityTypes) != 9 {
+		t.Errorf("entries[2].EntityTypes len = %d, want 9", len(e3.EntityTypes))
 	}
 	if e3.Auth.Type != "bearer" {
 		t.Errorf("entries[2].Auth.Type = %q, want %q", e3.Auth.Type, "bearer")

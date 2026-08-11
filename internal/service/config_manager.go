@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,17 @@ type DynamicConfig struct {
 	SyncInterval  time.Duration `json:"sync_interval"` // 支持 "1h", "30m" 等 Duration 字符串解析
 	EventBusMode  string        `json:"event_bus_mode"`
 	ChannelBuffer int           `json:"channel_buffer"`
+
+	// Kafka 数据源 (DataSource Layer) —— 从外部系统接收变更事件，修改后需重启生效
+	KafkaEnabled bool   `json:"kafka_enabled"`
+	KafkaBrokers string `json:"kafka_brokers"`  // 逗号分隔，如 "broker1:9092,broker2:9092"
+	KafkaTopic   string `json:"kafka_topic"`    // 外部事件 Topic
+	KafkaGroupID string `json:"kafka_group_id"` // Consumer Group ID
+
+	// EventBus Kafka 配置 —— 当 event_bus_mode="kafka" 时生效，修改后需重启生效
+	EventBusKafkaBrokers string `json:"event_bus_kafka_brokers"` // 逗号分隔
+	EventBusKafkaTopic   string `json:"event_bus_kafka_topic"`
+	EventBusKafkaGroupID string `json:"event_bus_kafka_group_id"`
 
 	// 快照管理 (Snapshot)
 	SnapshotRetentionDays int  `json:"snapshot_retention_days"`
@@ -73,6 +85,13 @@ func NewConfigManager(
 			SyncInterval:          1 * time.Hour,
 			EventBusMode:          baseCfg.EventBus.Mode,
 			ChannelBuffer:         baseCfg.Channel.BufferSize,
+			KafkaEnabled:          baseCfg.Kafka.Enabled,
+			KafkaBrokers:          strings.Join(baseCfg.Kafka.Brokers, ","),
+			KafkaTopic:            baseCfg.Kafka.Topic,
+			KafkaGroupID:          baseCfg.Kafka.GroupID,
+			EventBusKafkaBrokers:  strings.Join(baseCfg.EventBus.Kafka.Brokers, ","),
+			EventBusKafkaTopic:    baseCfg.EventBus.Kafka.Topic,
+			EventBusKafkaGroupID:  baseCfg.EventBus.Kafka.GroupID,
 			SnapshotRetentionDays: baseCfg.Snapshot.RetentionDays,
 			SnapshotMaxActive:     baseCfg.Snapshot.MaxActive,
 			AutoCheckpoint:        true, // 默认开启 Checkpoint
@@ -117,6 +136,14 @@ func (m *ConfigManager) Get() DynamicConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.current
+}
+
+// SetScheduler 设置或更新 SyncScheduler 引用（用于延迟注入，打破循环依赖）。
+// 调用方必须在 scheduler 创建后调用此方法，之后 applyLocked 才会重载调度器配置。
+func (m *ConfigManager) SetScheduler(s *SyncScheduler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scheduler = s
 }
 
 // SaveAndApply 保存配置到数据库，写回本地备份，并实时热重载模块。

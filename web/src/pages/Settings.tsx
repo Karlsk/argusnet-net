@@ -343,6 +343,95 @@ export default function Settings() {
           >
             <InputNumber min={10} max={1000} style={{ width: 150 }} />
           </Form.Item>
+
+          {/* EventBus Kafka 参数 — 仅 kafka 模式时显示 */}
+          <Form.Item noStyle shouldUpdate={(prev, curr) => prev.event_bus_mode !== curr.event_bus_mode}>
+            {({ getFieldValue }) => {
+              if (getFieldValue('event_bus_mode') === 'kafka') {
+                return (
+                  <Card
+                    bordered={false}
+                    size="small"
+                    title="EventBus Kafka 配置"
+                    style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
+                    styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
+                    extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
+                  >
+                    <Form.Item
+                      name="event_bus_kafka_brokers"
+                      label="Broker 地址"
+                      extra="逗号分隔，如 172.17.1.224:9092,172.17.1.225:9092"
+                    >
+                      <Input placeholder="172.17.1.224:9092" />
+                    </Form.Item>
+                    <Form.Item
+                      name="event_bus_kafka_topic"
+                      label="Topic"
+                    >
+                      <Input placeholder="internal-sync-events" />
+                    </Form.Item>
+                    <Form.Item
+                      name="event_bus_kafka_group_id"
+                      label="Consumer Group ID"
+                    >
+                      <Input placeholder="network-twin" />
+                    </Form.Item>
+                  </Card>
+                );
+              }
+              return null;
+            }}
+          </Form.Item>
+
+          {/* Kafka 数据源 (DataSource Layer) */}
+          <Card
+            bordered={false}
+            size="small"
+            title="Kafka 外部数据源"
+            style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
+            styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
+            extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
+          >
+            <Form.Item
+              name="kafka_enabled"
+              label="启用 Kafka 数据源"
+              valuePropName="checked"
+              extra="开启后从外部 Kafka Topic 消费变更事件写入 EventBus"
+            >
+              <Switch />
+            </Form.Item>
+
+            <Form.Item noStyle shouldUpdate={(prev, curr) => prev.kafka_enabled !== curr.kafka_enabled}>
+              {({ getFieldValue }) => {
+                if (getFieldValue('kafka_enabled')) {
+                  return (
+                    <>
+                      <Form.Item
+                        name="kafka_brokers"
+                        label="Broker 地址"
+                        extra="逗号分隔多个 Broker"
+                      >
+                        <Input placeholder="172.17.1.224:9092" />
+                      </Form.Item>
+                      <Form.Item
+                        name="kafka_topic"
+                        label="外部事件 Topic"
+                      >
+                        <Input placeholder="external-sync-events" />
+                      </Form.Item>
+                      <Form.Item
+                        name="kafka_group_id"
+                        label="Consumer Group ID"
+                      >
+                        <Input placeholder="network-twin" />
+                      </Form.Item>
+                    </>
+                  );
+                }
+                return null;
+              }}
+            </Form.Item>
+          </Card>
         </Card>
       ),
     },

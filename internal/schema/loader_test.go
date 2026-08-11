@@ -376,11 +376,11 @@ func TestLoadOntologyDir(t *testing.T) {
 	}
 
 	// Verify counts per spec SC-002 and SC-003
-	if len(entityTypes) != 12 {
-		t.Errorf("entityTypes count = %d, want 12", len(entityTypes))
+	if len(entityTypes) != 13 {
+		t.Errorf("entityTypes count = %d, want 13", len(entityTypes))
 	}
-	if len(relationTypes) != 7 {
-		t.Errorf("relationTypes count = %d, want 7", len(relationTypes))
+	if len(relationTypes) != 8 {
+		t.Errorf("relationTypes count = %d, want 8", len(relationTypes))
 	}
 
 	// Build lookup maps

@@ -5,9 +5,20 @@ export interface SystemConfig {
   sync_interval: string;
   event_bus_mode: string;
   channel_buffer: number;
+  // Kafka 数据源 (DataSource Layer) — 修改后需重启生效
+  kafka_enabled: boolean;
+  kafka_brokers: string;
+  kafka_topic: string;
+  kafka_group_id: string;
+  // EventBus Kafka 配置 — 当 event_bus_mode="kafka" 时生效，修改后需重启生效
+  event_bus_kafka_brokers: string;
+  event_bus_kafka_topic: string;
+  event_bus_kafka_group_id: string;
+  // 快照管理
   snapshot_retention_days: number;
   snapshot_max_active: number;
   auto_checkpoint: boolean;
+  // 安全与限流
   rate_limit_rps: number;
   rate_limit_burst: number;
   cb_failure_threshold: number;

@@ -28,6 +28,9 @@ type ControllerClient struct {
 	name    string
 	baseURL string // API 基地址，供 Metadata 使用
 
+	// API 路径配置（可从 YAML config.api_paths 覆盖）
+	apiPaths ControllerAPIPaths
+
 	// Token 管理
 	tokenURL     string
 	username     string
@@ -67,6 +70,9 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		desSecretKey = "9mng65v8jf4lxn93nabf981m" // 默认密钥
 	}
 
+	// 解析 api_paths 配置（未配置则使用默认值）
+	apiPaths := parseAPIPaths(cfg)
+
 	slog.Info("NewControllerClient parsed config",
 		"name", name,
 		"username", username,
@@ -81,6 +87,7 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		http:         client,
 		name:         name,
 		baseURL:      baseURL,
+		apiPaths:     apiPaths,
 		tokenURL:     tokenURL,
 		username:     username,
 		password:     password,
