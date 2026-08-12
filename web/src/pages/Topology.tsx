@@ -1,44 +1,52 @@
-import { useState, useEffect } from 'react';
-import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, message } from 'antd';
-import {
-  ReloadOutlined,
-  FullscreenOutlined,
-  ExpandOutlined,
-} from '@ant-design/icons';
+import { useState, useEffect, useCallback } from 'react';
+import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, Divider, message } from 'antd';
+import { ReloadOutlined, FullscreenOutlined, ExpandOutlined } from '@ant-design/icons';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
+import type { TopoMode } from '../components/TopologyGraph/TopologyGraph';
 import { fetchAllTopology } from '../api/topology';
 import type { TopologyNode, TopologyData } from '../api/types';
 
 const TOPO_TYPE_OPTIONS = [
   { label: '物理拓扑', value: 'physical' },
-  { label: '逻辑拓扑', value: 'logical' },
+  { label: '隧道拓扑 (SR-TE)', value: 'tunnel' },
+  { label: 'VPN 视图', value: 'vpn' },
 ];
 
-const PHYSICAL_LABELS = ['Device', 'Link'];
-const LOGICAL_LABELS = ['VPN', 'Tunnel'];
+const LABEL_MAP: Record<string, string[]> = {
+  physical: ['Device', 'Link'],
+  tunnel: ['Device', 'Tunnel', 'SegmentList'],
+  vpn: ['VPN'],
+};
+
+/** 根据视图类型和元素属性推断抽屉标题 */
+function drawerTitle(node: TopologyNode, mode: string): string {
+  const labels: string[] = (node._labels as string[]) || [];
+  if (labels.includes('Link') || (node.uri as string)?.startsWith('link:')) return '链路属性';
+  if (labels.includes('Tunnel') || (node.uri as string)?.startsWith('tunnel:')) return '隧道属性';
+  if (labels.includes('VPN') || (node.uri as string)?.startsWith('vpn:')) return 'VPN 属性';
+  if (mode === 'vpn') return 'VPN 属性';
+  if (mode === 'tunnel') return '隧道属性';
+  return '设备属性';
+}
 
 export default function Topology() {
-  const [selectedType, setSelectedType] = useState('physical');
+  const [selectedType, setSelectedType] = useState<'physical' | 'tunnel' | 'vpn'>('physical');
   const [limit, setLimit] = useState(200);
   const [data, setData] = useState<TopologyData>({ nodes: [], count: 0 });
   const [loading, setLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
   const [showEdgeLabels, setShowEdgeLabels] = useState(true);
+  /** key = tunnel_id, value = SegmentList 节点数组 */
+  const [segmentListMap, setSegmentListMap] = useState<Map<string, TopologyNode[]>>(new Map());
 
   const doQuery = async () => {
     setLoading(true);
     try {
-      let result: TopologyData;
-      if (selectedType === 'physical') {
-        result = await fetchAllTopology(PHYSICAL_LABELS, limit);
-      } else {
-        result = await fetchAllTopology(LOGICAL_LABELS, limit);
-      }
+      const labels = LABEL_MAP[selectedType] || ['Device'];
+      const result = await fetchAllTopology(labels, limit);
       setData(result);
     } catch (err: unknown) {
-      message.error(
-        `查询失败：${err instanceof Error ? err.message : '未知错误'}`
-      );
+      message.error(`查询失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
       setLoading(false);
     }
@@ -49,11 +57,25 @@ export default function Topology() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedType]);
 
+  const handleSegmentLists = useCallback((map: Map<string, TopologyNode[]>) => {
+    setSegmentListMap(map);
+  }, []);
+
   /** 过滤内部字段，仅展示业务属性 */
   const displayProps = (node: TopologyNode) =>
     Object.entries(node).filter(
-      ([k]) => !k.startsWith('_') && k !== 'elementId'
+      ([k, v]) => !k.startsWith('_') && k !== 'elementId' && !Array.isArray(v)
     );
+
+  /** 当前选中隧道对应的 SegmentList 列表 */
+  const currentSegLists = selectedNode
+    ? segmentListMap.get((selectedNode.tunnel_id as string) || '') || []
+    : [];
+
+  const isTunnelEdge =
+    selectedNode &&
+    ((selectedNode._labels as string[])?.includes('Tunnel') ||
+      (selectedNode.uri as string)?.startsWith('tunnel:'));
 
   return (
     <div className="page-content" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -61,9 +83,9 @@ export default function Topology() {
       <div className="toolbar">
         <Select
           value={selectedType}
-          onChange={setSelectedType}
+          onChange={(v) => setSelectedType(v as any)}
           options={TOPO_TYPE_OPTIONS}
-          style={{ width: 160 }}
+          style={{ width: 180 }}
           size="middle"
         />
         <InputNumber
@@ -75,34 +97,17 @@ export default function Topology() {
           style={{ width: 140 }}
           size="middle"
         />
-        <Button
-          type="primary"
-          icon={<ReloadOutlined />}
-          onClick={doQuery}
-          loading={loading}
-        >
+        <Button type="primary" icon={<ReloadOutlined />} onClick={doQuery} loading={loading}>
           查询
         </Button>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px' }}>
           <span style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>显示连线文本</span>
-          <Switch
-            checked={showEdgeLabels}
-            onChange={setShowEdgeLabels}
-            size="small"
-          />
+          <Switch checked={showEdgeLabels} onChange={setShowEdgeLabels} size="small" />
         </div>
         <div style={{ flex: 1 }} />
         <Tag color="blue">{data.count} 节点</Tag>
-        <Button
-          icon={<ExpandOutlined />}
-          size="small"
-          title="适应画布"
-        />
-        <Button
-          icon={<FullscreenOutlined />}
-          size="small"
-          title="全屏"
-        />
+        <Button icon={<ExpandOutlined />} size="small" title="适应画布" />
+        <Button icon={<FullscreenOutlined />} size="small" title="全屏" />
       </div>
 
       {/* 图容器 */}
@@ -114,40 +119,103 @@ export default function Topology() {
           nodes={data.nodes}
           onNodeClick={setSelectedNode}
           showEdgeLabels={showEdgeLabels}
+          topoMode={selectedType as TopoMode}
+          onSegmentLists={handleSegmentLists}
         />
       </div>
 
-      {/* 节点属性抽屉 */}
+      {/* 属性抽屉 */}
       <Drawer
-        title={selectedNode && (selectedNode._labels?.includes('Link') ? '链路属性' : '设备属性')}
+        title={selectedNode ? drawerTitle(selectedNode, selectedType) : ''}
         placement="right"
         open={!!selectedNode}
         onClose={() => setSelectedNode(null)}
-        width={380}
+        width={400}
         styles={{
           header: {
             background: 'var(--bg-elevated)',
             borderBottom: '1px solid var(--border-color)',
             color: 'var(--text-primary)',
           },
-          body: {
-            background: 'var(--bg-elevated)',
-            padding: 0,
-          },
+          body: { background: 'var(--bg-elevated)', padding: 0 },
         }}
       >
         {selectedNode && (
           <div className="property-panel" style={{ border: 'none', borderRadius: 0 }}>
+            {/* 基础属性 */}
             {displayProps(selectedNode).map(([key, value]) => (
               <div className="property-row" key={key}>
                 <span className="property-key">{key}</span>
                 <span className="property-value">
-                  {typeof value === 'object'
-                    ? JSON.stringify(value)
-                    : String(value ?? '')}
+                  {typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')}
                 </span>
               </div>
             ))}
+
+            {/* SegmentList 详情（仅隧道拓扑且选中的是 Tunnel 边时显示） */}
+            {isTunnelEdge && currentSegLists.length > 0 && (
+              <>
+                <Divider
+                  style={{
+                    margin: '8px 0',
+                    borderColor: 'var(--border-color)',
+                    color: 'var(--text-secondary)',
+                    fontSize: '12px',
+                  }}
+                >
+                  路径详情（SegmentList × {currentSegLists.length}）
+                </Divider>
+                {currentSegLists.map((sl, idx) => {
+                  const hops = (sl.hops as string[]) || [];
+                  return (
+                    <div
+                      key={sl.uri as string || idx}
+                      style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)' }}
+                    >
+                      <div style={{ color: 'var(--text-primary)', fontWeight: 600, marginBottom: 4, fontSize: '13px' }}>
+                        #{idx + 1} {(sl.name as string) || (sl.segment_list_id as string)}
+                        <span
+                          style={{
+                            marginLeft: 8,
+                            fontSize: '11px',
+                            color: 'var(--text-secondary)',
+                            fontWeight: 400,
+                          }}
+                        >
+                          {hops.length} hops
+                        </span>
+                      </div>
+                      {hops.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {hops.map((hop, hi) => (
+                            <span key={hi} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <span
+                                style={{
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border-color)',
+                                  borderRadius: 4,
+                                  padding: '2px 6px',
+                                  fontSize: '11px',
+                                  color: 'var(--text-primary)',
+                                  fontFamily: 'monospace',
+                                }}
+                              >
+                                {hop}
+                              </span>
+                              {hi < hops.length - 1 && (
+                                <span style={{ color: 'var(--text-secondary)', fontSize: '10px' }}>→</span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>无 Hop 数据</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
+            )}
           </div>
         )}
       </Drawer>

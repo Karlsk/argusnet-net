@@ -178,6 +178,18 @@ export default function Snapshots() {
     },
   ];
 
+  // 对比选项：固定第一项「当前（实时）」= default DB，其后是历史快照
+  const diffOptions = [
+    {
+      label: '当前（实时）',
+      value: 'default',
+    },
+    ...snapshots.map((s) => ({
+      label: s.name,
+      value: s.name,
+    })),
+  ];
+
   const snapshotOptions = snapshots.map((s) => ({
     label: s.name,
     value: s.name,
@@ -254,37 +266,61 @@ export default function Snapshots() {
           setDiffResult(null);
         }}
         footer={null}
-        width={600}
+        width={680}
       >
         <Space
           direction="vertical"
           size="middle"
           style={{ width: '100%', marginTop: 16 }}
         >
-          <Space>
+          <Space align="center" wrap>
             <Select
-              placeholder="快照 A"
-              options={snapshotOptions}
+              placeholder="基准（A）"
+              options={diffOptions}
               value={diffA || undefined}
               onChange={setDiffA}
-              style={{ width: 200 }}
+              style={{ width: 220 }}
+              optionRender={(opt) =>
+                opt.value === 'default' ? (
+                  <span>
+                    <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
+                    {opt.label}
+                  </span>
+                ) : (
+                  <span>{opt.label as string}</span>
+                )
+              }
             />
-            <span style={{ color: 'var(--text-secondary)' }}>vs</span>
+            <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>vs</span>
             <Select
-              placeholder="快照 B"
-              options={snapshotOptions}
+              placeholder="对比（B）"
+              options={diffOptions}
               value={diffB || undefined}
               onChange={setDiffB}
-              style={{ width: 200 }}
+              style={{ width: 220 }}
+              optionRender={(opt) =>
+                opt.value === 'default' ? (
+                  <span>
+                    <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
+                    {opt.label}
+                  </span>
+                ) : (
+                  <span>{opt.label as string}</span>
+                )
+              }
             />
             <Button
               type="primary"
               onClick={handleDiff}
               loading={diffing}
+              disabled={!diffA || !diffB || diffA === diffB}
             >
               对比
             </Button>
           </Space>
+          {diffA === diffB && diffA && (
+            <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>请选择不同的两个版本进行对比</span>
+          )}
 
           {diffResult && (
             <Row gutter={[16, 16]}>
