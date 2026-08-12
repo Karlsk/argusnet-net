@@ -84,6 +84,8 @@ type SnapshotManager struct {
 	auditLog      *AuditLog                     // V1-18: 审计日志
 	retentionDays int                           // V1-20: TTL 保留天数，0 = 不自动清理
 	repo          repository.SnapshotRepository // V2-06: 元数据持久化（nil 时走 metaCache）
+	activeSnapshot string                        // 当前恢复应用中的快照名称
+	activeMu       sync.RWMutex                  // 保护 activeSnapshot 读写
 }
 
 // Option SnapshotManager 可选依赖注入（V2-06）。
@@ -120,6 +122,20 @@ func NewSnapshotManager(g graph.GraphDB, lock *GraphLock, snapDir string, maxAct
 		opt(sm)
 	}
 	return sm
+}
+
+// ActiveSnapshot 返回当前激活应用的快照名称。空字符串表示实时数据。
+func (sm *SnapshotManager) ActiveSnapshot() string {
+	sm.activeMu.RLock()
+	defer sm.activeMu.RUnlock()
+	return sm.activeSnapshot
+}
+
+// SetActiveSnapshot 设置当前激活应用的快照名称。
+func (sm *SnapshotManager) SetActiveSnapshot(name string) {
+	sm.activeMu.Lock()
+	sm.activeSnapshot = name
+	sm.activeMu.Unlock()
 }
 
 // AuditLog 返回审计日志实例，供外部（如 MCP/Service）查询审计记录。
@@ -622,6 +638,8 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 	if cloneErr := sm.graph.CloneDB(ctx, name, "default"); cloneErr != nil {
 		return fmt.Errorf("clone db: %w", cloneErr)
 	}
+
+	sm.SetActiveSnapshot(name)
 
 	return nil
 }

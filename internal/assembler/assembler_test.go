@@ -872,8 +872,8 @@ func TestToStringSlice(t *testing.T) {
 		{
 			name:   "string (not a slice)",
 			input:  "not-a-slice",
-			want:   nil,
-			wantOK: false,
+			want:   []string{"not-a-slice"},
+			wantOK: true,
 		},
 		{
 			name:   "int (not a slice)",

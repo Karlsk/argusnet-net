@@ -121,7 +121,7 @@ func BenchmarkHealthEndpoint(b *testing.B) {
 
 func TestConcurrentRequests(t *testing.T) {
 	engine := gin.New()
-	engine.Use(middleware.RateLimit(10000, 10000)) // 高阈值不影响并发测试
+	engine.Use(middleware.RateLimit())
 	engine.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
@@ -188,6 +188,8 @@ func TestRateLimit_UnderLoad(t *testing.T) {
 // --- API 可靠性验证: 熔断器三态完整流转 ---
 
 func TestCircuitBreaker_ThreeStateTransition(t *testing.T) {
+	middleware.SharedCB.Reset()
+	defer middleware.SharedCB.Reset()
 	engine := gin.New()
 	engine.Use(middleware.CircuitBreaker(3, 100*time.Millisecond))
 

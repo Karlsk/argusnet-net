@@ -217,13 +217,15 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// V2-07: 记录同步日志
 	s.recordSyncLog(ctx, "full", "success", result, start, nil)
 
-	// V2-21: FullSync 完成后自动导出快照（snapshotMgr 为 nil 或未开启自动快照时跳过）
-	if s.snapshotMgr != nil && s.autoCheckpointFunc() {
-		snapshotName := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
-		if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations); snapErr != nil {
-			slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
-		} else {
-			slog.Info("snapshot created after fullsync", "snapshot", snapshotName)
+	if s.snapshotMgr != nil {
+		s.snapshotMgr.SetActiveSnapshot("")
+		if s.autoCheckpointFunc() {
+			snapshotName := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
+			if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations, "全量同步自动快照"); snapErr != nil {
+				slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
+			} else {
+				slog.Info("snapshot created after fullsync", "snapshot", snapshotName)
+			}
 		}
 	}
 

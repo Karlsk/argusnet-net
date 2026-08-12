@@ -38,9 +38,20 @@ func (l *LimiterSettings) Allow() bool {
 }
 
 // RateLimit 返回支持动态参数的令牌桶限流中间件。
-func RateLimit() gin.HandlerFunc {
+func RateLimit(args ...int) gin.HandlerFunc {
+	var localLimiter *LimiterSettings
+	if len(args) >= 2 {
+		r, b := args[0], args[1]
+		localLimiter = &LimiterSettings{
+			limiter: rate.NewLimiter(rate.Limit(r), b),
+		}
+	}
 	return func(c *gin.Context) {
-		if !SharedLimiter.Allow() {
+		l := SharedLimiter
+		if localLimiter != nil {
+			l = localLimiter
+		}
+		if !l.Allow() {
 			response.Fail(c, http.StatusTooManyRequests, response.CodeRateLimitExceed, "rate limit exceeded")
 			c.Abort()
 			return

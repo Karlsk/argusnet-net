@@ -31,7 +31,7 @@ func TestNewAnalysisService(t *testing.T) {
 func TestAnalysisService_QueryTopology_DefaultParams(t *testing.T) {
 	gdb := &mockGraphDB{
 		queryResults: []map[string]any{
-			{"n": map[string]any{"uri": "device:SN001", "hostname": "router-01"}},
+			{"props": map[string]any{"uri": "device:SN001", "hostname": "router-01"}},
 		},
 	}
 	lock := snapshot.NewGraphLock()
@@ -63,8 +63,8 @@ func TestAnalysisService_QueryTopology_DefaultParams(t *testing.T) {
 func TestAnalysisService_QueryTopology_CustomParams(t *testing.T) {
 	gdb := &mockGraphDB{
 		queryResults: []map[string]any{
-			{"n": map[string]any{"uri": "iface:SN001_GE1", "if_name": "GE1/0/1"}},
-			{"n": map[string]any{"uri": "iface:SN001_GE2", "if_name": "GE1/0/2"}},
+			{"props": map[string]any{"uri": "iface:SN001_GE1", "if_name": "GE1/0/1"}},
+			{"props": map[string]any{"uri": "iface:SN001_GE2", "if_name": "GE1/0/2"}},
 		},
 	}
 	lock := snapshot.NewGraphLock()

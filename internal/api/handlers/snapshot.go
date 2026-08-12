@@ -20,6 +20,7 @@ type snapshotService interface {
 	Create(ctx context.Context, name string, description ...string) (snapshot.SnapshotMeta, error)
 	Delete(ctx context.Context, name string) error
 	UpdateDescription(ctx context.Context, name, description string) error
+	ActiveSnapshot() string
 	AuditQuery(filter snapshot.AuditFilter) []snapshot.AuditEntry
 	AuditRecent(n int) []snapshot.AuditEntry
 }
@@ -41,6 +42,7 @@ type snapshotItem struct {
 	CreatedAt   string `json:"created_at"`
 	NodeCount   int    `json:"node_count"`
 	RelCount    int    `json:"rel_count"`
+	IsActive    bool   `json:"is_active"`
 }
 
 // ListSnapshots 列出所有快照。
@@ -61,6 +63,7 @@ func (h *SnapshotHandler) ListSnapshots(c *gin.Context) {
 		return
 	}
 
+	active := h.svc.ActiveSnapshot()
 	var list []snapshotItem
 	for _, m := range metas {
 		list = append(list, snapshotItem{
@@ -69,9 +72,13 @@ func (h *SnapshotHandler) ListSnapshots(c *gin.Context) {
 			CreatedAt:   m.CreatedAt.Format(time.RFC3339),
 			NodeCount:   m.NodeCount,
 			RelCount:    m.RelCount,
+			IsActive:    m.Name == active,
 		})
 	}
-	response.OK(c, gin.H{"snapshots": list})
+	response.OK(c, gin.H{
+		"snapshots":       list,
+		"active_snapshot": active,
+	})
 }
 
 // CreateSnapshotRequest 创建快照请求。
@@ -205,7 +212,7 @@ func (h *SnapshotHandler) RestoreSnapshot(c *gin.Context) {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
-	response.OK(c, gin.H{"message": "restored", "name": req.Name})
+	response.OK(c, gin.H{"message": "restored", "name": req.Name, "active_snapshot": req.Name})
 }
 
 // DiffSnapshots 对比两个快照。

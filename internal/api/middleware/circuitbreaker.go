@@ -113,6 +113,17 @@ func (m *CBManager) Update(threshold int, timeout time.Duration) {
 	m.cb.timeout = timeout
 }
 
+// Reset 重置熔断器状态为 Closed
+func (m *CBManager) Reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cb.mu.Lock()
+	defer m.cb.mu.Unlock()
+	m.cb.state = StateClosed
+	m.cb.failures = 0
+	m.cb.halfOpenPending = false
+}
+
 // Allow 校验请求是否被允许通过
 func (m *CBManager) Allow() bool {
 	m.mu.Lock()
@@ -135,9 +146,38 @@ func (m *CBManager) RecordSuccess() {
 }
 
 // CircuitBreaker 返回三态熔断器中间件。
-func CircuitBreaker() gin.HandlerFunc {
+func CircuitBreaker(args ...any) gin.HandlerFunc {
+	var cbInst *circuitBreaker
+	if len(args) >= 2 {
+		if threshold, ok := args[0].(int); ok {
+			if timeout, ok := args[1].(time.Duration); ok {
+				cbInst = newCircuitBreaker(threshold, timeout)
+			}
+		}
+	}
 	return func(c *gin.Context) {
-		if !SharedCB.Allow() {
+		allow := func() bool {
+			if cbInst != nil {
+				return cbInst.allow()
+			}
+			return SharedCB.Allow()
+		}
+		recordSuccess := func() {
+			if cbInst != nil {
+				cbInst.recordSuccess()
+			} else {
+				SharedCB.RecordSuccess()
+			}
+		}
+		recordFailure := func() {
+			if cbInst != nil {
+				cbInst.recordFailure()
+			} else {
+				SharedCB.RecordFailure()
+			}
+		}
+
+		if !allow() {
 			response.Fail(c, http.StatusServiceUnavailable, response.CodeCircuitBreakOpen, "service unavailable, circuit breaker open")
 			c.Abort()
 			return
@@ -147,9 +187,9 @@ func CircuitBreaker() gin.HandlerFunc {
 
 		status := c.Writer.Status()
 		if status >= 500 && status < 600 {
-			SharedCB.RecordFailure()
-		} else {
-			SharedCB.RecordSuccess()
+			recordFailure()
+		} else if status >= 200 && status < 400 {
+			recordSuccess()
 		}
 	}
 }

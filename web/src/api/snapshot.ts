@@ -2,9 +2,9 @@ import client from './client';
 import type { SnapshotListData, SnapshotDiffData, SnapshotItem } from './types';
 
 /** 列出所有快照 — GET /api/v1/snapshot */
-export async function listSnapshots(): Promise<SnapshotItem[]> {
+export async function listSnapshots(): Promise<SnapshotListData> {
   const { data } = await client.get<SnapshotListData>('/api/v1/snapshot');
-  return data.snapshots || [];
+  return data;
 }
 
 /** 创建快照 — POST /api/v1/snapshot */

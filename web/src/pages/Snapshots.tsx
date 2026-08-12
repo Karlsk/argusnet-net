@@ -12,6 +12,7 @@ import {
   Row,
   Col,
   Statistic,
+  Alert,
 } from 'antd';
 import {
   PlusOutlined,
@@ -20,6 +21,7 @@ import {
   DiffOutlined,
   ReloadOutlined,
   EditOutlined,
+  CheckCircleOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -53,11 +55,16 @@ export default function Snapshots() {
   const [editDescription, setEditDescription] = useState('');
   const [updating, setUpdating] = useState(false);
 
+  const [activeSnapshot, setActiveSnapshot] = useState<string>('');
+
   const loadData = async () => {
     setLoading(true);
     try {
-      const data = await listSnapshots();
-      setSnapshots(data);
+      const res = await listSnapshots();
+      setSnapshots(res.snapshots || []);
+      if (res.active_snapshot !== undefined) {
+        setActiveSnapshot(res.active_snapshot);
+      }
     } catch (err: unknown) {
       message.error(`加载失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -122,7 +129,9 @@ export default function Snapshots() {
   const handleRestore = async (name: string) => {
     try {
       await restoreSnapshot(name);
-      message.success(`已恢复到快照 "${name}"`);
+      message.success(`已成功恢复到快照 "${name}"`);
+      setActiveSnapshot(name);
+      loadData();
     } catch (err: unknown) {
       message.error(`恢复失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
@@ -159,12 +168,22 @@ export default function Snapshots() {
       title: '名称',
       dataIndex: 'name',
       key: 'name',
-      width: 180,
-      render: (name: string) => (
-        <Tag color="blue" style={{ fontSize: 13 }}>
-          {name}
-        </Tag>
-      ),
+      width: 280,
+      render: (name: string, record: SnapshotItem) => {
+        const isActive = record.is_active || record.name === activeSnapshot;
+        return (
+          <Space size={6} align="center">
+            <Tag color="blue" style={{ fontSize: 13 }}>
+              {name}
+            </Tag>
+            {isActive && (
+              <Tag color="success" icon={<CheckCircleOutlined />} style={{ fontSize: 12 }}>
+                当前应用中
+              </Tag>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: '描述',
@@ -204,34 +223,43 @@ export default function Snapshots() {
       title: '操作',
       key: 'actions',
       width: 220,
-      render: (_, record) => (
-        <Space>
-          <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenEdit(record)}>
-            编辑
-          </Button>
-          <Popconfirm
-            title={`确认恢复到快照 "${record.name}"？`}
-            description="当前图数据将被快照内容覆盖"
-            onConfirm={() => handleRestore(record.name)}
-            okText="恢复"
-            cancelText="取消"
-          >
-            <Button size="small" icon={<UndoOutlined />}>
-              恢复
+      render: (_, record) => {
+        const isActive = record.is_active || record.name === activeSnapshot;
+        return (
+          <Space>
+            <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenEdit(record)}>
+              编辑
             </Button>
-          </Popconfirm>
-          <Popconfirm
-            title={`确认删除快照 "${record.name}"？`}
-            onConfirm={() => handleDelete(record.name)}
-            okText="删除"
-            cancelText="取消"
-          >
-            <Button size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+            {isActive ? (
+              <Button size="small" icon={<CheckCircleOutlined />} disabled style={{ color: '#10b981' }}>
+                应用中
+              </Button>
+            ) : (
+              <Popconfirm
+                title={`确认恢复到快照 "${record.name}"？`}
+                description="当前图数据库（default DB）将被快照内容覆盖"
+                onConfirm={() => handleRestore(record.name)}
+                okText="恢复"
+                cancelText="取消"
+              >
+                <Button size="small" icon={<UndoOutlined />}>
+                  恢复
+                </Button>
+              </Popconfirm>
+            )}
+            <Popconfirm
+              title={`确认删除快照 "${record.name}"？`}
+              onConfirm={() => handleDelete(record.name)}
+              okText="删除"
+              cancelText="取消"
+            >
+              <Button size="small" danger icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -278,6 +306,20 @@ export default function Snapshots() {
           <Button icon={<ReloadOutlined />} onClick={loadData} />
         </Space>
       </div>
+
+      {activeSnapshot && (
+        <Alert
+          message={
+            <span>
+              当前图数据库（default）正运行在快照 <strong>{activeSnapshot}</strong> 的恢复基线上。
+            </span>
+          }
+          type="info"
+          showIcon
+          icon={<CheckCircleOutlined style={{ color: '#10b981' }} />}
+          style={{ marginBottom: 16 }}
+        />
+      )}
 
       <Table
         dataSource={filteredSnapshots}

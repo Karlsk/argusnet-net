@@ -23,6 +23,7 @@ export interface TopologyNode {
 /** 快照列表响应 */
 export interface SnapshotListData {
   snapshots: SnapshotItem[];
+  active_snapshot?: string;
 }
 
 /** 快照元数据 */
@@ -32,6 +33,7 @@ export interface SnapshotItem {
   created_at: string;
   node_count: number;
   rel_count: number;
+  is_active?: boolean;
 }
 
 /** 快照 Diff 响应 */

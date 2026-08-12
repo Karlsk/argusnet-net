@@ -225,7 +225,7 @@ func TestRegisterRoutes(t *testing.T) {
 	// 使用不含熔断器的 server，避免多个 501 stub 触发熔断
 	engine := gin.New()
 	engine.Use(gin.Recovery())
-	engine.Use(middleware.RateLimit(100, 200))
+	engine.Use(middleware.RateLimit())
 	srv := &Server{engine: engine, router: engine.Group("/api/v1")}
 
 	srv.RegisterRoutes(&HandlerDeps{
@@ -294,6 +294,8 @@ func TestRun_GracefulShutdown(t *testing.T) {
 }
 
 func TestCircuitBreaker(t *testing.T) {
+	middleware.SharedCB.Reset()
+	defer middleware.SharedCB.Reset()
 	engine := gin.New()
 	// 阈值=2，超时=100ms
 	engine.Use(middleware.CircuitBreaker(2, 100*time.Millisecond))

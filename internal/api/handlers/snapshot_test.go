@@ -62,6 +62,10 @@ func (m *mockSnapshotService) UpdateDescription(_ context.Context, _, _ string) 
 	return nil
 }
 
+func (m *mockSnapshotService) ActiveSnapshot() string {
+	return ""
+}
+
 func (m *mockSnapshotService) AuditQuery(filter snapshot.AuditFilter) []snapshot.AuditEntry {
 	m.lastFilter = filter
 	return m.auditQuery

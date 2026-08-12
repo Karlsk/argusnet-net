@@ -54,6 +54,11 @@ func (s *SnapshotService) UpdateDescription(ctx context.Context, name, descripti
 	return s.manager.UpdateDescription(ctx, name, description)
 }
 
+// ActiveSnapshot 返回当前激活应用的快照名称。
+func (s *SnapshotService) ActiveSnapshot() string {
+	return s.manager.ActiveSnapshot()
+}
+
 // AuditQuery 按过滤条件查询审计日志。
 func (s *SnapshotService) AuditQuery(filter snapshot.AuditFilter) []snapshot.AuditEntry {
 	return s.manager.AuditLog().Query(filter)
