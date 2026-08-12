@@ -25,11 +25,12 @@ import (
 // SnapshotMeta 快照元数据。
 // 由 SnapshotManager.Create 产出，用于 List / Delete / Restore 操作。
 type SnapshotMeta struct {
-	Name      string    // 快照名称
-	CreatedAt time.Time // 创建时间
-	NodeCount int       // 节点数
-	RelCount  int       // 关系数
-	FilePath  string    // YAML 归档文件路径
+	Name        string    // 快照名称
+	Description string    // 快照描述/备注
+	CreatedAt   time.Time // 创建时间
+	NodeCount   int       // 节点数
+	RelCount    int       // 关系数
+	FilePath    string    // YAML 归档文件路径
 }
 
 // SnapshotDiff 快照对比结果。
@@ -164,7 +165,7 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 
 // Create 创建快照：从 default 逻辑 DB 导出数据并归档为 YAML 文件。
 // 使用 RLock 允许并发读，阻塞写操作。
-func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta SnapshotMeta, err error) {
+func (sm *SnapshotManager) Create(ctx context.Context, name string, description ...string) (meta SnapshotMeta, err error) {
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.create",
@@ -174,6 +175,11 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta Snapsh
 
 	sm.lock.RLock()
 	defer sm.lock.RUnlock()
+
+	var desc string
+	if len(description) > 0 {
+		desc = description[0]
+	}
 
 	// V1-18: 审计日志 — 无论成功失败都记录
 	defer func() { //nolint:contextcheck // defer 闭包中无法传递 ctx
@@ -254,11 +260,12 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta Snapsh
 
 	filePath := filepath.Join(sm.snapDir, name+".yaml")
 	meta = SnapshotMeta{
-		Name:      name,
-		CreatedAt: time.Now(),
-		NodeCount: len(nodes),
-		RelCount:  len(rels),
-		FilePath:  filePath,
+		Name:        name,
+		Description: desc,
+		CreatedAt:   time.Now(),
+		NodeCount:   len(nodes),
+		RelCount:    len(rels),
+		FilePath:    filePath,
 	}
 
 	if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
@@ -274,12 +281,13 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta Snapsh
 	// V2-06: 同步写入 Repository
 	if sm.repo != nil {
 		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
-			Name:      meta.Name,
-			CreatedAt: meta.CreatedAt,
-			NodeCount: meta.NodeCount,
-			RelCount:  meta.RelCount,
-			FilePath:  meta.FilePath,
-			Status:    "active",
+			Name:        meta.Name,
+			Description: meta.Description,
+			CreatedAt:   meta.CreatedAt,
+			NodeCount:   meta.NodeCount,
+			RelCount:    meta.RelCount,
+			FilePath:    meta.FilePath,
+			Status:      "active",
 		}); repoErr != nil {
 			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
 		}
@@ -294,13 +302,18 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string) (meta Snapsh
 // CreateFromData 从内存数据直接创建快照（不查询 GraphDB）。
 // 调用者（如 FullSync）必须已持有 GraphLock，本方法不加锁。
 // 复用 exportToYAML + cache + repo + cleanupExpired 逻辑，与 Create 一致。
-func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation) (meta SnapshotMeta, err error) {
+func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation, description ...string) (meta SnapshotMeta, err error) {
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.create_from_data",
 		trace.WithAttributes(attribute.String("snapshot.name", name)),
 	)
 	defer span.End()
+
+	var desc string
+	if len(description) > 0 {
+		desc = description[0]
+	}
 
 	// V1-18: 审计日志 — 无论成功失败都记录
 	defer func() { //nolint:contextcheck // defer 闭包中无法传递 ctx
@@ -322,11 +335,12 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 
 	filePath := filepath.Join(sm.snapDir, name+".yaml")
 	meta = SnapshotMeta{
-		Name:      name,
-		CreatedAt: time.Now(),
-		NodeCount: len(nodes),
-		RelCount:  len(rels),
-		FilePath:  filePath,
+		Name:        name,
+		Description: desc,
+		CreatedAt:   time.Now(),
+		NodeCount:   len(nodes),
+		RelCount:    len(rels),
+		FilePath:    filePath,
 	}
 
 	if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
@@ -342,12 +356,13 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 	// V2-06: 同步写入 Repository
 	if sm.repo != nil {
 		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
-			Name:      meta.Name,
-			CreatedAt: meta.CreatedAt,
-			NodeCount: meta.NodeCount,
-			RelCount:  meta.RelCount,
-			FilePath:  meta.FilePath,
-			Status:    "active",
+			Name:        meta.Name,
+			Description: meta.Description,
+			CreatedAt:   meta.CreatedAt,
+			NodeCount:   meta.NodeCount,
+			RelCount:    meta.RelCount,
+			FilePath:    meta.FilePath,
+			Status:      "active",
 		}); repoErr != nil {
 			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
 		}
@@ -369,11 +384,12 @@ func (sm *SnapshotManager) List(ctx context.Context) ([]SnapshotMeta, error) {
 			metas := make([]SnapshotMeta, 0, len(records))
 			for _, r := range records {
 				metas = append(metas, SnapshotMeta{
-					Name:      r.Name,
-					CreatedAt: r.CreatedAt,
-					NodeCount: r.NodeCount,
-					RelCount:  r.RelCount,
-					FilePath:  r.FilePath,
+					Name:        r.Name,
+					Description: r.Description,
+					CreatedAt:   r.CreatedAt,
+					NodeCount:   r.NodeCount,
+					RelCount:    r.RelCount,
+					FilePath:    r.FilePath,
 				})
 			}
 			return metas, nil
@@ -476,12 +492,59 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 	delete(sm.metaCache, name)
 	sm.cacheMu.Unlock()
 
+	// 删除磁盘上的 YAML 归档文件
+	filePath := filepath.Join(sm.snapDir, name+".yaml")
+	if removeErr := os.Remove(filePath); removeErr != nil && !os.IsNotExist(removeErr) {
+		slog.Warn("remove snapshot yaml file failed", "snapshot", name, "path", filePath, "error", removeErr)
+	}
+
 	// V2-06: 同步从 Repository 删除
 	if sm.repo != nil {
 		if repoErr := sm.repo.Delete(ctx, name); repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
 			slog.Warn("repo delete failed", "snapshot", name, "error", repoErr)
 		}
 	}
+
+	return nil
+}
+
+// UpdateDescription 修改已存在快照的描述文本，同步更新 YAML 归档与 DB Repository。
+func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, description string) error {
+	sm.lock.Lock()
+	defer sm.lock.Unlock()
+
+	// 1. 读取快照节点与关系数据
+	filePath := filepath.Join(sm.snapDir, name+".yaml")
+	nodes, rels, meta, err := importFromYAML(filePath)
+	if err != nil {
+		return fmt.Errorf("read yaml for update description: %w", err)
+	}
+
+	// 2. 更新描述并重写 YAML 文件
+	meta.Description = description
+	if err := exportToYAML(filePath, meta, nodes, rels); err != nil {
+		return fmt.Errorf("export yaml with updated description: %w", err)
+	}
+
+	// 3. 更新内存 cache
+	sm.cacheMu.Lock()
+	sm.metaCache[name] = meta
+	sm.cacheMu.Unlock()
+
+	// 4. 同步更新 DB
+	if sm.repo != nil {
+		if err := sm.repo.UpdateDescription(ctx, name, description); err != nil {
+			slog.Warn("repo update description failed, metaCache updated", "snapshot", name, "error", err)
+		}
+	}
+
+	// 审计日志
+	sm.auditLog.Record(AuditEntry{
+		Action:   "update_description",
+		Snapshot: name,
+		Actor:    "system",
+		Detail:   fmt.Sprintf("description=%q", description),
+	})
 
 	return nil
 }
@@ -694,13 +757,20 @@ func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *Snapsho
 	}
 
 	// === 第 5 条: 节点属性级对比 ===
+	// 修复：原来只遍历 keys(a)，导致 b 中新增字段和 a 中删除字段（null 比较返回 null）漏报。
+	// 现在使用 keys(na)+keys(nb) 并集，覆盖三种变更场景：
+	//   1. 属性值修改：两边都有该 key，但值不同
+	//   2. 属性删除：a 有该 key，b 没有（NOT k IN keys(nb)）
+	//   3. 属性新增：b 有该 key，a 没有（NOT k IN keys(na)）
 	changedNodeRows, err := sm.graph.Query(ctx, b,
-		`MATCH (a {_db: $a}) MATCH (b {_db: $b}) `+
-			`WHERE a.uri = b.uri AND labels(a) = labels(b) `+
-			`WITH a, b, [k IN keys(a) WHERE k <> '_db' AND a[k] <> b[k]] AS diffKeys `+
-			`WHERE size(diffKeys) > 0 `+
-			`RETURN a.uri AS uri, labels(a) AS labels, `+
-			`properties(a) AS aProps, properties(b) AS bProps`,
+		`MATCH (na {_db: $a}) MATCH (nb {_db: $b}) `+
+			`WHERE na.uri = nb.uri AND labels(na) = labels(nb) `+
+			`WITH na, nb, `+
+			`[k IN keys(na) WHERE k <> '_db' AND (NOT k IN keys(nb) OR na[k] <> nb[k])] + `+
+			`[k IN keys(nb) WHERE k <> '_db' AND NOT k IN keys(na)] AS allDiffKeys `+
+			`WHERE size(allDiffKeys) > 0 `+
+			`RETURN na.uri AS uri, labels(na) AS labels, `+
+			`properties(na) AS aProps, properties(nb) AS bProps`,
 		map[string]any{"a": a, "b": b})
 	if err != nil {
 		return nil, fmt.Errorf("diff changed nodes: %w", err)
@@ -727,13 +797,16 @@ func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *Snapsho
 	}
 
 	// === 第 6 条: 关系属性级对比 ===
+	// 修复：同节点，关系属性也使用 keys(ra)+keys(rb) 并集，避免 null 比较漏报。
 	changedRelRows, err := sm.graph.Query(ctx, b,
 		`MATCH (sa)-[ra]->(ea), (sb)-[rb]->(eb) `+
 			`WHERE sa._db = $a AND sb._db = $b `+
 			`AND sa.uri = sb.uri AND ea.uri = eb.uri `+
 			`AND type(ra) = type(rb) `+
-			`WITH ra, rb, [k IN keys(ra) WHERE ra[k] <> rb[k]] AS diffKeys `+
-			`WHERE size(diffKeys) > 0 `+
+			`WITH ra, rb, `+
+			`[k IN keys(ra) WHERE (NOT k IN keys(rb) OR ra[k] <> rb[k])] + `+
+			`[k IN keys(rb) WHERE NOT k IN keys(ra)] AS allDiffKeys `+
+			`WHERE size(allDiffKeys) > 0 `+
 			`RETURN type(ra) AS type, startNode(ra).uri AS from, endNode(ra).uri AS to, `+
 			`properties(ra) AS aProps, properties(rb) AS bProps`,
 		map[string]any{"a": a, "b": b})

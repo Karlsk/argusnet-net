@@ -90,6 +90,9 @@ func (f *failListRepo) Delete(ctx context.Context, name string) error { return n
 func (f *failListRepo) UpdateStatus(ctx context.Context, name, status string) error {
 	return nil
 }
+func (f *failListRepo) UpdateDescription(ctx context.Context, name, description string) error {
+	return nil
+}
 
 // ──────────────────────────────
 // Delete error paths

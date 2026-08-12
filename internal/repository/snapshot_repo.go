@@ -33,13 +33,14 @@ var ErrSnapshotNotFound = errors.New("snapshot not found")
 
 // SnapshotRecord 快照数据库记录。
 type SnapshotRecord struct {
-	ID        int64
-	Name      string
-	CreatedAt time.Time
-	NodeCount int
-	RelCount  int
-	FilePath  string
-	Status    string
+	ID          int64
+	Name        string
+	Description string
+	CreatedAt   time.Time
+	NodeCount   int
+	RelCount    int
+	FilePath    string
+	Status      string
 }
 
 // SnapshotRepository 快照元数据 CRUD 接口。
@@ -54,6 +55,8 @@ type SnapshotRepository interface {
 	Delete(ctx context.Context, name string) error
 	// UpdateStatus 更新快照状态。
 	UpdateStatus(ctx context.Context, name, status string) error
+	// UpdateDescription 更新快照描述。
+	UpdateDescription(ctx context.Context, name, description string) error
 }
 
 // ---------------------------------------------------------------------------
@@ -71,10 +74,10 @@ func NewPGSnapshotRepository(pool *pgxpool.Pool) SnapshotRepository {
 
 func (r *pgSnapshotRepo) Create(ctx context.Context, rec *SnapshotRecord) error {
 	err := r.db.QueryRow(ctx,
-		`INSERT INTO snapshots (name, created_at, node_count, rel_count, file_path, status)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO snapshots (name, description, created_at, node_count, rel_count, file_path, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 RETURNING id`,
-		rec.Name, rec.CreatedAt, rec.NodeCount, rec.RelCount, rec.FilePath, rec.Status,
+		rec.Name, rec.Description, rec.CreatedAt, rec.NodeCount, rec.RelCount, rec.FilePath, rec.Status,
 	).Scan(&rec.ID)
 	if err != nil {
 		return fmt.Errorf("pg snapshot repo: create %q: %w", rec.Name, err)
@@ -85,9 +88,9 @@ func (r *pgSnapshotRepo) Create(ctx context.Context, rec *SnapshotRecord) error 
 func (r *pgSnapshotRepo) GetByName(ctx context.Context, name string) (*SnapshotRecord, error) {
 	rec := &SnapshotRecord{}
 	err := r.db.QueryRow(ctx,
-		`SELECT id, name, created_at, node_count, rel_count, file_path, status
+		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status
 		 FROM snapshots WHERE name = $1`, name,
-	).Scan(&rec.ID, &rec.Name, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status)
+	).Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrSnapshotNotFound
@@ -99,7 +102,7 @@ func (r *pgSnapshotRepo) GetByName(ctx context.Context, name string) (*SnapshotR
 
 func (r *pgSnapshotRepo) List(ctx context.Context) ([]SnapshotRecord, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, name, created_at, node_count, rel_count, file_path, status
+		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status
 		 FROM snapshots ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("pg snapshot repo: list: %w", err)
@@ -109,7 +112,7 @@ func (r *pgSnapshotRepo) List(ctx context.Context) ([]SnapshotRecord, error) {
 	var records []SnapshotRecord
 	for rows.Next() {
 		var rec SnapshotRecord
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status); err != nil {
 			return nil, fmt.Errorf("pg snapshot repo: scan row: %w", err)
 		}
 		records = append(records, rec)
@@ -135,6 +138,17 @@ func (r *pgSnapshotRepo) UpdateStatus(ctx context.Context, name, status string) 
 	tag, err := r.db.Exec(ctx, `UPDATE snapshots SET status = $2 WHERE name = $1`, name, status)
 	if err != nil {
 		return fmt.Errorf("pg snapshot repo: update status %q: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrSnapshotNotFound
+	}
+	return nil
+}
+
+func (r *pgSnapshotRepo) UpdateDescription(ctx context.Context, name, description string) error {
+	tag, err := r.db.Exec(ctx, `UPDATE snapshots SET description = $2 WHERE name = $1`, name, description)
+	if err != nil {
+		return fmt.Errorf("pg snapshot repo: update description %q: %w", name, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrSnapshotNotFound
@@ -218,6 +232,19 @@ func (r *memSnapshotRepository) UpdateStatus(_ context.Context, name, status str
 		return ErrSnapshotNotFound
 	}
 	rec.Status = status
+	r.records[name] = rec
+	return nil
+}
+
+func (r *memSnapshotRepository) UpdateDescription(_ context.Context, name, description string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	rec, ok := r.records[name]
+	if !ok {
+		return ErrSnapshotNotFound
+	}
+	rec.Description = description
 	r.records[name] = rec
 	return nil
 }

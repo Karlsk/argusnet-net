@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
 	"gitlab.com/pml/network-digital-twin/internal/events"
@@ -37,6 +38,10 @@ func (m *mockSyncService) FullSync(_ context.Context) (*service.SyncResult, erro
 func (m *mockSyncService) HandleWebhook(_ context.Context, event events.SyncEvent) error {
 	m.lastEvent = event
 	return m.webhookErr
+}
+
+func (m *mockSyncService) GetSyncLogs(_ context.Context, _ int) ([]repository.SyncLogRecord, error) {
+	return nil, nil
 }
 
 // -----------------------------------------------------------------------

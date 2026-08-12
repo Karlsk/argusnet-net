@@ -56,11 +56,12 @@ func ImportMetaOnly(filePath string) (SnapshotMeta, error) {
 		return SnapshotMeta{}, fmt.Errorf("parse meta from %s: %w", filePath, err)
 	}
 	return SnapshotMeta{
-		Name:      metaDoc.Name,
-		CreatedAt: metaDoc.CreatedAt,
-		NodeCount: metaDoc.NodeCount,
-		RelCount:  metaDoc.RelCount,
-		FilePath:  filePath,
+		Name:        metaDoc.Name,
+		Description: metaDoc.Description,
+		CreatedAt:   metaDoc.CreatedAt,
+		NodeCount:   metaDoc.NodeCount,
+		RelCount:    metaDoc.RelCount,
+		FilePath:    filePath,
 	}, nil
 }
 
@@ -73,24 +74,25 @@ func importFromYAML(filePath string) (nodes []assembler.Node, rels []assembler.R
 	}
 	defer f.Close()
 
-	dec := yaml.NewDecoder(f)
+	decoder := yaml.NewDecoder(f)
 
 	// 文档 1: 元数据
 	var metaDoc yamlMetaDoc
-	if err := dec.Decode(&metaDoc); err != nil {
+	if err := decoder.Decode(&metaDoc); err != nil {
 		return nil, nil, SnapshotMeta{}, fmt.Errorf("decode meta doc: %w", err)
 	}
 	meta = SnapshotMeta{
-		Name:      metaDoc.Name,
-		CreatedAt: metaDoc.CreatedAt,
-		NodeCount: metaDoc.NodeCount,
-		RelCount:  metaDoc.RelCount,
-		FilePath:  filePath,
+		Name:        metaDoc.Name,
+		Description: metaDoc.Description,
+		CreatedAt:   metaDoc.CreatedAt,
+		NodeCount:   metaDoc.NodeCount,
+		RelCount:    metaDoc.RelCount,
+		FilePath:    filePath,
 	}
 
 	// 文档 2: 节点
 	var nodesDoc yamlNodesDocImport
-	if err := dec.Decode(&nodesDoc); err != nil {
+	if err := decoder.Decode(&nodesDoc); err != nil {
 		return nil, nil, SnapshotMeta{}, fmt.Errorf("decode nodes doc: %w", err)
 	}
 	nodes = make([]assembler.Node, 0, len(nodesDoc.Items))
@@ -104,7 +106,7 @@ func importFromYAML(filePath string) (nodes []assembler.Node, rels []assembler.R
 
 	// 文档 3: 关系
 	var relsDoc yamlRelsDoc
-	if err := dec.Decode(&relsDoc); err != nil {
+	if err := decoder.Decode(&relsDoc); err != nil {
 		return nil, nil, SnapshotMeta{}, fmt.Errorf("decode rels doc: %w", err)
 	}
 	rels = make([]assembler.Relation, 0, len(relsDoc.Items))

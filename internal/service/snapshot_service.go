@@ -35,8 +35,8 @@ func (s *SnapshotService) Restore(ctx context.Context, name string) error {
 }
 
 // Create 创建快照。
-func (s *SnapshotService) Create(ctx context.Context, name string) (snapshot.SnapshotMeta, error) {
-	meta, err := s.manager.Create(ctx, name)
+func (s *SnapshotService) Create(ctx context.Context, name string, description ...string) (snapshot.SnapshotMeta, error) {
+	meta, err := s.manager.Create(ctx, name, description...)
 	if err != nil {
 		return snapshot.SnapshotMeta{}, err
 	}
@@ -47,6 +47,11 @@ func (s *SnapshotService) Create(ctx context.Context, name string) (snapshot.Sna
 // Delete 删除指定快照。
 func (s *SnapshotService) Delete(ctx context.Context, name string) error {
 	return s.manager.Delete(ctx, name)
+}
+
+// UpdateDescription 修改指定快照的描述文本。
+func (s *SnapshotService) UpdateDescription(ctx context.Context, name, description string) error {
+	return s.manager.UpdateDescription(ctx, name, description)
 }
 
 // AuditQuery 按过滤条件查询审计日志。

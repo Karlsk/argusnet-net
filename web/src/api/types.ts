@@ -28,6 +28,7 @@ export interface SnapshotListData {
 /** 快照元数据 */
 export interface SnapshotItem {
   name: string;
+  description?: string;
   created_at: string;
   node_count: number;
   rel_count: number;

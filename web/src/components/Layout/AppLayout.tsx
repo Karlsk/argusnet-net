@@ -8,6 +8,7 @@ import {
   SunOutlined,
   MoonOutlined,
   SettingOutlined,
+  ClusterOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -84,7 +85,7 @@ export default function AppLayout() {
             gap: 10,
           }}
         >
-          <ApartmentOutlined
+          <ClusterOutlined
             style={{ fontSize: 24, color: 'var(--color-primary)' }}
           />
           {!collapsed && (

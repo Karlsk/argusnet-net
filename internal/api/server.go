@@ -110,6 +110,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	// Snapshot
 	s.router.GET("/snapshot", snapshotH.ListSnapshots)
 	s.router.POST("/snapshot", snapshotH.CreateSnapshot)
+	s.router.PUT("/snapshot/:name", snapshotH.UpdateSnapshotDescription)
 	s.router.DELETE("/snapshot/:name", snapshotH.DeleteSnapshot)
 	s.router.POST("/snapshot/restore", snapshotH.RestoreSnapshot)
 	s.router.GET("/snapshot/diff", snapshotH.DiffSnapshots)

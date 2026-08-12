@@ -160,7 +160,7 @@ func TestPGSnapshotRepo_CreateError(t *testing.T) {
 func TestPGSnapshotRepo_GetByName(t *testing.T) {
 	now := time.Now()
 	mock := &mockPG{
-		queryRowResult: &mockRow{values: []any{int64(1), "snap-1", now, 10, 5, "/path", "active"}},
+		queryRowResult: &mockRow{values: []any{int64(1), "snap-1", "desc-1", now, 10, 5, "/path", "active"}},
 	}
 	repo := &pgSnapshotRepo{db: mock}
 	rec, err := repo.GetByName(context.Background(), "snap-1")
@@ -188,8 +188,8 @@ func TestPGSnapshotRepo_List(t *testing.T) {
 	mock := &mockPG{
 		queryResult: &mockRows{
 			data: [][]any{
-				{int64(1), "snap-1", now, 10, 5, "/p1", "active"},
-				{int64(2), "snap-2", now, 20, 10, "/p2", "active"},
+				{int64(1), "snap-1", "desc-1", now, 10, 5, "/p1", "active"},
+				{int64(2), "snap-2", "desc-2", now, 20, 10, "/p2", "active"},
 			},
 		},
 	}

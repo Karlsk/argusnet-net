@@ -50,12 +50,16 @@ func (m *mockSnapshotService) Restore(_ context.Context, _ string) error {
 	return m.restoreErr
 }
 
-func (m *mockSnapshotService) Create(_ context.Context, name string) (snapshot.SnapshotMeta, error) {
+func (m *mockSnapshotService) Create(_ context.Context, name string, _ ...string) (snapshot.SnapshotMeta, error) {
 	return m.createMeta, m.createErr
 }
 
 func (m *mockSnapshotService) Delete(_ context.Context, _ string) error {
 	return m.deleteErr
+}
+
+func (m *mockSnapshotService) UpdateDescription(_ context.Context, _, _ string) error {
+	return nil
 }
 
 func (m *mockSnapshotService) AuditQuery(filter snapshot.AuditFilter) []snapshot.AuditEntry {
@@ -77,6 +81,7 @@ func newSnapshotRouter(h *SnapshotHandler) *gin.Engine {
 	engine := gin.New()
 	engine.GET("/api/v1/snapshot", h.ListSnapshots)
 	engine.POST("/api/v1/snapshot", h.CreateSnapshot)
+	engine.PUT("/api/v1/snapshot/:name", h.UpdateSnapshotDescription)
 	engine.DELETE("/api/v1/snapshot/:name", h.DeleteSnapshot)
 	engine.POST("/api/v1/snapshot/restore", h.RestoreSnapshot)
 	engine.GET("/api/v1/snapshot/diff", h.DiffSnapshots)

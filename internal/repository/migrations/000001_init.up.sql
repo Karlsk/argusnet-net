@@ -5,6 +5,7 @@
 CREATE TABLE IF NOT EXISTS snapshots (
     id          BIGSERIAL PRIMARY KEY,
     name        VARCHAR(255) NOT NULL UNIQUE,
+    description TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     node_count  INTEGER NOT NULL DEFAULT 0,
     rel_count   INTEGER NOT NULL DEFAULT 0,

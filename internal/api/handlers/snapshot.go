@@ -17,8 +17,9 @@ type snapshotService interface {
 	List(ctx context.Context) ([]snapshot.SnapshotMeta, error)
 	Diff(ctx context.Context, a, b string) (*snapshot.SnapshotDiff, error)
 	Restore(ctx context.Context, name string) error
-	Create(ctx context.Context, name string) (snapshot.SnapshotMeta, error)
+	Create(ctx context.Context, name string, description ...string) (snapshot.SnapshotMeta, error)
 	Delete(ctx context.Context, name string) error
+	UpdateDescription(ctx context.Context, name, description string) error
 	AuditQuery(filter snapshot.AuditFilter) []snapshot.AuditEntry
 	AuditRecent(n int) []snapshot.AuditEntry
 }
@@ -35,10 +36,11 @@ func NewSnapshotHandler(svc snapshotService) *SnapshotHandler {
 
 // snapshotItem 快照列表项（API 响应）。
 type snapshotItem struct {
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	NodeCount int    `json:"node_count"`
-	RelCount  int    `json:"rel_count"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	NodeCount   int    `json:"node_count"`
+	RelCount    int    `json:"rel_count"`
 }
 
 // ListSnapshots 列出所有快照。
@@ -62,10 +64,11 @@ func (h *SnapshotHandler) ListSnapshots(c *gin.Context) {
 	var list []snapshotItem
 	for _, m := range metas {
 		list = append(list, snapshotItem{
-			Name:      m.Name,
-			CreatedAt: m.CreatedAt.Format(time.RFC3339),
-			NodeCount: m.NodeCount,
-			RelCount:  m.RelCount,
+			Name:        m.Name,
+			Description: m.Description,
+			CreatedAt:   m.CreatedAt.Format(time.RFC3339),
+			NodeCount:   m.NodeCount,
+			RelCount:    m.RelCount,
 		})
 	}
 	response.OK(c, gin.H{"snapshots": list})
@@ -73,7 +76,8 @@ func (h *SnapshotHandler) ListSnapshots(c *gin.Context) {
 
 // CreateSnapshotRequest 创建快照请求。
 type CreateSnapshotRequest struct {
-	Name string `json:"name" binding:"required"`
+	Name        string `json:"name" binding:"required"`
+	Description string `json:"description"`
 }
 
 // CreateSnapshot 创建快照。
@@ -96,16 +100,17 @@ func (h *SnapshotHandler) CreateSnapshot(c *gin.Context) {
 		return
 	}
 
-	meta, err := h.svc.Create(c.Request.Context(), req.Name)
+	meta, err := h.svc.Create(c.Request.Context(), req.Name, req.Description)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
 
 	response.Created(c, gin.H{
-		"name":       meta.Name,
-		"node_count": meta.NodeCount,
-		"rel_count":  meta.RelCount,
+		"name":        meta.Name,
+		"description": meta.Description,
+		"node_count":  meta.NodeCount,
+		"rel_count":   meta.RelCount,
 	})
 }
 
@@ -128,6 +133,47 @@ func (h *SnapshotHandler) DeleteSnapshot(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{"message": "deleted", "name": name})
+}
+
+// UpdateSnapshotDescriptionRequest 修改快照描述请求。
+type UpdateSnapshotDescriptionRequest struct {
+	Description string `json:"description"`
+}
+
+// UpdateSnapshotDescription 修改快照描述。
+//
+// @Summary 修改快照描述
+// @Description 根据快照名称修改其描述/备注信息
+// @Tags snapshot
+// @Accept json
+// @Produce json
+// @Param name path string true "snapshot name"
+// @Param body body UpdateSnapshotDescriptionRequest true "description body"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/snapshot/{name} [put]
+//
+// PUT /api/v1/snapshot/:name
+func (h *SnapshotHandler) UpdateSnapshotDescription(c *gin.Context) {
+	name := c.Param("name")
+	if name == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeSnapshotBadRequest, "name is required")
+		return
+	}
+
+	var req UpdateSnapshotDescriptionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeSnapshotBadRequest, "invalid request body")
+		return
+	}
+
+	if err := h.svc.UpdateDescription(c.Request.Context(), name, req.Description); err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"name": name, "description": req.Description})
 }
 
 // RestoreSnapshotRequest 恢复快照请求。

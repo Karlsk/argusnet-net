@@ -8,8 +8,8 @@ export async function listSnapshots(): Promise<SnapshotItem[]> {
 }
 
 /** 创建快照 — POST /api/v1/snapshot */
-export async function createSnapshot(name: string): Promise<void> {
-  await client.post('/api/v1/snapshot', { name });
+export async function createSnapshot(name: string, description?: string): Promise<void> {
+  await client.post('/api/v1/snapshot', { name, description });
 }
 
 /** 删除快照 — DELETE /api/v1/snapshot/:name */
@@ -31,4 +31,14 @@ export async function diffSnapshots(
     params: { a, b },
   });
   return data;
+}
+
+/** 修改快照描述 — PUT /api/v1/snapshot/:name */
+export async function updateSnapshotDescription(
+  name: string,
+  description: string
+): Promise<void> {
+  await client.put(`/api/v1/snapshot/${encodeURIComponent(name)}`, {
+    description,
+  });
 }

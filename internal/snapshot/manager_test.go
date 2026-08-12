@@ -272,9 +272,9 @@ func TestSnapshotManager_Delete_PreservesYAML(t *testing.T) {
 		t.Fatalf("Delete() error = %v", err)
 	}
 
-	// YAML 文件应仍存在
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		t.Fatal("YAML file should be preserved after Delete")
+	// YAML 文件应被同步删除
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Fatal("YAML file should be removed after Delete")
 	}
 }
 

@@ -13,11 +13,12 @@ import (
 
 // YAML 多文档中间结构体。
 type yamlMetaDoc struct {
-	Kind      string    `yaml:"kind"`
-	Name      string    `yaml:"name"`
-	CreatedAt time.Time `yaml:"created_at"`
-	NodeCount int       `yaml:"node_count"`
-	RelCount  int       `yaml:"rel_count"`
+	Kind        string    `yaml:"kind"`
+	Name        string    `yaml:"name"`
+	Description string    `yaml:"description,omitempty"`
+	CreatedAt   time.Time `yaml:"created_at"`
+	NodeCount   int       `yaml:"node_count"`
+	RelCount    int       `yaml:"rel_count"`
 }
 
 type yamlNodeItem struct {
@@ -62,11 +63,12 @@ func exportToYAML(filePath string, meta SnapshotMeta, nodes []assembler.Node, re
 
 	// 文档 1: 元数据
 	metaDoc := yamlMetaDoc{
-		Kind:      "SnapshotMeta",
-		Name:      meta.Name,
-		CreatedAt: meta.CreatedAt,
-		NodeCount: meta.NodeCount,
-		RelCount:  meta.RelCount,
+		Kind:        "SnapshotMeta",
+		Name:        meta.Name,
+		Description: meta.Description,
+		CreatedAt:   meta.CreatedAt,
+		NodeCount:   meta.NodeCount,
+		RelCount:    meta.RelCount,
 	}
 	if err := enc.Encode(metaDoc); err != nil {
 		return fmt.Errorf("encode meta doc: %w", err)

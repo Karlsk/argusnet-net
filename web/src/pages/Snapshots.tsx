@@ -19,6 +19,7 @@ import {
   UndoOutlined,
   DiffOutlined,
   ReloadOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -28,6 +29,7 @@ import {
   deleteSnapshot,
   restoreSnapshot,
   diffSnapshots,
+  updateSnapshotDescription,
 } from '../api/snapshot';
 import type { SnapshotItem, SnapshotDiffData } from '../api/types';
 
@@ -36,12 +38,20 @@ export default function Snapshots() {
   const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
+  const [createDescription, setCreateDescription] = useState('');
   const [creating, setCreating] = useState(false);
+  const [searchText, setSearchText] = useState('');
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffA, setDiffA] = useState('');
   const [diffB, setDiffB] = useState('');
   const [diffResult, setDiffResult] = useState<SnapshotDiffData | null>(null);
   const [diffing, setDiffing] = useState(false);
+
+  // 编辑描述 Modal
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [updating, setUpdating] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -66,15 +76,36 @@ export default function Snapshots() {
     }
     setCreating(true);
     try {
-      await createSnapshot(createName.trim());
+      await createSnapshot(createName.trim(), createDescription.trim());
       message.success(`快照 "${createName}" 创建成功`);
       setCreateOpen(false);
       setCreateName('');
+      setCreateDescription('');
       loadData();
     } catch (err: unknown) {
       message.error(`创建失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleOpenEdit = (record: SnapshotItem) => {
+    setEditName(record.name);
+    setEditDescription(record.description || '');
+    setEditOpen(true);
+  };
+
+  const handleUpdateDescription = async () => {
+    setUpdating(true);
+    try {
+      await updateSnapshotDescription(editName, editDescription.trim());
+      message.success(`快照 "${editName}" 描述已更新`);
+      setEditOpen(false);
+      loadData();
+    } catch (err: unknown) {
+      message.error(`更新失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -113,11 +144,22 @@ export default function Snapshots() {
     }
   };
 
+  // 搜索过滤
+  const filteredSnapshots = snapshots.filter((s) => {
+    if (!searchText.trim()) return true;
+    const q = searchText.toLowerCase();
+    return (
+      s.name.toLowerCase().includes(q) ||
+      (s.description && s.description.toLowerCase().includes(q))
+    );
+  });
+
   const columns: ColumnsType<SnapshotItem> = [
     {
       title: '名称',
       dataIndex: 'name',
       key: 'name',
+      width: 180,
       render: (name: string) => (
         <Tag color="blue" style={{ fontSize: 13 }}>
           {name}
@@ -125,9 +167,21 @@ export default function Snapshots() {
       ),
     },
     {
+      title: '描述',
+      dataIndex: 'description',
+      key: 'description',
+      width: 260,
+      ellipsis: {
+        showTitle: true,
+      },
+      render: (desc: string) =>
+        desc ? desc : <span style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>—</span>,
+    },
+    {
       title: '创建时间',
       dataIndex: 'created_at',
       key: 'created_at',
+      width: 170,
       render: (t: string) => dayjs(t).format('YYYY-MM-DD HH:mm:ss'),
       sorter: (a, b) => dayjs(a.created_at).unix() - dayjs(b.created_at).unix(),
       defaultSortOrder: 'descend',
@@ -136,22 +190,25 @@ export default function Snapshots() {
       title: '节点数',
       dataIndex: 'node_count',
       key: 'node_count',
-      width: 100,
+      width: 90,
       align: 'center',
     },
     {
       title: '关系数',
       dataIndex: 'rel_count',
       key: 'rel_count',
-      width: 100,
+      width: 90,
       align: 'center',
     },
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      width: 220,
       render: (_, record) => (
         <Space>
+          <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenEdit(record)}>
+            编辑
+          </Button>
           <Popconfirm
             title={`确认恢复到快照 "${record.name}"？`}
             description="当前图数据将被快照内容覆盖"
@@ -190,16 +247,18 @@ export default function Snapshots() {
     })),
   ];
 
-  const snapshotOptions = snapshots.map((s) => ({
-    label: s.name,
-    value: s.name,
-  }));
-
   return (
     <div className="page-content">
       <div className="page-header">
         <h1 className="page-title">快照管理</h1>
         <Space>
+          <Input.Search
+            placeholder="搜索快照名称/描述"
+            allowClear
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            style={{ width: 220 }}
+          />
           <Button
             icon={<DiffOutlined />}
             onClick={() => {
@@ -221,7 +280,7 @@ export default function Snapshots() {
       </div>
 
       <Table
-        dataSource={snapshots}
+        dataSource={filteredSnapshots}
         columns={columns}
         rowKey="name"
         loading={loading}
@@ -235,6 +294,33 @@ export default function Snapshots() {
         style={{ background: 'transparent' }}
       />
 
+      {/* 编辑快照描述 Modal */}
+      <Modal
+        title={`修改快照描述 - ${editName}`}
+        open={editOpen}
+        onOk={handleUpdateDescription}
+        onCancel={() => {
+          setEditOpen(false);
+          setEditName('');
+          setEditDescription('');
+        }}
+        confirmLoading={updating}
+        okText="保存"
+        cancelText="取消"
+      >
+        <div style={{ marginTop: 16 }}>
+          <div style={{ marginBottom: 6, fontSize: 13, color: 'var(--text-secondary)' }}>
+            快照描述 / 备注
+          </div>
+          <Input.TextArea
+            placeholder="请输入快照描述或备注信息"
+            value={editDescription}
+            onChange={(e) => setEditDescription(e.target.value)}
+            rows={4}
+          />
+        </div>
+      </Modal>
+
       {/* 创建快照 Modal */}
       <Modal
         title="创建快照"
@@ -243,18 +329,36 @@ export default function Snapshots() {
         onCancel={() => {
           setCreateOpen(false);
           setCreateName('');
+          setCreateDescription('');
         }}
         confirmLoading={creating}
         okText="创建"
         cancelText="取消"
       >
-        <Input
-          placeholder="输入快照名称"
-          value={createName}
-          onChange={(e) => setCreateName(e.target.value)}
-          onPressEnter={handleCreate}
-          style={{ marginTop: 16 }}
-        />
+        <Space direction="vertical" style={{ width: '100%', marginTop: 16 }} size="middle">
+          <div>
+            <div style={{ marginBottom: 6, fontSize: 13, color: 'var(--text-secondary)' }}>
+              快照名称 <span style={{ color: '#ef4444' }}>*</span>
+            </div>
+            <Input
+              placeholder="例如: pre-cutover-20260812"
+              value={createName}
+              onChange={(e) => setCreateName(e.target.value)}
+              onPressEnter={handleCreate}
+            />
+          </div>
+          <div>
+            <div style={{ marginBottom: 6, fontSize: 13, color: 'var(--text-secondary)' }}>
+              快照描述 / 备注
+            </div>
+            <Input.TextArea
+              placeholder="例如：割接前核心拓扑全量备份"
+              value={createDescription}
+              onChange={(e) => setCreateDescription(e.target.value)}
+              rows={3}
+            />
+          </div>
+        </Space>
       </Modal>
 
       {/* 快照对比 Modal */}
