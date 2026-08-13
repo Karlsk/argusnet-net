@@ -3,6 +3,7 @@ package schema
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // validateProps 校验 props 是否符合 EntityType 定义。
@@ -34,7 +35,7 @@ func validateProps(et *EntityType, props map[string]any) error {
 		}
 	}
 
-	// 阶段 3: 枚举校验（仅对存在的值 + 有枚举约束）
+	// 阶段 3: 枚举校验（仅对存在的值 + 有枚举约束，支持大小写不敏感与自动标准格式修正）
 	for name, spec := range et.Spec.Properties {
 		if len(spec.Enum) == 0 {
 			continue
@@ -44,8 +45,16 @@ func validateProps(et *EntityType, props map[string]any) error {
 			continue
 		}
 		strVal, ok := val.(string)
-		if !ok || !containsString(spec.Enum, strVal) {
+		if !ok {
+			errs = append(errs, fmt.Errorf("field %q value %v expected string for enum", name, val))
+			continue
+		}
+		matchedEnum, matchFound := findEnumMatch(spec.Enum, strVal)
+		if !matchFound {
 			errs = append(errs, fmt.Errorf("field %q value %v not in enum %v", name, val, spec.Enum))
+		} else {
+			// 自动修正大小写，例如将 "UP" 自动归一化为标准的 "Up"
+			props[name] = matchedEnum
 		}
 	}
 
@@ -131,4 +140,14 @@ func containsString(slice []string, item string) bool {
 		}
 	}
 	return false
+}
+
+// findEnumMatch 忽略大小写寻找匹配的枚举值，并返回标准的 Schema 字符串。
+func findEnumMatch(slice []string, item string) (string, bool) {
+	for _, s := range slice {
+		if strings.EqualFold(s, item) {
+			return s, true
+		}
+	}
+	return "", false
 }

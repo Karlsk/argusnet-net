@@ -23,7 +23,7 @@ export interface SyncLog {
 }
 
 /** 获取同步历史日志记录 — GET /api/v1/sync/logs */
-export async function fetchSyncLogs(limit: number = 50): Promise<SyncLog[]> {
+export async function fetchSyncLogs(limit: number = 100): Promise<SyncLog[]> {
   const { data } = await client.get<{ logs: SyncLog[] }>('/api/v1/sync/logs', {
     params: { limit },
   });

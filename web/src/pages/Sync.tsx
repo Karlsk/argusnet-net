@@ -1,5 +1,21 @@
 import { useState, useEffect } from 'react';
-import { Button, Card, Row, Col, Statistic, Space, message, Alert, Table, Tag, Tooltip, Modal } from 'antd';
+import {
+  Button,
+  Card,
+  Row,
+  Col,
+  Statistic,
+  Space,
+  message,
+  Alert,
+  Table,
+  Tag,
+  Tooltip,
+  Modal,
+  Tabs,
+  Select,
+  Badge,
+} from 'antd';
 import {
   SyncOutlined,
   CheckCircleOutlined,
@@ -9,6 +25,7 @@ import {
   ApartmentOutlined,
   HistoryOutlined,
   CloseCircleOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { triggerFullSync, fetchSyncLogs, type SyncLog } from '../api/sync';
 import type { SyncResultData } from '../api/types';
@@ -21,14 +38,15 @@ export default function Sync() {
   // 日志列表状态
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logLimit, setLogLimit] = useState(100);
+  const [activeTab, setActiveTab] = useState<'all' | 'full' | 'incremental'>('all');
 
-  const loadLogs = async () => {
+  const loadLogs = async (limit: number = logLimit) => {
     setLoadingLogs(true);
     try {
-      const data = await fetchSyncLogs(20); // 默认加载最近20条
+      const data = await fetchSyncLogs(limit);
       setLogs(data);
     } catch (err: unknown) {
-      // 避免阻塞主流程，仅控制台输出
       console.error('Failed to load sync logs', err);
     } finally {
       setLoadingLogs(false);
@@ -36,8 +54,17 @@ export default function Sync() {
   };
 
   useEffect(() => {
-    loadLogs();
-  }, []);
+    loadLogs(logLimit);
+  }, [logLimit]);
+
+  const fullLogs = logs.filter((l) => l.SyncType === 'full');
+  const incLogs = logs.filter((l) => l.SyncType === 'incremental');
+
+  const displayLogs = logs.filter((l) => {
+    if (activeTab === 'full') return l.SyncType === 'full';
+    if (activeTab === 'incremental') return l.SyncType === 'incremental';
+    return true;
+  });
 
   const handleSync = () => {
     Modal.confirm({
@@ -274,6 +301,34 @@ export default function Sync() {
               <span>同步历史日志</span>
             </Space>
           }
+          extra={
+            <Space>
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>获取数量:</span>
+              <Select
+                value={logLimit}
+                onChange={(val) => {
+                  setLogLimit(val);
+                  loadLogs(val);
+                }}
+                style={{ width: 100 }}
+                size="small"
+                options={[
+                  { label: '50 条', value: 50 },
+                  { label: '100 条', value: 100 },
+                  { label: '200 条', value: 200 },
+                  { label: '500 条', value: 500 },
+                ]}
+              />
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={loadingLogs}
+                onClick={() => loadLogs(logLimit)}
+              >
+                刷新
+              </Button>
+            </Space>
+          }
           style={{
             background: 'var(--bg-elevated)',
             border: '1px solid var(--border-color)',
@@ -284,13 +339,53 @@ export default function Sync() {
             },
           }}
         >
+          <Tabs
+            activeKey={activeTab}
+            onChange={(key) => setActiveTab(key as 'all' | 'full' | 'incremental')}
+            items={[
+              {
+                key: 'all',
+                label: (
+                  <Space>
+                    <span>全部记录</span>
+                    <Badge count={logs.length} overflowCount={999} style={{ backgroundColor: 'var(--text-tertiary)' }} />
+                  </Space>
+                ),
+              },
+              {
+                key: 'full',
+                label: (
+                  <Space>
+                    <span>全量同步</span>
+                    <Badge count={fullLogs.length} overflowCount={999} style={{ backgroundColor: '#3b82f6' }} />
+                  </Space>
+                ),
+              },
+              {
+                key: 'incremental',
+                label: (
+                  <Space>
+                    <span>增量同步</span>
+                    <Badge count={incLogs.length} overflowCount={999} style={{ backgroundColor: '#06b6d4' }} />
+                  </Space>
+                ),
+              },
+            ]}
+            style={{ marginBottom: 12 }}
+          />
+
           <Table
-            dataSource={logs}
+            dataSource={displayLogs}
             columns={columns}
             rowKey={(record) => record.ID || record.StartedAt}
             loading={loadingLogs}
-            pagination={{ pageSize: 10, showSizeChanger: false }}
-            locale={{ emptyText: '暂无同步历史日志记录' }}
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50', '100'],
+              showTotal: (total) => `共 ${total} 条记录 (全量 ${fullLogs.length} / 增量 ${incLogs.length})`,
+            }}
+            locale={{ emptyText: '暂无符合条件的同步历史记录' }}
           />
         </Card>
       </div>

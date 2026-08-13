@@ -365,6 +365,8 @@ func main() {
 	syncSvc := service.NewSyncService(
 		connRegistry, norm, asm, gdb, lock, publisher, consumer, syncOpts...,
 	)
+	syncSvc.StartConsumer(ctx)
+	slog.Info("sync service event consumer started")
 
 	// 7.3 V2-08: Schema 版本追踪
 	var schemaRepo repository.SchemaVersionRepository
