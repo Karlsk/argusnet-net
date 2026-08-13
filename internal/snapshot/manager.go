@@ -121,6 +121,7 @@ func NewSnapshotManager(g graph.GraphDB, lock *GraphLock, snapDir string, maxAct
 	for _, opt := range opts {
 		opt(sm)
 	}
+	sm.loadActiveSnapshot()
 	return sm
 }
 
@@ -131,8 +132,34 @@ func (sm *SnapshotManager) ActiveSnapshot() string {
 	return sm.activeSnapshot
 }
 
-// SetActiveSnapshot 设置当前激活应用的快照名称。
+// SetActiveSnapshot 设置当前激活应用的快照名称，并持久化存储到磁盘。
 func (sm *SnapshotManager) SetActiveSnapshot(name string) {
+	sm.activeMu.Lock()
+	sm.activeSnapshot = name
+	sm.activeMu.Unlock()
+
+	if err := sm.saveActiveSnapshot(name); err != nil {
+		slog.Warn("failed to persist active snapshot state to file", "snapshot", name, "error", err)
+	}
+}
+
+func (sm *SnapshotManager) activeSnapshotFilePath() string {
+	return filepath.Join(sm.snapDir, ".active_snapshot")
+}
+
+func (sm *SnapshotManager) saveActiveSnapshot(name string) error {
+	if err := os.MkdirAll(sm.snapDir, 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(sm.activeSnapshotFilePath(), []byte(strings.TrimSpace(name)), 0644)
+}
+
+func (sm *SnapshotManager) loadActiveSnapshot() {
+	data, err := os.ReadFile(sm.activeSnapshotFilePath())
+	if err != nil {
+		return
+	}
+	name := strings.TrimSpace(string(data))
 	sm.activeMu.Lock()
 	sm.activeSnapshot = name
 	sm.activeMu.Unlock()
@@ -507,6 +534,11 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 	sm.cacheMu.Lock()
 	delete(sm.metaCache, name)
 	sm.cacheMu.Unlock()
+
+	// 若删除的是当前激活应用的快照，重置 activeSnapshot 为空
+	if sm.ActiveSnapshot() == name {
+		sm.SetActiveSnapshot("")
+	}
 
 	// 删除磁盘上的 YAML 归档文件
 	filePath := filepath.Join(sm.snapDir, name+".yaml")
