@@ -8,14 +8,12 @@ import type { TopologyNode, TopologyData } from '../api/types';
 
 const TOPO_TYPE_OPTIONS = [
   { label: '物理拓扑', value: 'physical' },
-  { label: '隧道拓扑 (SR-TE)', value: 'tunnel' },
-  { label: 'VPN 视图', value: 'vpn' },
+  { label: '逻辑拓扑', value: 'logical' },
 ];
 
 const LABEL_MAP: Record<string, string[]> = {
   physical: ['Device', 'Link'],
-  tunnel: ['Device', 'Tunnel', 'SegmentList'],
-  vpn: ['VPN'],
+  logical: ['VPN', 'Tunnel', 'SegmentList'],
 };
 
 /** 根据视图类型和元素属性推断抽屉标题 */
@@ -24,13 +22,12 @@ function drawerTitle(node: TopologyNode, mode: string): string {
   if (labels.includes('Link') || (node.uri as string)?.startsWith('link:')) return '链路属性';
   if (labels.includes('Tunnel') || (node.uri as string)?.startsWith('tunnel:')) return '隧道属性';
   if (labels.includes('VPN') || (node.uri as string)?.startsWith('vpn:')) return 'VPN 属性';
-  if (mode === 'vpn') return 'VPN 属性';
-  if (mode === 'tunnel') return '隧道属性';
+  if (mode === 'logical') return 'VPN / 隧道属性';
   return '设备属性';
 }
 
 export default function Topology() {
-  const [selectedType, setSelectedType] = useState<'physical' | 'tunnel' | 'vpn'>('physical');
+  const [selectedType, setSelectedType] = useState<'physical' | 'logical'>('physical');
   const [limit, setLimit] = useState(200);
   const [data, setData] = useState<TopologyData>({ nodes: [], count: 0 });
   const [loading, setLoading] = useState(false);
@@ -72,7 +69,8 @@ export default function Topology() {
     ? segmentListMap.get((selectedNode.tunnel_id as string) || '') || []
     : [];
 
-  const isTunnelEdge =
+  /** 当前选中节点是否为 Tunnel 节点（逻辑拓扑中 Tunnel 作为节点展示） */
+  const isTunnelNode =
     selectedNode &&
     ((selectedNode._labels as string[])?.includes('Tunnel') ||
       (selectedNode.uri as string)?.startsWith('tunnel:'));
@@ -152,8 +150,8 @@ export default function Topology() {
               </div>
             ))}
 
-            {/* SegmentList 详情（仅隧道拓扑且选中的是 Tunnel 边时显示） */}
-            {isTunnelEdge && currentSegLists.length > 0 && (
+            {/* SegmentList 详情（逻辑拓扑中点击 Tunnel 节点时显示路径详情） */}
+            {isTunnelNode && currentSegLists.length > 0 && (
               <>
                 <Divider
                   style={{

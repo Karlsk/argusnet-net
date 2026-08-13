@@ -19,8 +19,8 @@ const LABEL_COLORS: Record<string, string> = {
 
 const DEFAULT_COLOR = '#6b7280';
 
-/** 视图模式 */
-export type TopoMode = 'physical' | 'tunnel' | 'vpn';
+/** 视图模式：physical = 物理拓扑，logical = 逻辑拓扑（VPN + Tunnel 作为节点） */
+export type TopoMode = 'physical' | 'logical';
 
 export interface TopologyGraphProps {
   nodes: TopologyNode[];
@@ -74,41 +74,22 @@ function buildElements(
   const cyNodes: any[] = [];
   const cyEdges: any[] = [];
 
-  // 阶段 1：生成节点
-  validNodes.forEach((node) => {
-    const label = extractLabel(node);
-    if (label === 'Link') return;
-    if (label === 'Tunnel' && topoMode === 'tunnel') return;
-    if (label === 'SegmentList') {
-      if (segmentListMap) {
-        const tid = (node.tunnel_id as string) || '';
-        if (!segmentListMap.has(tid)) segmentListMap.set(tid, []);
-        segmentListMap.get(tid)!.push(node);
-      }
-      return;
-    }
-    if (topoMode === 'vpn' && label !== 'VPN') return;
-    const id = (node.uri as string) || `node-${Math.random()}`;
-    cyNodes.push({
-      data: {
-        id,
-        label: getNodeName(node),
-        nodeLabel: label,
-        color: getNodeColor(label),
-        raw: node,
-      },
+  // ── 物理拓扑 ──────────────────────────────────────────────────────
+  if (topoMode === 'physical') {
+    validNodes.forEach((node) => {
+      const label = extractLabel(node);
+      if (label === 'Link') return; // Link 作为边，不作节点
+      const id = (node.uri as string) || `node-${Math.random()}`;
+      cyNodes.push({
+        data: { id, label: getNodeName(node), nodeLabel: label, color: getNodeColor(label), raw: node },
+      });
     });
-  });
 
-  const nodeIds = new Set(cyNodes.map((n) => n.data.id));
+    const nodeIds = new Set(cyNodes.map((n) => n.data.id));
 
-  // 阶段 2：生成边
-  validNodes.forEach((node) => {
-    const label = extractLabel(node);
-
-    // Link -> 物理拓扑边
-    if (label === 'Link') {
-      if (topoMode !== 'physical') return;
+    validNodes.forEach((node) => {
+      const label = extractLabel(node);
+      if (label !== 'Link') return;
       const sourceId = `device:${node.source_node}`;
       const targetId = `device:${node.dest_node}`;
       if (nodeIds.has(sourceId) && nodeIds.has(targetId)) {
@@ -127,33 +108,49 @@ function buildElements(
           },
         });
       }
-      return;
-    }
+    });
 
-    // Tunnel -> 隧道拓扑边
-    if (label === 'Tunnel' && topoMode === 'tunnel') {
-      const sourceId = `device:${node.src_device}`;
-      const targetId = `device:${node.dst_device}`;
-      if (nodeIds.has(sourceId) && nodeIds.has(targetId)) {
-        cyEdges.push({
-          data: {
-            id: (node.uri as string) || `tunnel-${node.tunnel_id}`,
-            source: sourceId,
-            target: targetId,
-            label: (node.name as string) || (node.tunnel_id as string) || 'Tunnel',
-            color: node.status === 'Down' ? '#ef4444' : '#10b981',
-            raw: node,
-            edgeType: 'tunnel',
-          },
-        });
+    return [...cyNodes, ...cyEdges];
+  }
+
+  // ── 逻辑拓扑（VPN + Tunnel 都作节点，SegmentList 过滤后收集备用） ─
+  if (topoMode === 'logical') {
+    // 阶段 1：收集 SegmentList，生成 Device / VPN / Tunnel 节点
+    validNodes.forEach((node) => {
+      const label = extractLabel(node);
+
+      // SegmentList 不作节点，收集到 segmentListMap 供父组件抽屉展示
+      if (label === 'SegmentList') {
+        if (segmentListMap) {
+          const tid = (node.tunnel_id as string) || '';
+          if (!segmentListMap.has(tid)) segmentListMap.set(tid, []);
+          segmentListMap.get(tid)!.push(node);
+        }
+        return;
       }
-      return;
-    }
 
-    // VPN 视图：扫描属性 URI 推导关系边
-    if (topoMode === 'vpn') {
+      // Link 只属于物理拓扑，逻辑拓扑跳过
+      if (label === 'Link') return;
+
+      // 逻辑拓扑不展示 Device
+      if (label === 'Device') return;
+
+      const id = (node.uri as string) || `node-${Math.random()}`;
+      cyNodes.push({
+        data: { id, label: getNodeName(node), nodeLabel: label, color: getNodeColor(label), raw: node },
+      });
+    });
+
+    const nodeIds = new Set(cyNodes.map((n) => n.data.id));
+
+    // 阶段 2：推导逻辑边
+    validNodes.forEach((node) => {
+      const label = extractLabel(node);
+      if (label === 'SegmentList' || label === 'Link') return;
       const sourceId = node.uri as string;
       if (!sourceId || !nodeIds.has(sourceId)) return;
+
+      // 其他节点（VPN / Tunnel 等）：扫描属性 URI 推导关系边
       Object.entries(node).forEach(([key, value]) => {
         if (key.startsWith('_') || key === 'uri' || key === 'name') return;
         const addEdgeIfValid = (targetUri: string) => {
@@ -169,8 +166,10 @@ function buildElements(
         if (typeof value === 'string') addEdgeIfValid(value);
         else if (Array.isArray(value)) value.forEach((v) => typeof v === 'string' && addEdgeIfValid(v));
       });
-    }
-  });
+    });
+
+    return [...cyNodes, ...cyEdges];
+  }
 
   return [...cyNodes, ...cyEdges];
 }
