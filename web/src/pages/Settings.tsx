@@ -334,7 +334,7 @@ export default function Settings() {
       key: 'name',
       width: 190,
       render: (text: string) => (
-        <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--primary-color, #1890ff)' }}>
+        <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--color-primary, #1677ff)' }}>
           {text}
         </span>
       ),
@@ -358,7 +358,7 @@ export default function Settings() {
       key: 'type_risk',
       width: 160,
       render: (_: any, r: MCPToolItem) => (
-        <Space orientation="horizontal" size="small">
+        <Space size="small">
           {r.type === 'write' ? (
             <Tag color="volcano" icon={<ThunderboltOutlined />}>写操作</Tag>
           ) : (
@@ -444,37 +444,134 @@ export default function Settings() {
           style={{ background: 'transparent' }}
           title={
             <span style={{ color: 'var(--text-primary)' }}>
-              数据采集与事件队列
+              全量/增量同步参数
             </span>
           }
         >
           <Form.Item
-            name="sync_interval_mins"
-            label="定时全量同步周期 (分钟)"
-            rules={[{ required: true }]}
-            extra="系统自动触发全量采集并更新 Neo4j 图数据库的时间周期"
+            name="sync_enabled"
+            label="定时全量同步"
+            valuePropName="checked"
+            extra="开启后系统将在后台自动定期执行全量数据拉取与覆盖写入"
           >
-            <InputNumber min={1} max={1440} style={{ width: 150 }} />
+            <Switch />
           </Form.Item>
           <Form.Item
-            name="orphan_edge_strategy"
-            label="孤儿边处理策略"
-            rules={[{ required: true }]}
-            extra="当关系两端的节点有一方未在本体中匹配时的处理行为"
+            name="sync_interval_mins"
+            label="同步周期 (分钟)"
+            rules={[{ required: true, message: '请输入同步周期' }]}
+            extra="设置自动同步执行的间隔，推荐不低于 10 分钟"
           >
-            <Select style={{ width: 220 }}>
-              <Select.Option value="skip">skip (跳过并记录告警日志)</Select.Option>
-              <Select.Option value="drop">drop (静默丢弃)</Select.Option>
+            <InputNumber min={10} max={1440} style={{ width: 150 }} />
+          </Form.Item>
+          <Form.Item
+            name="event_bus_mode"
+            label="事件总线模式"
+            rules={[{ required: true }]}
+            extra="Channel 为纯内存模式，Kafka 为高可靠持久化管道。注意：修改此模式需要手动重启后端服务进程才能正式生效。"
+          >
+            <Select style={{ width: 200 }}>
+              <Select.Option value="channel">Channel (内存)</Select.Option>
+              <Select.Option value="kafka">Kafka (持久层)</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item
-            name="event_queue_size"
-            label="事件总线队列容量"
+            name="channel_buffer"
+            label="Webhook 队列容量"
             rules={[{ required: true }]}
-            extra="Webhook / Kafka 增量事件通道最大缓冲队列深度"
+            extra="Webhook 接收缓冲区队列上限，满时会返回 503 限流状态"
           >
-            <InputNumber min={10} max={10000} style={{ width: 150 }} />
+            <InputNumber min={10} max={1000} style={{ width: 150 }} />
           </Form.Item>
+
+          {/* EventBus Kafka 参数 — 仅 kafka 模式时显示 */}
+          <Form.Item noStyle shouldUpdate={(prev, curr) => prev.event_bus_mode !== curr.event_bus_mode}>
+            {({ getFieldValue }) => {
+              if (getFieldValue('event_bus_mode') === 'kafka') {
+                return (
+                  <Card
+                    bordered={false}
+                    size="small"
+                    title="EventBus Kafka 配置"
+                    style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
+                    styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
+                    extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
+                  >
+                    <Form.Item
+                      name="event_bus_kafka_brokers"
+                      label="Broker 地址"
+                      extra="逗号分隔，如 172.17.1.224:9092,172.17.1.225:9092"
+                    >
+                      <Input placeholder="172.17.1.224:9092" />
+                    </Form.Item>
+                    <Form.Item
+                      name="event_bus_kafka_topic"
+                      label="Topic"
+                    >
+                      <Input placeholder="internal-sync-events" />
+                    </Form.Item>
+                    <Form.Item
+                      name="event_bus_kafka_group_id"
+                      label="Consumer Group ID"
+                    >
+                      <Input placeholder="network-twin" />
+                    </Form.Item>
+                  </Card>
+                );
+              }
+              return null;
+            }}
+          </Form.Item>
+
+          {/* Kafka 数据源 (DataSource Layer) */}
+          <Card
+            bordered={false}
+            size="small"
+            title="Kafka 外部数据源"
+            style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
+            styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
+            extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
+          >
+            <Form.Item
+              name="kafka_enabled"
+              label="启用 Kafka 数据源"
+              valuePropName="checked"
+              extra="开启后从外部 Kafka Topic 消费变更事件写入 EventBus"
+            >
+              <Switch />
+            </Form.Item>
+
+            <Form.Item noStyle shouldUpdate={(prev, curr) => prev.kafka_enabled !== curr.kafka_enabled}>
+              {({ getFieldValue }) => {
+                if (getFieldValue('kafka_enabled')) {
+                  return (
+                    <>
+                      <Form.Item
+                        name="kafka_brokers"
+                        label="Broker 地址"
+                        extra="逗号分隔多个 Broker"
+                      >
+                        <Input placeholder="172.17.1.224:9092" />
+                      </Form.Item>
+                      <Form.Item
+                        name="kafka_topic"
+                        label="外部事件 Topic"
+                      >
+                        <Input placeholder="external-sync-events" />
+                      </Form.Item>
+                      <Form.Item
+                        name="kafka_group_id"
+                        label="Consumer Group ID"
+                      >
+                        <Input placeholder="network-twin" />
+                      </Form.Item>
+                    </>
+                  );
+                }
+                return null;
+              }}
+            </Form.Item>
+          </Card>
         </Card>
       ),
     },
@@ -483,7 +580,7 @@ export default function Settings() {
       label: (
         <span>
           <CameraOutlined />
-          快照与存储
+          快照生命周期
         </span>
       ),
       forceRender: true,
@@ -985,54 +1082,64 @@ export default function Settings() {
                 rules={[{ required: true }]}
                 extra="逗号或多选，本适配器支持拉取的图本体标签"
               >
-                <Select
-                  mode="tags"
-                  placeholder="如: Device, Interface"
-                  style={{ width: '100%' }}
-                />
+                <Select mode="tags" style={{ width: '100%' }} tokenSeparators={[',']} />
               </Form.Item>
             </Col>
           </Row>
 
-          {/* 针对 REST/HTTP 连接器通用配置 */}
-          {editingConnector?.type !== 'mock' && (
+          {/* 针对 controller 连接器的特定字段 */}
+          {editingConnector?.type === 'controller' && (
             <>
               <Form.Item
                 name="base_url"
-                label="服务地址 (Base URL)"
-                rules={[{ required: true }]}
+                label="控制器 Base URL"
+                rules={[{ required: true, message: '请输入 Base URL' }]}
               >
-                <Input placeholder="http://127.0.0.1:8000" />
+                <Input placeholder="https://192.168.1.1:8711" />
               </Form.Item>
-
               <Row gutter={16}>
                 <Col span={12}>
-                  <Form.Item name="timeout" label="超时时长 (Timeout)">
-                    <Input placeholder="10s" />
+                  <Form.Item
+                    name="token_url"
+                    label="OAuth Token URL"
+                  >
+                    <Input placeholder="/oauth/token" />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
-                  <Form.Item name="rate_limit" label="采集限流 (RPS)">
-                    <InputNumber min={1} max={500} style={{ width: '100%' }} />
+                  <Form.Item
+                    name="timeout"
+                    label="请求超时时间 (timeout)"
+                  >
+                    <Input placeholder="60s" />
                   </Form.Item>
                 </Col>
               </Row>
-
-              {/* 认证配置 */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  padding: '12px 16px',
-                  borderRadius: 6,
-                  marginBottom: 16,
-                  border: '1px solid rgba(255, 255, 255, 0.06)',
-                }}
+              <Form.Item
+                name="device_id"
+                label="目标设备标识 (Device ID)"
               >
-                <div style={{ fontWeight: 'bold', marginBottom: 12 }}>认证机制</div>
-                <Form.Item name="auth_type" label="认证方式" initialValue="none">
+                <Input placeholder="a1b2c3d4-e5f6-7890-abcd-ef1234567890" />
+              </Form.Item>
+              <Form.Item
+                name="des_secret_key"
+                label="3DES 加密密钥 (des_secret_key)"
+                extra="用于在请求 OAuth 令牌时对密码进行 3DES 加密的密钥。必须为 24 字节。若为空，后台将默认降级为系统缺省密钥。"
+              >
+                <Input.Password placeholder="请输入 24 字节密钥，例如：9mng65v8jf4lxn93nabf981m" />
+              </Form.Item>
+
+              {/* 认证选项 */}
+              <div style={{ border: '1px solid var(--border-color)', padding: 16, borderRadius: 6, marginBottom: 20 }}>
+                <h4 style={{ color: 'var(--text-primary)', marginTop: 0, marginBottom: 12 }}>认证与安全 (AuthConfig)</h4>
+                <Form.Item
+                  name="auth_type"
+                  label="认证方式"
+                  rules={[{ required: true }]}
+                >
                   <Select>
-                    <Select.Option value="none">无认证 (None)</Select.Option>
-                    <Select.Option value="token">Token 认证 (Bearer / API Token)</Select.Option>
+                    <Select.Option value="none">None (不认证)</Select.Option>
+                    <Select.Option value="token">Bearer Token (秘钥校验)</Select.Option>
                     <Select.Option value="basic">Basic Auth (密码校验)</Select.Option>
                   </Select>
                 </Form.Item>
