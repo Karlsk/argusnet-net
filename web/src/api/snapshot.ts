@@ -1,5 +1,5 @@
 import client from './client';
-import type { SnapshotListData, SnapshotDiffData, SnapshotItem } from './types';
+import type { SnapshotListData, SnapshotDiffData } from './types';
 
 /** 列出所有快照 — GET /api/v1/snapshot */
 export async function listSnapshots(): Promise<SnapshotListData> {

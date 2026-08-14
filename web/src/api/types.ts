@@ -66,6 +66,8 @@ export interface AuditEntry {
   snapshot: string;
   timestamp: string;
   detail: string;
+  actor?: string;
+  error?: string;
 }
 
 /** 健康检查响应（Gin 返回原始格式） */

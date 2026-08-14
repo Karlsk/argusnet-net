@@ -16,6 +16,7 @@ import {
   Input,
   Row,
   Col,
+  Typography,
 } from 'antd';
 import {
   SettingOutlined,
@@ -26,9 +27,21 @@ import {
   CloudServerOutlined,
   EditOutlined,
   LinkOutlined,
+  RobotOutlined,
+  CopyOutlined,
+  SafetyOutlined,
+  ThunderboltOutlined,
+  CodeOutlined,
+  ReloadOutlined,
+  ExclamationCircleOutlined,
 } from '@ant-design/icons';
 import { fetchSystemConfig, saveSystemConfig, type SystemConfig } from '../api/config';
 import { fetchConnectors, updateConnector, testConnector, type ConnectorItem } from '../api/connector';
+import { fetchMCPTools, type MCPToolsResponse, type MCPToolItem } from '../api/mcp';
+import { fetchAudit } from '../api/audit';
+import type { AuditEntry } from '../api/types';
+
+const { Text } = Typography;
 
 export default function Settings() {
   const [form] = Form.useForm();
@@ -44,6 +57,13 @@ export default function Settings() {
   const [testingConn, setTestingConn] = useState(false);
   const [savingConn, setSavingConn] = useState(false);
   const [activeTab, setActiveTab] = useState('sync');
+
+  // MCP 工具集与安全审计状态
+  const [mcpData, setMCPData] = useState<MCPToolsResponse | null>(null);
+  const [loadingMCP, setLoadingMCP] = useState(false);
+  const [mcpAudits, setMCPAudits] = useState<AuditEntry[]>([]);
+  const [loadingMCPAudits, setLoadingMCPAudits] = useState(false);
+  const [selectedConfigClient, setSelectedConfigClient] = useState<'claude_desktop' | 'cursor_or_opencode'>('claude_desktop');
 
   const loadConfig = async () => {
     setLoading(true);
@@ -72,9 +92,35 @@ export default function Settings() {
     }
   };
 
+  const loadMCPData = async () => {
+    setLoadingMCP(true);
+    try {
+      const res = await fetchMCPTools();
+      setMCPData(res);
+    } catch (err: unknown) {
+      message.error(`加载 MCP 工具清单失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setLoadingMCP(false);
+    }
+  };
+
+  const loadMCPAudits = async () => {
+    setLoadingMCPAudits(true);
+    try {
+      const data = await fetchAudit(50);
+      setMCPAudits(data);
+    } catch (err: unknown) {
+      message.error(`加载审计日志失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setLoadingMCPAudits(false);
+    }
+  };
+
   useEffect(() => {
     loadConfig();
     loadConnectors();
+    loadMCPData();
+    loadMCPAudits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -122,13 +168,11 @@ export default function Settings() {
     };
     
     if (record.config) {
-      // 提取 auth 属性或类型特定配置填充表单
       const configObj = record.config;
       for (const k in configObj) {
         if (k === 'auth') {
           formVals.auth_type = configObj.auth?.type || 'none';
           formVals.token = configObj.auth?.token || '';
-          // username/password 优先从 config 根层级读取；auth 中的值仅作兼容旧数据兜底
           if (formVals.username == null) formVals.username = configObj.auth?.username || '';
           if (formVals.password == null) formVals.password = configObj.auth?.password || '';
         } else {
@@ -152,7 +196,6 @@ export default function Settings() {
       const isController = editingConnector?.type === 'controller';
       for (const k in vals) {
         if (k !== 'priority' && k !== 'entity_types' && !['auth_type', 'token'].includes(k)) {
-          // Controller 的 username/password 是 OAuth 令牌参数，留在 config 根层级
           if (!isController && (k === 'username' || k === 'password')) {
             continue;
           }
@@ -164,7 +207,6 @@ export default function Settings() {
       if (vals.auth_type && vals.auth_type !== 'none') {
         const authObj: Record<string, any> = { type: vals.auth_type };
         if (vals.token) authObj.token = vals.token;
-        // non-controller 类型才把 username/password 放入 auth（HTTP Basic Auth）
         if (!isController) {
           if (vals.username) authObj.username = vals.username;
           if (vals.password) authObj.password = vals.password;
@@ -178,7 +220,7 @@ export default function Settings() {
         entity_types: vals.entity_types,
       });
       message.success(`数据源 "${editingConnector.name}" 测试连接成功！`);
-      loadConnectors(); // 刷新以获取最新状态和 last_ping
+      loadConnectors();
     } catch (err: unknown) {
       message.error(`测试连接失败：${err instanceof Error ? err.message : '请检查输入字段'}`);
     } finally {
@@ -192,12 +234,10 @@ export default function Settings() {
     try {
       const vals = await connForm.validateFields();
       
-      // 组装 config JSON
       const configObj: Record<string, any> = {};
       const isController = editingConnector?.type === 'controller';
       for (const k in vals) {
         if (k !== 'priority' && k !== 'entity_types' && !['auth_type', 'token'].includes(k)) {
-          // Controller 的 username/password 是 OAuth 令牌参数，留在 config 根层级
           if (!isController && (k === 'username' || k === 'password')) {
             continue;
           }
@@ -205,11 +245,9 @@ export default function Settings() {
         }
       }
       
-      // 组装 auth
       if (vals.auth_type && vals.auth_type !== 'none') {
         const authObj: Record<string, any> = { type: vals.auth_type };
         if (vals.token) authObj.token = vals.token;
-        // non-controller 类型才把 username/password 放入 auth（HTTP Basic Auth）
         if (!isController) {
           if (vals.username) authObj.username = vals.username;
           if (vals.password) authObj.password = vals.password;
@@ -235,7 +273,7 @@ export default function Settings() {
   };
 
   // ---------------------------------------------------------------------------
-  // UI 元素及 Tab 定义
+  // 表格与 UI 定义
   // ---------------------------------------------------------------------------
   const connectorColumns = [
     {
@@ -288,6 +326,108 @@ export default function Settings() {
     },
   ];
 
+  // MCP 工具清单表格列定义
+  const mcpToolColumns = [
+    {
+      title: '工具标识 (Tool Name)',
+      dataIndex: 'name',
+      key: 'name',
+      width: 190,
+      render: (text: string) => (
+        <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--primary-color, #1890ff)' }}>
+          {text}
+        </span>
+      ),
+    },
+    {
+      title: '中文名称',
+      dataIndex: 'display_name',
+      key: 'display_name',
+      width: 180,
+      render: (text: string) => <strong style={{ color: 'var(--text-primary)' }}>{text}</strong>,
+    },
+    {
+      title: '分类',
+      dataIndex: 'category',
+      key: 'category',
+      width: 110,
+      render: (text: string) => <Tag color="geekblue">{text}</Tag>,
+    },
+    {
+      title: '类型 / 风险等级',
+      key: 'type_risk',
+      width: 160,
+      render: (_: any, r: MCPToolItem) => (
+        <Space orientation="horizontal" size="small">
+          {r.type === 'write' ? (
+            <Tag color="volcano" icon={<ThunderboltOutlined />}>写操作</Tag>
+          ) : (
+            <Tag color="green" icon={<SafetyOutlined />}>只读查询</Tag>
+          )}
+          {r.risk_level === 'high' && <Tag color="red">高危</Tag>}
+          {r.risk_level === 'medium' && <Tag color="orange">中</Tag>}
+          {r.risk_level === 'low' && <Tag color="blue">低</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '功能说明',
+      dataIndex: 'description',
+      key: 'description',
+      render: (desc: string) => <span style={{ color: 'var(--text-secondary)' }}>{desc}</span>,
+    },
+  ];
+
+  // MCP 审计日志表格列定义
+  const auditColumns = [
+    {
+      title: '时间',
+      dataIndex: 'timestamp',
+      key: 'timestamp',
+      width: 170,
+      render: (t: string) => new Date(t).toLocaleString(),
+    },
+    {
+      title: '操作类型 (Action)',
+      dataIndex: 'action',
+      key: 'action',
+      width: 120,
+      render: (action: string) => {
+        const isDangerous = action === 'restore' || action === 'delete' || action === 'sync';
+        return <Tag color={isDangerous ? 'volcano' : 'blue'}>{action.toUpperCase()}</Tag>;
+      },
+    },
+    {
+      title: '操作主体 (Actor)',
+      dataIndex: 'actor',
+      key: 'actor',
+      width: 130,
+      render: (actor: string) => <Tag color="purple">{actor || 'agent'}</Tag>,
+    },
+    {
+      title: '快照 / 对象',
+      dataIndex: 'snapshot',
+      key: 'snapshot',
+      width: 160,
+      render: (snap: string) => snap || <span style={{ color: 'var(--text-secondary)' }}>-</span>,
+    },
+    {
+      title: '详情',
+      dataIndex: 'detail',
+      key: 'detail',
+      render: (detail: string, r: AuditEntry) => (
+        <div>
+          <span style={{ color: 'var(--text-primary)' }}>{detail}</span>
+          {r.error && (
+            <div style={{ color: '#ff4d4f', fontSize: '12px', marginTop: 2 }}>
+              <ExclamationCircleOutlined /> 错误: {r.error}
+            </div>
+          )}
+        </div>
+      ),
+    },
+  ];
+
   const tabItems = [
     {
       key: 'sync',
@@ -304,134 +444,37 @@ export default function Settings() {
           style={{ background: 'transparent' }}
           title={
             <span style={{ color: 'var(--text-primary)' }}>
-              全量/增量同步参数
+              数据采集与事件队列
             </span>
           }
         >
           <Form.Item
-            name="sync_enabled"
-            label="定时全量同步"
-            valuePropName="checked"
-            extra="开启后系统将在后台自动定期执行全量数据拉取与覆盖写入"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
             name="sync_interval_mins"
-            label="同步周期 (分钟)"
-            rules={[{ required: true, message: '请输入同步周期' }]}
-            extra="设置自动同步执行的间隔，推荐不低于 10 分钟"
+            label="定时全量同步周期 (分钟)"
+            rules={[{ required: true }]}
+            extra="系统自动触发全量采集并更新 Neo4j 图数据库的时间周期"
           >
-            <InputNumber min={10} max={1440} style={{ width: 150 }} />
+            <InputNumber min={1} max={1440} style={{ width: 150 }} />
           </Form.Item>
           <Form.Item
-            name="event_bus_mode"
-            label="事件总线模式"
+            name="orphan_edge_strategy"
+            label="孤儿边处理策略"
             rules={[{ required: true }]}
-            extra="Channel 为纯内存模式，Kafka 为高可靠持久化管道。注意：修改此模式需要手动重启后端服务进程才能正式生效。"
+            extra="当关系两端的节点有一方未在本体中匹配时的处理行为"
           >
-            <Select style={{ width: 200 }}>
-              <Select.Option value="channel">Channel (内存)</Select.Option>
-              <Select.Option value="kafka">Kafka (持久层)</Select.Option>
+            <Select style={{ width: 220 }}>
+              <Select.Option value="skip">skip (跳过并记录告警日志)</Select.Option>
+              <Select.Option value="drop">drop (静默丢弃)</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item
-            name="channel_buffer"
-            label="Webhook 队列容量"
+            name="event_queue_size"
+            label="事件总线队列容量"
             rules={[{ required: true }]}
-            extra="Webhook 接收缓冲区队列上限，满时会返回 503 限流状态"
+            extra="Webhook / Kafka 增量事件通道最大缓冲队列深度"
           >
-            <InputNumber min={10} max={1000} style={{ width: 150 }} />
+            <InputNumber min={10} max={10000} style={{ width: 150 }} />
           </Form.Item>
-
-          {/* EventBus Kafka 参数 — 仅 kafka 模式时显示 */}
-          <Form.Item noStyle shouldUpdate={(prev, curr) => prev.event_bus_mode !== curr.event_bus_mode}>
-            {({ getFieldValue }) => {
-              if (getFieldValue('event_bus_mode') === 'kafka') {
-                return (
-                  <Card
-                    bordered={false}
-                    size="small"
-                    title="EventBus Kafka 配置"
-                    style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
-                    styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
-                    extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
-                  >
-                    <Form.Item
-                      name="event_bus_kafka_brokers"
-                      label="Broker 地址"
-                      extra="逗号分隔，如 172.17.1.224:9092,172.17.1.225:9092"
-                    >
-                      <Input placeholder="172.17.1.224:9092" />
-                    </Form.Item>
-                    <Form.Item
-                      name="event_bus_kafka_topic"
-                      label="Topic"
-                    >
-                      <Input placeholder="internal-sync-events" />
-                    </Form.Item>
-                    <Form.Item
-                      name="event_bus_kafka_group_id"
-                      label="Consumer Group ID"
-                    >
-                      <Input placeholder="network-twin" />
-                    </Form.Item>
-                  </Card>
-                );
-              }
-              return null;
-            }}
-          </Form.Item>
-
-          {/* Kafka 数据源 (DataSource Layer) */}
-          <Card
-            bordered={false}
-            size="small"
-            title="Kafka 外部数据源"
-            style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
-            styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
-            extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
-          >
-            <Form.Item
-              name="kafka_enabled"
-              label="启用 Kafka 数据源"
-              valuePropName="checked"
-              extra="开启后从外部 Kafka Topic 消费变更事件写入 EventBus"
-            >
-              <Switch />
-            </Form.Item>
-
-            <Form.Item noStyle shouldUpdate={(prev, curr) => prev.kafka_enabled !== curr.kafka_enabled}>
-              {({ getFieldValue }) => {
-                if (getFieldValue('kafka_enabled')) {
-                  return (
-                    <>
-                      <Form.Item
-                        name="kafka_brokers"
-                        label="Broker 地址"
-                        extra="逗号分隔多个 Broker"
-                      >
-                        <Input placeholder="172.17.1.224:9092" />
-                      </Form.Item>
-                      <Form.Item
-                        name="kafka_topic"
-                        label="外部事件 Topic"
-                      >
-                        <Input placeholder="external-sync-events" />
-                      </Form.Item>
-                      <Form.Item
-                        name="kafka_group_id"
-                        label="Consumer Group ID"
-                      >
-                        <Input placeholder="network-twin" />
-                      </Form.Item>
-                    </>
-                  );
-                }
-                return null;
-              }}
-            </Form.Item>
-          </Card>
         </Card>
       ),
     },
@@ -440,7 +483,7 @@ export default function Settings() {
       label: (
         <span>
           <CameraOutlined />
-          快照生命周期
+          快照与存储
         </span>
       ),
       forceRender: true,
@@ -566,6 +609,289 @@ export default function Settings() {
         </Card>
       ),
     },
+    {
+      key: 'mcp',
+      label: (
+        <span>
+          <RobotOutlined />
+          AI / MCP 工具集
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* 状态统计卡片 */}
+          <Row gutter={16}>
+            <Col span={6}>
+              <Card
+                size="small"
+                bordered={false}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.02)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>对外暴露工具总数</div>
+                <div style={{ fontSize: 24, fontWeight: 'bold', color: 'var(--text-primary)', marginTop: 4 }}>
+                  {mcpData?.total_tools ?? 7} <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>个</span>
+                </div>
+              </Card>
+            </Col>
+            <Col span={6}>
+              <Card
+                size="small"
+                bordered={false}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.02)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>只读探索工具</div>
+                <div style={{ fontSize: 24, fontWeight: 'bold', color: '#52c41a', marginTop: 4 }}>
+                  {mcpData?.read_only_count ?? 5} <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>个 (安全)</span>
+                </div>
+              </Card>
+            </Col>
+            <Col span={6}>
+              <Card
+                size="small"
+                bordered={false}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.02)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>写操作 / 运维工具</div>
+                <div style={{ fontSize: 24, fontWeight: 'bold', color: '#fa8c16', marginTop: 4 }}>
+                  {mcpData?.write_count ?? 2} <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>个 (互斥写锁)</span>
+                </div>
+              </Card>
+            </Col>
+            <Col span={6}>
+              <Card
+                size="small"
+                bordered={false}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.02)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>协议标准</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-primary, #1677ff)', marginTop: 8 }}>
+                  stdio JSON-RPC (MCP)
+                </div>
+              </Card>
+            </Col>
+          </Row>
+
+          {/* 外部 Agent 接入配置 */}
+          <Card
+            bordered={false}
+            style={{ background: 'transparent' }}
+            title={
+              <Space>
+                <CodeOutlined style={{ color: 'var(--color-primary, #1677ff)' }} />
+                <span style={{ color: 'var(--text-primary)' }}>外部 Agent 接入配置 (MCP Client Config)</span>
+              </Space>
+            }
+            extra={
+              <Select
+                value={selectedConfigClient}
+                onChange={setSelectedConfigClient}
+                style={{ width: 230 }}
+                options={[
+                  { label: 'Claude Desktop / Claude Code', value: 'claude_desktop' },
+                  { label: 'Cursor / OpenCode IDE', value: 'cursor_or_opencode' },
+                ]}
+              />
+            }
+          >
+            <div style={{ marginBottom: 10, color: 'var(--text-secondary)', fontSize: 13 }}>
+              将以下 JSON 片段添加至客户端 MCP 配置文件中（如 <Text code>claude_desktop_config.json</Text> 或 <Text code>.cursor/mcp.json</Text>）：
+            </div>
+            <div style={{ position: 'relative' }}>
+              <pre
+                style={{
+                  background: 'rgba(10, 14, 26, 0.75)',
+                  padding: 16,
+                  borderRadius: 8,
+                  color: '#79c0ff',
+                  fontFamily: 'monospace',
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                  overflowX: 'auto',
+                  border: '1px solid rgba(22, 119, 255, 0.25)',
+                  boxShadow: 'inset 0 1px 8px rgba(0, 0, 0, 0.4)',
+                  margin: 0,
+                }}
+              >
+                {JSON.stringify(
+                  mcpData?.client_configs?.[selectedConfigClient] || {
+                    mcpServers: {
+                      'network-digital-twin': {
+                        command: 'go',
+                        args: ['run', './cmd/server/main.go'],
+                      },
+                    },
+                  },
+                  null,
+                  2
+                )}
+              </pre>
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                style={{ position: 'absolute', top: 12, right: 12 }}
+                onClick={() => {
+                  const content = JSON.stringify(
+                    mcpData?.client_configs?.[selectedConfigClient],
+                    null,
+                    2
+                  );
+                  navigator.clipboard.writeText(content);
+                  message.success('MCP 配置已复制到剪贴板');
+                }}
+              >
+                复制配置
+              </Button>
+            </div>
+          </Card>
+
+          {/* MCP 工具清单与参数 Schema */}
+          <Card
+            bordered={false}
+            style={{ background: 'transparent' }}
+            title={
+              <Space>
+                <RobotOutlined style={{ color: '#52c41a' }} />
+                <span style={{ color: 'var(--text-primary)' }}>已注册 MCP 工具与参数 Schema</span>
+              </Space>
+            }
+            extra={
+              <Button icon={<ReloadOutlined />} onClick={loadMCPData} loading={loadingMCP} size="small">
+                刷新工具
+              </Button>
+            }
+          >
+            <Table
+              dataSource={mcpData?.tools || []}
+              columns={mcpToolColumns}
+              rowKey="name"
+              loading={loadingMCP}
+              pagination={false}
+              size="middle"
+              style={{ background: 'transparent' }}
+              expandable={{
+                expandedRowRender: (record: MCPToolItem) => (
+                  <div
+                    style={{
+                      padding: '12px 18px',
+                      background: 'rgba(22, 119, 255, 0.03)',
+                      border: '1px dashed rgba(22, 119, 255, 0.25)',
+                      borderRadius: 8,
+                    }}
+                  >
+                    <h4 style={{ margin: '0 0 10px 0', color: 'var(--text-primary)', fontSize: 13 }}>
+                      参数 Schema 定义 ({record.parameters.length} 个字段):
+                    </h4>
+                    <Table
+                      dataSource={record.parameters}
+                      rowKey="name"
+                      pagination={false}
+                      size="small"
+                      columns={[
+                        {
+                          title: '参数名',
+                          dataIndex: 'name',
+                          key: 'name',
+                          width: 160,
+                          render: (n: string) => <Text code>{n}</Text>,
+                        },
+                        {
+                          title: '数据类型',
+                          dataIndex: 'type',
+                          key: 'type',
+                          width: 120,
+                          render: (t: string) => <Tag>{t}</Tag>,
+                        },
+                        {
+                          title: '必填',
+                          dataIndex: 'required',
+                          key: 'required',
+                          width: 80,
+                          render: (req: boolean) =>
+                            req ? <Tag color="error">必填</Tag> : <Tag color="default">可选</Tag>,
+                        },
+                        {
+                          title: '说明',
+                          dataIndex: 'description',
+                          key: 'description',
+                        },
+                        {
+                          title: '示例值',
+                          dataIndex: 'example',
+                          key: 'example',
+                          render: (ex: string) => (ex ? <Text code>{ex}</Text> : '-'),
+                        },
+                      ]}
+                    />
+                    <div style={{ marginTop: 12 }}>
+                      <Text style={{ color: 'var(--text-secondary)', fontSize: 12 }}>调用参数示例 JSON:</Text>
+                      <pre
+                        style={{
+                          background: 'rgba(10, 14, 26, 0.75)',
+                          padding: '8px 12px',
+                          borderRadius: 6,
+                          color: '#7ee787',
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          border: '1px solid rgba(22, 119, 255, 0.15)',
+                          marginTop: 6,
+                          marginBottom: 0,
+                        }}
+                      >
+                        {record.example_usage}
+                      </pre>
+                    </div>
+                  </div>
+                ),
+              }}
+            />
+          </Card>
+
+          {/* Agent 运维调用审计日志 */}
+          <Card
+            bordered={false}
+            style={{ background: 'transparent' }}
+            title={
+              <Space>
+                <SafetyOutlined style={{ color: '#faad14' }} />
+                <span style={{ color: 'var(--text-primary)' }}>Agent 运维操作安全审计日志 (最近 50 条)</span>
+              </Space>
+            }
+            extra={
+              <Button icon={<ReloadOutlined />} onClick={loadMCPAudits} loading={loadingMCPAudits} size="small">
+                刷新日志
+              </Button>
+            }
+          >
+            <Table
+              dataSource={mcpAudits}
+              columns={auditColumns}
+              rowKey={(r, idx) => `${r.timestamp}-${idx}`}
+              loading={loadingMCPAudits}
+              pagination={{ pageSize: 10 }}
+              size="middle"
+              style={{ background: 'transparent' }}
+            />
+          </Card>
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -594,8 +920,8 @@ export default function Settings() {
             items={tabItems}
           />
 
-          {/* 只在非 connectors 激活时展示整体系统设置表单的保存栏 */}
-          {activeTab !== 'connectors' && (
+          {/* 只在非 connectors 和非 mcp 激活时展示整体系统设置表单的保存栏 */}
+          {activeTab !== 'connectors' && activeTab !== 'mcp' && (
             <Form.Item wrapperCol={{ offset: 6, span: 14 }} style={{ marginTop: 24 }}>
               <Space>
                 <Button
@@ -659,64 +985,54 @@ export default function Settings() {
                 rules={[{ required: true }]}
                 extra="逗号或多选，本适配器支持拉取的图本体标签"
               >
-                <Select mode="tags" style={{ width: '100%' }} tokenSeparators={[',']} />
+                <Select
+                  mode="tags"
+                  placeholder="如: Device, Interface"
+                  style={{ width: '100%' }}
+                />
               </Form.Item>
             </Col>
           </Row>
 
-          {/* 针对 controller 连接器的特定字段 */}
-          {editingConnector?.type === 'controller' && (
+          {/* 针对 REST/HTTP 连接器通用配置 */}
+          {editingConnector?.type !== 'mock' && (
             <>
               <Form.Item
                 name="base_url"
-                label="控制器 Base URL"
-                rules={[{ required: true, message: '请输入 Base URL' }]}
+                label="服务地址 (Base URL)"
+                rules={[{ required: true }]}
               >
-                <Input placeholder="https://192.168.1.1:8711" />
+                <Input placeholder="http://127.0.0.1:8000" />
               </Form.Item>
+
               <Row gutter={16}>
                 <Col span={12}>
-                  <Form.Item
-                    name="token_url"
-                    label="OAuth Token URL"
-                  >
-                    <Input placeholder="/oauth/token" />
+                  <Form.Item name="timeout" label="超时时长 (Timeout)">
+                    <Input placeholder="10s" />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
-                  <Form.Item
-                    name="timeout"
-                    label="请求超时时间 (timeout)"
-                  >
-                    <Input placeholder="60s" />
+                  <Form.Item name="rate_limit" label="采集限流 (RPS)">
+                    <InputNumber min={1} max={500} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
               </Row>
-              <Form.Item
-                name="device_id"
-                label="目标设备标识 (Device ID)"
-              >
-                <Input placeholder="a1b2c3d4-e5f6-7890-abcd-ef1234567890" />
-              </Form.Item>
-              <Form.Item
-                name="des_secret_key"
-                label="3DES 加密密钥 (des_secret_key)"
-                extra="用于在请求 OAuth 令牌时对密码进行 3DES 加密的密钥。必须为 24 字节。若为空，后台将默认降级为系统缺省密钥。"
-              >
-                <Input.Password placeholder="请输入 24 字节密钥，例如：9mng65v8jf4lxn93nabf981m" />
-              </Form.Item>
 
-              {/* 认证选项 */}
-              <div style={{ border: '1px solid var(--border-color)', padding: 16, borderRadius: 6, marginBottom: 20 }}>
-                <h4 style={{ color: 'var(--text-primary)', marginTop: 0, marginBottom: 12 }}>认证与安全 (AuthConfig)</h4>
-                <Form.Item
-                  name="auth_type"
-                  label="认证方式"
-                  rules={[{ required: true }]}
-                >
+              {/* 认证配置 */}
+              <div
+                style={{
+                  background: 'rgba(255, 255, 255, 0.02)',
+                  padding: '12px 16px',
+                  borderRadius: 6,
+                  marginBottom: 16,
+                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                }}
+              >
+                <div style={{ fontWeight: 'bold', marginBottom: 12 }}>认证机制</div>
+                <Form.Item name="auth_type" label="认证方式" initialValue="none">
                   <Select>
-                    <Select.Option value="none">None (不认证)</Select.Option>
-                    <Select.Option value="token">Bearer Token (秘钥校验)</Select.Option>
+                    <Select.Option value="none">无认证 (None)</Select.Option>
+                    <Select.Option value="token">Token 认证 (Bearer / API Token)</Select.Option>
                     <Select.Option value="basic">Basic Auth (密码校验)</Select.Option>
                   </Select>
                 </Form.Item>

@@ -91,8 +91,12 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	deviceH := handlers.NewDeviceHandler(deps.DeviceSvc)
 	configH := handlers.NewConfigHandler(deps.ConfigMgr)
 	connectorH := handlers.NewConnectorHandler(deps.ConnectorSvc)
+	mcpH := handlers.NewMCPHandler()
 
 	// V1 API 路由
+	// MCP Tools
+	s.router.GET("/mcp/tools", mcpH.GetMCPTools)
+
 	// Config
 	s.router.GET("/config", configH.GetConfig)
 	s.router.POST("/config", configH.SaveConfig)
