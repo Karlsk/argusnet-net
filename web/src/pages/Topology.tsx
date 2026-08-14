@@ -1,8 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, Divider, message } from 'antd';
-import { ReloadOutlined, FullscreenOutlined, ExpandOutlined } from '@ant-design/icons';
+import { ReloadOutlined, FullscreenOutlined, FullscreenExitOutlined, ExpandOutlined } from '@ant-design/icons';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
-import type { TopoMode } from '../components/TopologyGraph/TopologyGraph';
+import type { TopoMode, TopologyGraphHandle } from '../components/TopologyGraph/TopologyGraph';
 import { fetchAllTopology } from '../api/topology';
 import type { TopologyNode, TopologyData } from '../api/types';
 
@@ -35,6 +35,12 @@ export default function Topology() {
   const [showEdgeLabels, setShowEdgeLabels] = useState(true);
   /** key = tunnel_id, value = SegmentList 节点数组 */
   const [segmentListMap, setSegmentListMap] = useState<Map<string, TopologyNode[]>>(new Map());
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  /** Cytoscape 实例句柄，用于适应画布 */
+  const graphRef = useRef<TopologyGraphHandle>(null);
+  /** 图容器 div，用于全屏 */
+  const graphContainerRef = useRef<HTMLDivElement>(null);
 
   const doQuery = async () => {
     setLoading(true);
@@ -57,6 +63,18 @@ export default function Topology() {
   const handleSegmentLists = useCallback((map: Map<string, TopologyNode[]>) => {
     setSegmentListMap(map);
   }, []);
+
+  const handleFit = () => graphRef.current?.fit();
+
+  const handleFullscreen = () => {
+    const el = graphContainerRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      el.requestFullscreen().then(() => setIsFullscreen(true)).catch(() => {});
+    } else {
+      document.exitFullscreen().then(() => setIsFullscreen(false)).catch(() => {});
+    }
+  };
 
   /** 过滤内部字段，仅展示业务属性 */
   const displayProps = (node: TopologyNode) =>
@@ -104,16 +122,22 @@ export default function Topology() {
         </div>
         <div style={{ flex: 1 }} />
         <Tag color="blue">{data.count} 节点</Tag>
-        <Button icon={<ExpandOutlined />} size="small" title="适应画布" />
-        <Button icon={<FullscreenOutlined />} size="small" title="全屏" />
+        <Button icon={<ExpandOutlined />} size="small" title="适应画布" onClick={handleFit} />
+        <Button
+          icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+          size="small"
+          title={isFullscreen ? '退出全屏' : '全屏'}
+          onClick={handleFullscreen}
+        />
       </div>
 
       {/* 图容器 */}
-      <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
+      <div ref={graphContainerRef} style={{ flex: 1, position: 'relative', minHeight: 0 }}>
         <Spin spinning={loading} size="large" style={{ position: 'absolute', top: '50%', left: '50%', zIndex: 10 }}>
           <div />
         </Spin>
         <TopologyGraph
+          ref={graphRef}
           nodes={data.nodes}
           onNodeClick={setSelectedNode}
           showEdgeLabels={showEdgeLabels}

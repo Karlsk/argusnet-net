@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import cytoscape from 'cytoscape';
 import type { Core, EventObject } from 'cytoscape';
 import type { TopologyNode } from '../../api/types';
@@ -29,6 +29,11 @@ export interface TopologyGraphProps {
   topoMode?: TopoMode;
   /** 当解析出 SegmentList 数据时回传给父组件，key = tunnel_id */
   onSegmentLists?: (map: Map<string, TopologyNode[]>) => void;
+}
+
+/** 暴露给父组件的命令式句柄 */
+export interface TopologyGraphHandle {
+  fit: () => void;
 }
 
 function extractLabel(node: TopologyNode): string {
@@ -174,15 +179,19 @@ function buildElements(
   return [...cyNodes, ...cyEdges];
 }
 
-export default function TopologyGraph({
+const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(function TopologyGraph({
   nodes,
   onNodeClick,
   showEdgeLabels = true,
   topoMode = 'physical',
   onSegmentLists,
-}: TopologyGraphProps) {
+}, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    fit: () => cyRef.current?.fit(undefined, 60),
+  }));
 
   const handleTap = useCallback(
     (e: EventObject) => {
@@ -317,4 +326,6 @@ export default function TopologyGraph({
   return (
     <div ref={containerRef} className="cytoscape-container" style={{ width: '100%', height: '100%', minHeight: 500 }} />
   );
-}
+});
+
+export default TopologyGraph;

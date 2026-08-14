@@ -30,11 +30,11 @@ export default function Dashboard() {
     try {
       const [topo, snapshots] = await Promise.all([
         fetchTopology('Device', 500).catch(() => ({ nodes: [], count: 0 })),
-        listSnapshots().catch(() => []),
+        listSnapshots().catch(() => ({ snapshots: [], active_snapshot: undefined })),
       ]);
       setStats({
         nodeCount: topo.count,
-        snapshotCount: snapshots.length,
+        snapshotCount: snapshots.snapshots?.length ?? 0,
         healthy: true,
       });
     } catch {
