@@ -233,6 +233,7 @@ func TestRegisterRoutes(t *testing.T) {
 		SnapshotSvc: &service.SnapshotService{},
 		AnalysisSvc: &service.AnalysisService{},
 		DeviceSvc:   &service.DeviceService{},
+		AlertSvc:    service.NewAlertService(nil, nil),
 	})
 
 	// 验证 /health

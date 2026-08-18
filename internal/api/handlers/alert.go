@@ -1,0 +1,179 @@
+package handlers
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	"gitlab.com/pml/network-digital-twin/internal/alert"
+	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/service"
+)
+
+// AlertHandler 处理告警接入与聚合事件 API 请求。
+type AlertHandler struct {
+	alertSvc *service.AlertService
+}
+
+// NewAlertHandler 创建 AlertHandler 实例。
+func NewAlertHandler(alertSvc *service.AlertService) *AlertHandler {
+	return &AlertHandler{alertSvc: alertSvc}
+}
+
+// IngestAlerts 接收外部监控系统告警 (支持单条或数组)
+// @Summary 接收监控告警并执行去重与事件化收敛
+// @Description 接收 Prometheus / Controller / Zabbix 等外部告警 Webhook，执行指纹去重并聚合为 Incident
+// @Tags Alerts
+// @Accept json
+// @Produce json
+// @Success 200 {object} response.Response{data=[]alert.Incident}
+// @Router /api/v1/alerts/ingest [post]
+func (h *AlertHandler) IngestAlerts(c *gin.Context) {
+	bodyBytes, err := c.GetRawData()
+	if err != nil || len(bodyBytes) == 0 {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing request body")
+		return
+	}
+
+	var rawList []alert.RawAlert
+	// 尝试解析为数组
+	if err := json.Unmarshal(bodyBytes, &rawList); err != nil {
+		// 尝试解析为单条对象
+		var single alert.RawAlert
+		if errSingle := json.Unmarshal(bodyBytes, &single); errSingle != nil {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid alert JSON format")
+			return
+		}
+		rawList = []alert.RawAlert{single}
+	}
+
+	incidents, err := h.alertSvc.IngestAlerts(c.Request.Context(), rawList)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, incidents)
+}
+
+// ListIncidents 查询聚合事件列表
+// @Summary 查询聚合事件 (Incidents) 列表
+// @Description 查询系统收敛产生的事件列表，支持按状态和条数过滤
+// @Tags Alerts
+// @Produce json
+// @Param limit query int false "返回最大条数 (默认 50)"
+// @Param status query string false "状态过滤 (open/analyzing/resolved)"
+// @Success 200 {object} response.Response{data=[]alert.Incident}
+// @Router /api/v1/incidents [get]
+func (h *AlertHandler) ListIncidents(c *gin.Context) {
+	limit := 50
+	if l := c.Query("limit"); l != "" {
+		if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			limit = val
+		}
+	}
+	status := c.Query("status")
+
+	list, err := h.alertSvc.ListIncidents(c.Request.Context(), limit, status)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, list)
+}
+
+// GetIncident 获取单个事件详情
+// @Summary 获取单个 Incident 详情
+// @Description 获取包含全部关联告警和受影响实体的 Incident 详情
+// @Tags Alerts
+// @Produce json
+// @Param id path string true "Incident ID"
+// @Success 200 {object} response.Response{data=alert.Incident}
+// @Router /api/v1/incidents/{id} [get]
+func (h *AlertHandler) GetIncident(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing incident id")
+		return
+	}
+
+	inc, err := h.alertSvc.GetIncident(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, alert.ErrIncidentNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "incident not found")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, inc)
+}
+
+// ResolveIncident 标记事件已解决
+// @Summary 标记 Incident 为已解决
+// @Description 解决并关闭指定的 Incident 聚合事件
+// @Tags Alerts
+// @Produce json
+// @Param id path string true "Incident ID"
+// @Success 200 {object} response.Response
+// @Router /api/v1/incidents/{id}/resolve [post]
+func (h *AlertHandler) ResolveIncident(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing incident id")
+		return
+	}
+
+	err := h.alertSvc.ResolveIncident(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, alert.ErrIncidentNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "incident not found")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "resolved", "id": id})
+}
+
+// GetConfig 获取当前告警治理与去重配置
+// @Summary 获取告警治理与去重规则配置
+// @Description 获取指纹关键字段、忽略标签、去重窗口和聚合窗口配置
+// @Tags Alerts
+// @Produce json
+// @Success 200 {object} response.Response{data=alert.AggregatorConfig}
+// @Router /api/v1/alerts/config [get]
+func (h *AlertHandler) GetConfig(c *gin.Context) {
+	cfg := h.alertSvc.GetConfig(c.Request.Context())
+	response.OK(c, cfg)
+}
+
+// UpdateConfig 动态更新告警治理与去重配置
+// @Summary 动态更新告警治理与去重规则配置
+// @Description 热重载更新指纹计算字段、去重时间窗口等参数
+// @Tags Alerts
+// @Accept json
+// @Produce json
+// @Param body body alert.AggregatorConfig true "告警治理配置"
+// @Success 200 {object} response.Response{data=alert.AggregatorConfig}
+// @Router /api/v1/alerts/config [put]
+func (h *AlertHandler) UpdateConfig(c *gin.Context) {
+	var cfg alert.AggregatorConfig
+	if err := c.ShouldBindJSON(&cfg); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid config payload: "+err.Error())
+		return
+	}
+
+	if err := h.alertSvc.UpdateConfig(c.Request.Context(), cfg); err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, h.alertSvc.GetConfig(c.Request.Context()))
+}

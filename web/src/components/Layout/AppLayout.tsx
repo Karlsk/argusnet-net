@@ -5,6 +5,8 @@ import {
   ApartmentOutlined,
   CameraOutlined,
   SyncOutlined,
+  AlertOutlined,
+  FireOutlined,
   SunOutlined,
   MoonOutlined,
   SettingOutlined,
@@ -27,6 +29,16 @@ const menuItems = [
     key: '/topology',
     icon: <ApartmentOutlined />,
     label: '拓扑图',
+  },
+  {
+    key: '/incidents',
+    icon: <FireOutlined />,
+    label: '事件中心',
+  },
+  {
+    key: '/alerts',
+    icon: <AlertOutlined />,
+    label: '告警治理',
   },
   {
     key: '/snapshots',

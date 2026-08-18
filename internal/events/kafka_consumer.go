@@ -102,6 +102,18 @@ func (h *consumerHandler) ConsumeClaim(
 			continue
 		}
 
+		slog.Info("kafka message received",
+			"topic", msg.Topic,
+			"partition", msg.Partition,
+			"offset", msg.Offset,
+			"action", event.Action,
+			"entity_type", event.EntityType,
+			"connector", event.Connector,
+			"data_count", len(event.Data),
+			"uris", event.URIs,
+			"payload", string(msg.Value),
+		)
+
 		if err := h.handler(session.Context(), event); err != nil {
 			slog.Error("handle event failed",
 				"error", err,

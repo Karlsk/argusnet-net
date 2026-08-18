@@ -72,6 +72,7 @@ type HandlerDeps struct {
 	DeviceSvc    *service.DeviceService
 	ConfigMgr    *service.ConfigManager
 	ConnectorSvc *service.ConnectorService
+	AlertSvc     *service.AlertService
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -91,11 +92,20 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	deviceH := handlers.NewDeviceHandler(deps.DeviceSvc)
 	configH := handlers.NewConfigHandler(deps.ConfigMgr)
 	connectorH := handlers.NewConnectorHandler(deps.ConnectorSvc)
+	alertH := handlers.NewAlertHandler(deps.AlertSvc)
 	mcpH := handlers.NewMCPHandler()
 
 	// V1 API 路由
 	// MCP Tools
 	s.router.GET("/mcp/tools", mcpH.GetMCPTools)
+
+	// Alerts & Incidents
+	s.router.POST("/alerts/ingest", alertH.IngestAlerts)
+	s.router.GET("/alerts/config", alertH.GetConfig)
+	s.router.PUT("/alerts/config", alertH.UpdateConfig)
+	s.router.GET("/incidents", alertH.ListIncidents)
+	s.router.GET("/incidents/:id", alertH.GetIncident)
+	s.router.POST("/incidents/:id/resolve", alertH.ResolveIncident)
 
 	// Config
 	s.router.GET("/config", configH.GetConfig)

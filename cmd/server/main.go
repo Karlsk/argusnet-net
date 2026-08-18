@@ -400,6 +400,20 @@ func main() {
 	// 10. 初始化 DeviceService（只读，不需要 GraphLock）
 	deviceSvc := service.NewDeviceService(connRegistry)
 
+	// 10.1 初始化 AlertRepository 与 AlertService (告警治理与事件中心持久化)
+	var alertRepo repository.AlertRepository
+	if pgPool != nil {
+		alertRepo = repository.NewPGAlertRepository(pgPool)
+		slog.Info("postgresql alert repository enabled")
+	} else {
+		alertRepo = repository.NewMemAlertRepository()
+		slog.Info("memory alert repository enabled (fallback)")
+	}
+	alertSvc := service.NewAlertService(nil, alertRepo)
+	if err := alertSvc.InitFromRepo(ctx); err != nil {
+		slog.Warn("init alert service from repo failed", "error", err)
+	}
+
 	// 11. 构建 MCP Server 并注册工具
 	mcpServer := intmcp.NewNetworkTwinServer(analysisSvc, snapshotSvc, syncSvc, deviceSvc)
 
@@ -412,6 +426,7 @@ func main() {
 		DeviceSvc:    deviceSvc,
 		ConfigMgr:    configMgr,
 		ConnectorSvc: connectorSvc,
+		AlertSvc:     alertSvc,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）
