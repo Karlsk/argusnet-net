@@ -73,6 +73,7 @@ type HandlerDeps struct {
 	ConfigMgr    *service.ConfigManager
 	ConnectorSvc *service.ConnectorService
 	AlertSvc     *service.AlertService
+	RCASvc       *service.RCAService
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -93,11 +94,17 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	configH := handlers.NewConfigHandler(deps.ConfigMgr)
 	connectorH := handlers.NewConnectorHandler(deps.ConnectorSvc)
 	alertH := handlers.NewAlertHandler(deps.AlertSvc)
+	rcaH := handlers.NewRCAHandler(deps.RCASvc)
 	mcpH := handlers.NewMCPHandler()
 
 	// V1 API 路由
 	// MCP Tools
 	s.router.GET("/mcp/tools", mcpH.GetMCPTools)
+
+	// RCA & SOP Stream
+	s.router.GET("/rca/analyze/stream", rcaH.StreamAnalyzeIncident)
+	s.router.GET("/rca/reports", rcaH.ListReports)
+	s.router.GET("/rca/reports/:id", rcaH.GetReportDetail)
 
 	// Alerts & Incidents
 	s.router.POST("/alerts/ingest", alertH.IngestAlerts)

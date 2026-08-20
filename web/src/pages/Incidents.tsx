@@ -12,6 +12,7 @@ import {
   Badge,
   Popconfirm,
   Select,
+  Modal,
 } from 'antd';
 import {
   FireOutlined,
@@ -19,14 +20,18 @@ import {
   CheckCircleOutlined,
   SafetyCertificateOutlined,
   ExclamationCircleOutlined,
+  AimOutlined,
+  ClockCircleOutlined,
 } from '@ant-design/icons';
 import {
   fetchIncidents,
   resolveIncident,
+  fetchRCAReportsList,
   type Incident,
   type NormalizedAlert,
   type Severity,
 } from '../api/alert';
+import RCAModal from '../components/RCA/RCAModal';
 
 const { Text } = Typography;
 
@@ -34,6 +39,50 @@ export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('');
+
+  // RCA 模态窗状态
+  const [rcaOpen, setRcaOpen] = useState(false);
+  const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
+
+  const handleOpenRCA = async (inc: Incident) => {
+    try {
+      // 检查是否已有历史分析记录
+      const history = await fetchRCAReportsList(inc.id);
+      if (history && history.length > 0) {
+        // 已有记录，直接打开秒开查看
+        setSelectedIncident(inc);
+        setRcaOpen(true);
+        return;
+      }
+    } catch {
+      // 网络异常时忽略，直接继续
+    }
+
+    // 尚未进行分析，弹出友好确认提示
+    Modal.confirm({
+      title: '该事件尚未进行过 RCA 根因排查',
+      icon: <ClockCircleOutlined style={{ color: '#fa8c16' }} />,
+      content: (
+        <div style={{ marginTop: 8, lineHeight: 1.6, fontSize: 13, color: 'var(--text-secondary)' }}>
+          <div>
+            排障 Agent 将根据网络数字孪生本体拓扑、遥测时序指标与控制面协议状态开展全链路分析推导。
+          </div>
+          <div style={{ marginTop: 6, color: '#fa8c16' }}>
+            ⏳ 整个排障与因果推理过程可能需要耗费一些时间，是否立即启动？
+          </div>
+        </div>
+      ),
+      okText: '立即启动排查',
+      cancelText: '稍后再说',
+      okButtonProps: {
+        style: { background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)', borderColor: '#1677ff' },
+      },
+      onOk: () => {
+        setSelectedIncident(inc);
+        setRcaOpen(true);
+      },
+    });
+  };
 
   const loadIncidents = async () => {
     setLoading(true);
@@ -152,9 +201,18 @@ export default function Incidents() {
     {
       title: '操作',
       key: 'action',
-      width: 110,
+      width: 180,
       render: (_: any, r: Incident) => (
         <Space size="small">
+          <Button
+            type="primary"
+            size="small"
+            icon={<AimOutlined />}
+            onClick={() => handleOpenRCA(r)}
+            style={{ background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)', borderColor: '#1677ff' }}
+          >
+            RCA 分析
+          </Button>
           {r.status !== 'resolved' && (
             <Popconfirm
               title="确定将此聚合事件标记为已解决？"
@@ -367,6 +425,15 @@ export default function Incidents() {
           />
         </Card>
       </div>
+
+      <RCAModal
+        open={rcaOpen}
+        incident={selectedIncident}
+        onClose={() => {
+          setRcaOpen(false);
+          setSelectedIncident(null);
+        }}
+      />
     </div>
   );
 }

@@ -1,11 +1,14 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AppLayout from './components/Layout/AppLayout';
 import Dashboard from './pages/Dashboard';
 import Topology from './pages/Topology';
 import Snapshots from './pages/Snapshots';
 import Sync from './pages/Sync';
 import Incidents from './pages/Incidents';
-import Alerts from './pages/Alerts';
+import AlertFilter from './pages/AlertFilter';
+import AlertDedup from './pages/AlertDedup';
+import AlertCorrelation from './pages/AlertCorrelation';
+import AlertSimulator from './pages/AlertSimulator';
 import Settings from './pages/Settings';
 
 export default function App() {
@@ -16,7 +19,11 @@ export default function App() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/topology" element={<Topology />} />
           <Route path="/incidents" element={<Incidents />} />
-          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/alerts" element={<Navigate to="/alerts/filter" replace />} />
+          <Route path="/alerts/filter" element={<AlertFilter />} />
+          <Route path="/alerts/dedup" element={<AlertDedup />} />
+          <Route path="/alerts/correlation" element={<AlertCorrelation />} />
+          <Route path="/alerts/simulator" element={<AlertSimulator />} />
           <Route path="/snapshots" element={<Snapshots />} />
           <Route path="/sync" element={<Sync />} />
           <Route path="/settings" element={<Settings />} />

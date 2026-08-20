@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -88,6 +89,11 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 	dedupWindow := time.Duration(a.cfg.DedupWindowMinutes) * time.Minute
 
 	for _, raw := range rawAlerts {
+		// 第 0 阶段：前置过滤与丢弃 (Filter & Drop)
+		if shouldFilterOut(raw, a.cfg.FilterRules) {
+			continue
+		}
+
 		norm := a.normalizer.NormalizeWithConfig(raw, a.cfg)
 		now := norm.StartedAt
 		if now.IsZero() {
@@ -138,9 +144,38 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now time.Time) *Incident {
 	targetURI := norm.EntityURI
 	deviceRootURI := extractDeviceRootURI(targetURI)
-	groupWindow := time.Duration(a.cfg.GroupWindowMinutes) * time.Minute
 
-	// 1. 查找是否存在时间重叠且实体关联的未关闭 Incident
+	// 1. 查找匹配的自定义关联收敛规则 (Keep Rules 优先)
+	var matchedRule *CorrelationRule
+	for i := range a.cfg.Rules {
+		r := &a.cfg.Rules[i]
+		if !r.Enabled {
+			continue
+		}
+		for _, name := range r.AlertNames {
+			if matchAlertName(name, norm.Name) {
+				matchedRule = r
+				break
+			}
+		}
+		if matchedRule != nil {
+			break
+		}
+	}
+
+	// 优先使用匹配规则的专属时间收敛窗口；未命中规则或未指定时继承全局默认窗口
+	groupWindow := time.Duration(a.cfg.GroupWindowMinutes) * time.Minute
+	if matchedRule != nil && matchedRule.WindowMinutes > 0 {
+		groupWindow = time.Duration(matchedRule.WindowMinutes) * time.Minute
+	}
+
+	// 未命中任何自定义关联规则时，默认按精准实体自身独立处理（不进行跨层级模糊合并）
+	groupByDim := "exact_entity"
+	if matchedRule != nil && matchedRule.GroupBy != "" {
+		groupByDim = matchedRule.GroupBy
+	}
+
+	// 2. 查找是否存在时间重叠且实体关联的未关闭 Incident
 	for _, inc := range a.incidents {
 		if inc.Status == IncidentStatusResolved {
 			continue
@@ -150,19 +185,8 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 			continue
 		}
 
-		// 检查实体关联性（属于同一设备、同一接口或已有受影响集合包含）
-		isRelated := false
-		if inc.PrimaryURI == targetURI || inc.PrimaryURI == deviceRootURI {
-			isRelated = true
-		} else {
-			for _, aff := range inc.AffectedURIs {
-				if aff == targetURI || aff == deviceRootURI || extractDeviceRootURI(aff) == deviceRootURI {
-					isRelated = true
-					break
-				}
-			}
-		}
-
+		// 根据 GroupBy 维度检查实体关联性
+		isRelated := isAlertRelatedToIncident(inc, norm, targetURI, deviceRootURI, groupByDim)
 		if isRelated {
 			// 归入此 Incident
 			a.appendAlertToIncident(inc, norm, now)
@@ -170,7 +194,7 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		}
 	}
 
-	// 2. 无匹配关联事件，创建全新 Incident
+	// 3. 无匹配关联事件，创建全新 Incident
 	newInc := &Incident{
 		ID:           generateUUID(),
 		Title:        generateIncidentTitle(norm),
@@ -190,6 +214,67 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 
 	a.incidents[newInc.ID] = newInc
 	return newInc
+}
+
+// isAlertRelatedToIncident 根据指定的 GroupBy 维度判定告警是否与已有事件关联
+func isAlertRelatedToIncident(
+	inc *Incident,
+	norm *NormalizedAlert,
+	targetURI, deviceRootURI, groupByDim string,
+) bool {
+	switch strings.ToLower(groupByDim) {
+	case "exact_entity", "interface":
+		// 精确匹配：仅同一实体自身聚合，不进行跨实体跨层级模糊收敛
+		if inc.PrimaryURI == targetURI {
+			return true
+		}
+		for _, aff := range inc.AffectedURIs {
+			if aff == targetURI {
+				return true
+			}
+		}
+		return false
+
+	case "slice":
+		// 按业务切片 ID 匹配 (labels 中携带 slice_id / vpn)
+		incSlice := getIncidentSliceID(inc)
+		normSlice := norm.Labels["slice_id"]
+		if normSlice == "" {
+			normSlice = norm.Labels["vpn"]
+		}
+		if incSlice != "" && normSlice != "" && incSlice == normSlice {
+			return true
+		}
+		// 若未能提取切片 ID，按精准实体匹配
+		return inc.PrimaryURI == targetURI
+
+	case "device", "topology":
+		fallthrough
+	default:
+		// 显式命中 device/topology 规则：按同一物理设备根实体向上收敛
+		if inc.PrimaryURI == targetURI || inc.PrimaryURI == deviceRootURI {
+			return true
+		}
+		for _, aff := range inc.AffectedURIs {
+			if aff == targetURI || aff == deviceRootURI || extractDeviceRootURI(aff) == deviceRootURI {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// getIncidentSliceID 从事件已有告警或实体中提取切片标识
+func getIncidentSliceID(inc *Incident) string {
+	for _, a := range inc.Alerts {
+		if s, ok := a.Labels["slice_id"]; ok && s != "" {
+			return s
+		}
+		if s, ok := a.Labels["vpn"]; ok && s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // appendAlertToIncident 向已有 Incident 追加告警并更新窗口与级别。
@@ -354,4 +439,106 @@ func generateUUID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// shouldFilterOut 判断原始告警是否命中前置过滤/静默丢弃规则
+func shouldFilterOut(raw RawAlert, rules []FilterRule) bool {
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		// 1. 匹配数据源 (若配置)
+		if len(r.Sources) > 0 {
+			matched := false
+			for _, s := range r.Sources {
+				if strings.EqualFold(s, raw.Source) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		// 2. 匹配告警名称 (若配置)
+		if len(r.AlertNames) > 0 {
+			matched := false
+			for _, name := range r.AlertNames {
+				if matchAlertName(name, raw.Name) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		// 3. 匹配严重级别 (若配置)
+		if len(r.Severities) > 0 {
+			matched := false
+			for _, sev := range r.Severities {
+				if strings.EqualFold(string(sev), string(raw.Severity)) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		// 4. 匹配实体名称/URI 包含 (若配置)
+		if r.EntityPattern != "" {
+			pattern := strings.ToLower(r.EntityPattern)
+			if !strings.Contains(strings.ToLower(raw.EntityName), pattern) &&
+				!strings.Contains(strings.ToLower(raw.Labels["uri"]), pattern) &&
+				!strings.Contains(strings.ToLower(raw.Labels["device"]), pattern) &&
+				!strings.Contains(strings.ToLower(raw.Labels["hostname"]), pattern) {
+				continue
+			}
+		}
+
+		// 5. 匹配标签键值 (若配置，要求配置的所有键值全匹配)
+		if len(r.LabelMatch) > 0 {
+			allMatch := true
+			for k, v := range r.LabelMatch {
+				if raw.Labels == nil || !strings.EqualFold(raw.Labels[k], v) {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				continue
+			}
+		}
+
+		// 命中规则且动作为 drop (默认 drop)
+		if r.Action == "" || strings.EqualFold(r.Action, "drop") {
+			return true
+		}
+	}
+	return false
+}
+
+// matchAlertName 智能匹配告警名称（支持忽略大小写精确匹配与通配符 * 匹配，如 "Link*"、"*Drop*"）
+func matchAlertName(pattern, alertName string) bool {
+	p := strings.TrimSpace(pattern)
+	a := strings.TrimSpace(alertName)
+	if p == "" || a == "" {
+		return false
+	}
+	// 1. 完全相等（忽略大小写）
+	if strings.EqualFold(p, a) {
+		return true
+	}
+	// 2. 通配符 glob 匹配 (如 "Link*", "*Flap*", "*Drop*")
+	if strings.Contains(p, "*") {
+		matched, err := path.Match(strings.ToLower(p), strings.ToLower(a))
+		if err == nil && matched {
+			return true
+		}
+	}
+	return false
 }

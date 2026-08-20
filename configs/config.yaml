@@ -54,3 +54,19 @@ postgres:
 observability:
   otel_endpoint: "" # OTLP Collector 地址，空 = Noop
   service_name: "network-digital-twin" # 服务名称（用于 Span 资源标签）
+
+# ==================== SOP 诊断与排障服务 ====================
+sop:
+  enabled: true # 是否启用外部 SOP 排障服务调用 (false 时使用内置规则引擎)
+  base_url: "http://127.0.0.1:7801" # 外部 AIOps 诊断服务地址
+  workflow_id: "nightgate_analysis"
+  timeout_seconds: 120 # 诊断分析超时时间
+  api_key: "" # 认证 Token (可选)
+
+# ==================== 告警接入与治理 ====================
+alert:
+  kafka:
+    enabled: false # 是否启用 Kafka 告警消息消费 (true 时从外部 Topic 消费告警并自动收敛)
+    brokers: ["172.17.1.224:9092"]
+    topic: "network-alerts" # 外部监控告警 Topic
+    group_id: "network-twin-alerts"

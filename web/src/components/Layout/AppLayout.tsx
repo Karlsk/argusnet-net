@@ -11,6 +11,10 @@ import {
   MoonOutlined,
   SettingOutlined,
   ClusterOutlined,
+  SlidersOutlined,
+  BranchesOutlined,
+  PlayCircleOutlined,
+  FilterOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -36,9 +40,31 @@ const menuItems = [
     label: '事件中心',
   },
   {
-    key: '/alerts',
+    key: 'alerts-group',
     icon: <AlertOutlined />,
     label: '告警治理',
+    children: [
+      {
+        key: '/alerts/filter',
+        icon: <FilterOutlined />,
+        label: '告警过滤',
+      },
+      {
+        key: '/alerts/dedup',
+        icon: <SlidersOutlined />,
+        label: '告警去重',
+      },
+      {
+        key: '/alerts/correlation',
+        icon: <BranchesOutlined />,
+        label: '事件关联',
+      },
+      {
+        key: '/alerts/simulator',
+        icon: <PlayCircleOutlined />,
+        label: '告警风暴模拟器',
+      },
+    ],
   },
   {
     key: '/snapshots',
@@ -118,6 +144,7 @@ export default function AppLayout() {
           theme={resolvedMode}
           mode="inline"
           selectedKeys={[location.pathname]}
+          defaultOpenKeys={['alerts-group']}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
           style={{

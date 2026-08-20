@@ -22,6 +22,23 @@ type Config struct {
 	EventBus      EventBusConfig      `mapstructure:"event_bus"`     // 事件总线层（EventBus Layer）
 	Postgres      PGConfig            `mapstructure:"postgres"`      // V2: PostgreSQL 元数据存储
 	Observability ObservabilityConfig `mapstructure:"observability"` // V2: 可观测性（OTel 追踪）
+	SOP           SOPConfig           `mapstructure:"sop"`           // SOP 故障排障与自愈服务
+	Alert         AlertConfig         `mapstructure:"alert"`         // 告警接入与治理配置
+}
+
+// AlertConfig 告警接入配置。
+type AlertConfig struct {
+	Kafka KafkaConfig `mapstructure:"kafka"` // 告警 Kafka 数据源
+}
+
+// SOPConfig 外部 AIOps / SOP 诊断服务配置。
+type SOPConfig struct {
+	Enabled        bool   `mapstructure:"enabled"`         // 是否启用外部 SOP 调用 (false 使用内置规则引擎)
+	BaseURL        string `mapstructure:"base_url"`        // 外部 AIOps 服务 Base URL (如 http://127.0.0.1:7801)
+	WorkflowID     string `mapstructure:"workflow_id"`     // 工作流 ID，默认 nightgate_analysis
+	Endpoint       string `mapstructure:"endpoint"`        // 兼容单接口模式 (可选)
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"` // 超时时间 (秒)
+	APIKey         string `mapstructure:"api_key"`         // 可选认证 Token
 }
 
 // Neo4JConfig 是 Neo4j 连接配置
@@ -131,6 +148,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("postgres.min_conns", 2)
 	v.SetDefault("observability.otel_endpoint", "")                  // 默认 Noop
 	v.SetDefault("observability.service_name", "network-digital-twin")
+	v.SetDefault("sop.enabled", true)
+	v.SetDefault("sop.base_url", "http://127.0.0.1:7801")
+	v.SetDefault("sop.workflow_id", "nightgate_analysis")
+	v.SetDefault("sop.timeout_seconds", 60)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
@@ -182,6 +203,24 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("SERVICE_NAME"); v != "" {
 		cfg.Observability.ServiceName = v
+	}
+	// SOP 诊断服务
+	if v := envStr("SOP_ENABLED"); v == "true" {
+		cfg.SOP.Enabled = true
+	} else if v == "false" {
+		cfg.SOP.Enabled = false
+	}
+	if v := envStr("SOP_BASE_URL"); v != "" {
+		cfg.SOP.BaseURL = v
+	}
+	if v := envStr("SOP_WORKFLOW_ID"); v != "" {
+		cfg.SOP.WorkflowID = v
+	}
+	if v := envStr("SOP_ENDPOINT"); v != "" {
+		cfg.SOP.Endpoint = v
+	}
+	if v := envStr("SOP_API_KEY"); v != "" {
+		cfg.SOP.APIKey = v
 	}
 }
 

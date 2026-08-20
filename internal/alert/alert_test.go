@@ -147,3 +147,163 @@ func TestAlertAggregator_DeduplicationAndGrouping(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, alert.IncidentStatusResolved, inc.Status)
 }
+
+func TestAlertAggregator_CorrelationRules(t *testing.T) {
+	// 配置切片维度聚合规则
+	cfg := alert.DefaultAggregatorConfig()
+	agg := alert.NewAlertAggregator(cfg)
+
+	now := time.Now()
+
+	// 1. 同一切片下的两条告警
+	raw1 := alert.RawAlert{
+		Source:     "telemetry",
+		Name:       "SliceBandwidthViolation",
+		Severity:   alert.SeverityWarning,
+		StartedAt:  now,
+		EntityName: "slice-1001",
+		Labels: map[string]string{
+			"slice_id": "slice-1001",
+			"uri":      "network_slice:slice-1001",
+		},
+	}
+	raw2 := alert.RawAlert{
+		Source:     "telemetry",
+		Name:       "SliceLatencyViolation",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(30 * time.Second),
+		EntityName: "slice-1001",
+		Labels: map[string]string{
+			"slice_id": "slice-1001",
+			"uri":      "network_slice:slice-1001",
+		},
+	}
+
+	_, incidents, err := agg.Ingest([]alert.RawAlert{raw1, raw2})
+	require.NoError(t, err)
+	assert.Len(t, incidents, 1)
+	assert.Equal(t, "network_slice:slice-1001", incidents[0].PrimaryURI)
+	assert.Equal(t, alert.SeverityCritical, incidents[0].Severity)
+	assert.Len(t, incidents[0].Alerts, 2)
+}
+
+func TestAlertAggregator_FilterRules(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	agg := alert.NewAlertAggregator(cfg)
+
+	now := time.Now()
+
+	// 1. 发送一条命中 env=test 规则的告警 -> 应被前置丢弃
+	rawTest := alert.RawAlert{
+		Source:     "prometheus",
+		Name:       "HighDropRate",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "test-pe-01",
+		Labels: map[string]string{
+			"env":    "test",
+			"device": "test-pe-01",
+		},
+	}
+
+	// 2. 发送一条命中 severity=info 规则的告警 -> 应被前置丢弃
+	rawInfo := alert.RawAlert{
+		Source:     "controller",
+		Name:       "HeartbeatNotification",
+		Severity:   alert.SeverityInfo,
+		StartedAt:  now,
+		EntityName: "pe-01",
+	}
+
+	// 3. 发送一条正常生产告警 -> 应正常通过并生成 Incident
+	rawProd := alert.RawAlert{
+		Source:     "prometheus",
+		Name:       "LinkDown",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"env":       "prod",
+			"device":    "pe-01",
+			"interface": "ge-0-0-1",
+		},
+	}
+
+	normList, incidents, err := agg.Ingest([]alert.RawAlert{rawTest, rawInfo, rawProd})
+	require.NoError(t, err)
+	assert.Len(t, normList, 1) // 仅 rawProd 通过
+	assert.Equal(t, "LinkDown", normList[0].Name)
+	assert.Len(t, incidents, 1)
+	assert.Equal(t, "interface:pe-01:ge-0-0-1", incidents[0].PrimaryURI)
+}
+
+func TestAlertAggregator_WildcardMatching(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 配置通配符过滤规则与收敛规则
+	cfg.FilterRules = []alert.FilterRule{
+		{
+			ID:         "filter-drop-all",
+			Name:       "过滤所有丢包类告警",
+			Enabled:    true,
+			AlertNames: []string{"*Drop*"},
+			Action:     "drop",
+		},
+	}
+	cfg.Rules = []alert.CorrelationRule{
+		{
+			ID:         "rule-link-all",
+			Name:       "链路类告警收敛",
+			Enabled:    true,
+			AlertNames: []string{"Link*"},
+			GroupBy:    "device",
+		},
+	}
+
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	// 1. HighDropRatePacket 应该被通配符 *Drop* 过滤丢弃
+	rawDrop := alert.RawAlert{
+		Source:     "telemetry",
+		Name:       "HighDropRatePacket",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "pe-01",
+	}
+
+	// 2. LinkFlapFast 与 LinkDownPort 应该命中通配符 Link* 规则被聚合到同一个 Incident
+	rawLink1 := alert.RawAlert{
+		Source:     "syslog",
+		Name:       "LinkFlapFast",
+		Severity:   alert.SeverityMajor,
+		StartedAt:  now,
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"device":    "pe-01",
+			"interface": "ge-0-0-2",
+		},
+	}
+	rawLink2 := alert.RawAlert{
+		Source:     "syslog",
+		Name:       "LinkDownPort",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(5 * time.Second),
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"device":    "pe-01",
+			"interface": "ge-0-0-3",
+		},
+	}
+
+	normList, incidents, err := agg.Ingest([]alert.RawAlert{rawDrop, rawLink1, rawLink2})
+	require.NoError(t, err)
+	assert.Len(t, normList, 2) // rawDrop 丢弃，rawLink1 与 rawLink2 通过
+	assert.Equal(t, "LinkFlapFast", normList[0].Name)
+	assert.Equal(t, "LinkDownPort", normList[1].Name)
+	assert.Len(t, incidents, 1) // 两条命中 Link* 且同一设备的告警自动收敛为 1 个 Incident
+	assert.Len(t, incidents[0].Alerts, 2)
+	assert.Equal(t, alert.SeverityCritical, incidents[0].Severity)
+}
+
+
+

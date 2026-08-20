@@ -22,6 +22,14 @@ type AlertRepository interface {
 	GetIncident(ctx context.Context, id string) (*alert.Incident, error)
 	ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error)
 	ResolveIncident(ctx context.Context, id string) error
+
+	// 规则专表接口
+	ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error)
+	SaveFilterRulesBatch(ctx context.Context, rules []alert.FilterRule) error
+	ListCorrelationRules(ctx context.Context) ([]*alert.CorrelationRule, error)
+	SaveCorrelationRulesBatch(ctx context.Context, rules []alert.CorrelationRule) error
+
+	// 聚合配置接口
 	GetGovernanceConfig(ctx context.Context) (*alert.AggregatorConfig, error)
 	SaveGovernanceConfig(ctx context.Context, cfg alert.AggregatorConfig) error
 }
@@ -80,31 +88,24 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 			count, flap_count, labels, description, started_at, last_seen_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (incident_id, fingerprint) DO UPDATE SET
-			entity_uri = EXCLUDED.entity_uri,
-			entity_type = EXCLUDED.entity_type,
-			source = EXCLUDED.source,
-			name = EXCLUDED.name,
 			severity = EXCLUDED.severity,
 			count = EXCLUDED.count,
 			flap_count = EXCLUDED.flap_count,
 			labels = EXCLUDED.labels,
 			description = EXCLUDED.description,
-			started_at = EXCLUDED.started_at,
 			last_seen_at = EXCLUDED.last_seen_at
 	`
 
 	for _, inc := range incidents {
-		affectedJSON, err := json.Marshal(inc.AffectedURIs)
-		if err != nil {
-			affectedJSON = []byte("[]")
+		if inc == nil {
+			continue
 		}
-
-		_, err = tx.Exec(ctx, upsertIncidentSQL,
+		_, err := tx.Exec(ctx, upsertIncidentSQL,
 			inc.ID,
 			inc.Title,
 			string(inc.Severity),
 			inc.PrimaryURI,
-			affectedJSON,
+			inc.AffectedURIs,
 			string(inc.Status),
 			inc.WindowStart,
 			inc.WindowEnd,
@@ -116,12 +117,11 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 		}
 
 		for _, a := range inc.Alerts {
-			labelsJSON, err := json.Marshal(a.Labels)
-			if err != nil {
-				labelsJSON = []byte("{}")
+			if a == nil {
+				continue
 			}
-
-			_, err = tx.Exec(ctx, upsertAlertSQL,
+			labelsJSON, _ := json.Marshal(a.Labels)
+			_, err := tx.Exec(ctx, upsertAlertSQL,
 				inc.ID,
 				a.Fingerprint,
 				a.EntityURI,
@@ -137,37 +137,32 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 				a.LastSeenAt,
 			)
 			if err != nil {
-				return fmt.Errorf("upsert incident alert %s/%s: %w", inc.ID, a.Fingerprint, err)
+				return fmt.Errorf("upsert incident alert %s: %w", a.Fingerprint, err)
 			}
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit save incidents tx: %w", err)
-	}
-
-	return nil
+	return tx.Commit(ctx)
 }
 
-// GetIncident 获取单个事件及其收敛告警明细。
+// GetIncident 根据 ID 查询单个 Incident 及其收敛告警列表。
 func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.Incident, error) {
-	querySQL := `
+	incidentSQL := `
 		SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
 		FROM incidents
 		WHERE id = $1
 	`
-
 	var inc alert.Incident
-	var severityStr, statusStr string
-	var affectedJSON []byte
+	var sev string
+	var st string
 
-	err := r.pool.QueryRow(ctx, querySQL, id).Scan(
+	err := r.pool.QueryRow(ctx, incidentSQL, id).Scan(
 		&inc.ID,
 		&inc.Title,
-		&severityStr,
+		&sev,
 		&inc.PrimaryURI,
-		&affectedJSON,
-		&statusStr,
+		&inc.AffectedURIs,
+		&st,
 		&inc.WindowStart,
 		&inc.WindowEnd,
 		&inc.CreatedAt,
@@ -177,16 +172,12 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, alert.ErrIncidentNotFound
 		}
-		return nil, fmt.Errorf("query incident %s: %w", id, err)
+		return nil, fmt.Errorf("query incident by id %s: %w", id, err)
 	}
 
-	inc.Severity = alert.Severity(severityStr)
-	inc.Status = alert.IncidentStatus(statusStr)
-	if len(affectedJSON) > 0 {
-		_ = json.Unmarshal(affectedJSON, &inc.AffectedURIs)
-	}
+	inc.Severity = alert.Severity(sev)
+	inc.Status = alert.IncidentStatus(st)
 
-	// 查询关联的 incident_alerts
 	alertsSQL := `
 		SELECT fingerprint, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at
 		FROM incident_alerts
@@ -263,9 +254,8 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 		`
 		rows, err = r.pool.Query(ctx, querySQL, limit)
 	}
-
 	if err != nil {
-		return nil, fmt.Errorf("list incidents query: %w", err)
+		return nil, fmt.Errorf("list incidents: %w", err)
 	}
 	defer rows.Close()
 
@@ -274,29 +264,28 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 
 	for rows.Next() {
 		var inc alert.Incident
-		var sevStr, statusStr string
-		var affectedJSON []byte
+		var sev string
+		var st string
 
 		if err := rows.Scan(
 			&inc.ID,
 			&inc.Title,
-			&sevStr,
+			&sev,
 			&inc.PrimaryURI,
-			&affectedJSON,
-			&statusStr,
+			&inc.AffectedURIs,
+			&st,
 			&inc.WindowStart,
 			&inc.WindowEnd,
 			&inc.CreatedAt,
 			&inc.UpdatedAt,
 		); err != nil {
-			return nil, fmt.Errorf("scan incident row: %w", err)
+			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 
-		inc.Severity = alert.Severity(sevStr)
-		inc.Status = alert.IncidentStatus(statusStr)
-		if len(affectedJSON) > 0 {
-			_ = json.Unmarshal(affectedJSON, &inc.AffectedURIs)
-		}
+		inc.Severity = alert.Severity(sev)
+		inc.Status = alert.IncidentStatus(st)
+		inc.Alerts = make([]*alert.NormalizedAlert, 0)
+
 		incidents = append(incidents, &inc)
 		incidentIDs = append(incidentIDs, inc.ID)
 	}
@@ -375,27 +364,233 @@ func (r *PGAlertRepository) ResolveIncident(ctx context.Context, id string) erro
 	return nil
 }
 
-// GetGovernanceConfig 获取已持久化的告警治理配置。
+// ---------------------------------------------------------------------------
+// 独立专表操作: alert_filter_rules
+// ---------------------------------------------------------------------------
+
+func (r *PGAlertRepository) ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error) {
+	querySQL := `
+		SELECT id, name, enabled, sources, alert_names, severities, entity_pattern, label_match, action, description
+		FROM alert_filter_rules
+		ORDER BY created_at ASC
+	`
+	rows, err := r.pool.Query(ctx, querySQL)
+	if err != nil {
+		return nil, fmt.Errorf("list filter rules: %w", err)
+	}
+	defer rows.Close()
+
+	var rules []*alert.FilterRule
+	for rows.Next() {
+		var rule alert.FilterRule
+		var severitiesStr []string
+		var labelMatchJSON []byte
+		var entityPattern *string
+
+		if err := rows.Scan(
+			&rule.ID,
+			&rule.Name,
+			&rule.Enabled,
+			&rule.Sources,
+			&rule.AlertNames,
+			&severitiesStr,
+			&entityPattern,
+			&labelMatchJSON,
+			&rule.Action,
+			&rule.Description,
+		); err != nil {
+			return nil, fmt.Errorf("scan filter rule: %w", err)
+		}
+
+		if entityPattern != nil {
+			rule.EntityPattern = *entityPattern
+		}
+		for _, s := range severitiesStr {
+			rule.Severities = append(rule.Severities, alert.Severity(s))
+		}
+		if len(labelMatchJSON) > 0 {
+			_ = json.Unmarshal(labelMatchJSON, &rule.LabelMatch)
+		}
+		rules = append(rules, &rule)
+	}
+	return rules, nil
+}
+
+func (r *PGAlertRepository) SaveFilterRulesBatch(ctx context.Context, rules []alert.FilterRule) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx for save filter rules: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	// 清空旧规则并插入新规则
+	if _, err := tx.Exec(ctx, `TRUNCATE TABLE alert_filter_rules`); err != nil {
+		return fmt.Errorf("truncate alert_filter_rules: %w", err)
+	}
+
+	insertSQL := `
+		INSERT INTO alert_filter_rules (
+			id, name, enabled, sources, alert_names, severities, entity_pattern, label_match, action, description, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+	`
+	for _, rule := range rules {
+		var severitiesStr []string
+		for _, s := range rule.Severities {
+			severitiesStr = append(severitiesStr, string(s))
+		}
+		var labelMatchJSON []byte
+		if len(rule.LabelMatch) > 0 {
+			labelMatchJSON, _ = json.Marshal(rule.LabelMatch)
+		}
+
+		_, err := tx.Exec(ctx, insertSQL,
+			rule.ID,
+			rule.Name,
+			rule.Enabled,
+			rule.Sources,
+			rule.AlertNames,
+			severitiesStr,
+			rule.EntityPattern,
+			labelMatchJSON,
+			rule.Action,
+			rule.Description,
+		)
+		if err != nil {
+			return fmt.Errorf("insert filter rule %s: %w", rule.ID, err)
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// ---------------------------------------------------------------------------
+// 独立专表操作: alert_correlation_rules
+// ---------------------------------------------------------------------------
+
+func (r *PGAlertRepository) ListCorrelationRules(ctx context.Context) ([]*alert.CorrelationRule, error) {
+	querySQL := `
+		SELECT id, name, enabled, alert_names, group_by, window_minutes, description
+		FROM alert_correlation_rules
+		ORDER BY created_at ASC
+	`
+	rows, err := r.pool.Query(ctx, querySQL)
+	if err != nil {
+		return nil, fmt.Errorf("list correlation rules: %w", err)
+	}
+	defer rows.Close()
+
+	var rules []*alert.CorrelationRule
+	for rows.Next() {
+		var rule alert.CorrelationRule
+		if err := rows.Scan(
+			&rule.ID,
+			&rule.Name,
+			&rule.Enabled,
+			&rule.AlertNames,
+			&rule.GroupBy,
+			&rule.WindowMinutes,
+			&rule.Description,
+		); err != nil {
+			return nil, fmt.Errorf("scan correlation rule: %w", err)
+		}
+		rules = append(rules, &rule)
+	}
+	return rules, nil
+}
+
+func (r *PGAlertRepository) SaveCorrelationRulesBatch(ctx context.Context, rules []alert.CorrelationRule) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx for save correlation rules: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	if _, err := tx.Exec(ctx, `TRUNCATE TABLE alert_correlation_rules`); err != nil {
+		return fmt.Errorf("truncate alert_correlation_rules: %w", err)
+	}
+
+	insertSQL := `
+		INSERT INTO alert_correlation_rules (
+			id, name, enabled, alert_names, group_by, window_minutes, description, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+	`
+	for _, rule := range rules {
+		_, err := tx.Exec(ctx, insertSQL,
+			rule.ID,
+			rule.Name,
+			rule.Enabled,
+			rule.AlertNames,
+			rule.GroupBy,
+			rule.WindowMinutes,
+			rule.Description,
+		)
+		if err != nil {
+			return fmt.Errorf("insert correlation rule %s: %w", rule.ID, err)
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// ---------------------------------------------------------------------------
+// 聚合治理配置: 联动 system_configs + 独立专表
+// ---------------------------------------------------------------------------
+
+// GetGovernanceConfig 获取已持久化的告警治理配置（自动从专表与基础配置聚合）。
 func (r *PGAlertRepository) GetGovernanceConfig(ctx context.Context) (*alert.AggregatorConfig, error) {
 	querySQL := `SELECT value FROM system_configs WHERE key = 'alert_governance_config'`
 	var valJSON []byte
+	var cfg alert.AggregatorConfig
+
 	err := r.pool.QueryRow(ctx, querySQL).Scan(&valJSON)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil // 暂无持久化配置
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("get alert governance config: %w", err)
 		}
-		return nil, fmt.Errorf("get alert governance config: %w", err)
+		// 暂无基础配置，采用默认
+		cfg = alert.DefaultAggregatorConfig()
+	} else {
+		if err := json.Unmarshal(valJSON, &cfg); err != nil {
+			return nil, fmt.Errorf("unmarshal alert governance config: %w", err)
+		}
 	}
 
-	var cfg alert.AggregatorConfig
-	if err := json.Unmarshal(valJSON, &cfg); err != nil {
-		return nil, fmt.Errorf("unmarshal alert governance config: %w", err)
+	// 优先从独立专表加载 filter_rules
+	if filterRules, err := r.ListFilterRules(ctx); err == nil && len(filterRules) > 0 {
+		var derefFilters []alert.FilterRule
+		for _, f := range filterRules {
+			derefFilters = append(derefFilters, *f)
+		}
+		cfg.FilterRules = derefFilters
 	}
+
+	// 优先从独立专表加载 correlation_rules
+	if corrRules, err := r.ListCorrelationRules(ctx); err == nil && len(corrRules) > 0 {
+		var derefCorrs []alert.CorrelationRule
+		for _, c := range corrRules {
+			derefCorrs = append(derefCorrs, *c)
+		}
+		cfg.Rules = derefCorrs
+	}
+
 	return &cfg, nil
 }
 
-// SaveGovernanceConfig 持久化告警治理配置。
+// SaveGovernanceConfig 持久化告警治理配置（基础参数写入 system_configs，规则写入独立专表）。
 func (r *PGAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert.AggregatorConfig) error {
+	// 1. 保存规则到独立专表
+	if len(cfg.FilterRules) > 0 {
+		if err := r.SaveFilterRulesBatch(ctx, cfg.FilterRules); err != nil {
+			return fmt.Errorf("save filter rules to dedicated table: %w", err)
+		}
+	}
+	if len(cfg.Rules) > 0 {
+		if err := r.SaveCorrelationRulesBatch(ctx, cfg.Rules); err != nil {
+			return fmt.Errorf("save correlation rules to dedicated table: %w", err)
+		}
+	}
+
+	// 2. 保存基础参数到 system_configs
 	valJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("marshal alert governance config: %w", err)
@@ -418,9 +613,11 @@ func (r *PGAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert.
 // ---------------------------------------------------------------------------
 
 type MemAlertRepository struct {
-	mu        sync.RWMutex
-	incidents map[string]*alert.Incident
-	config    *alert.AggregatorConfig
+	mu               sync.RWMutex
+	incidents        map[string]*alert.Incident
+	config           *alert.AggregatorConfig
+	filterRules      []alert.FilterRule
+	correlationRules []alert.CorrelationRule
 }
 
 // NewMemAlertRepository 创建内存 Fallback Repository。
@@ -494,10 +691,54 @@ func (m *MemAlertRepository) ResolveIncident(ctx context.Context, id string) err
 	return nil
 }
 
+func (m *MemAlertRepository) ListFilterRules(_ context.Context) ([]*alert.FilterRule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var res []*alert.FilterRule
+	for i := range m.filterRules {
+		res = append(res, &m.filterRules[i])
+	}
+	return res, nil
+}
+
+func (m *MemAlertRepository) SaveFilterRulesBatch(_ context.Context, rules []alert.FilterRule) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.filterRules = rules
+	return nil
+}
+
+func (m *MemAlertRepository) ListCorrelationRules(_ context.Context) ([]*alert.CorrelationRule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var res []*alert.CorrelationRule
+	for i := range m.correlationRules {
+		res = append(res, &m.correlationRules[i])
+	}
+	return res, nil
+}
+
+func (m *MemAlertRepository) SaveCorrelationRulesBatch(_ context.Context, rules []alert.CorrelationRule) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.correlationRules = rules
+	return nil
+}
+
 func (m *MemAlertRepository) GetGovernanceConfig(ctx context.Context) (*alert.AggregatorConfig, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.config, nil
+	if m.config == nil {
+		return nil, nil
+	}
+	cp := *m.config
+	if len(m.filterRules) > 0 {
+		cp.FilterRules = m.filterRules
+	}
+	if len(m.correlationRules) > 0 {
+		cp.Rules = m.correlationRules
+	}
+	return &cp, nil
 }
 
 func (m *MemAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert.AggregatorConfig) error {

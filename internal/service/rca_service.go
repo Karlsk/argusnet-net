@@ -1,0 +1,440 @@
+// Package service 业务服务层
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"gitlab.com/pml/network-digital-twin/internal/alert"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
+	"gitlab.com/pml/network-digital-twin/internal/sop"
+)
+
+// rcaActiveTask 正在后台运行中的排障任务上下文（支持多端广播订阅与历史补发）
+type rcaActiveTask struct {
+	incidentID string
+	reportID   int64
+	mu         sync.RWMutex
+	nodes      []*sop.RCASOPNode
+	result     *sop.RCAResult
+	isDone     bool
+	err        error
+	listeners  map[chan sop.SOPStreamEvent]struct{}
+}
+
+// RCAService 根因分析与 SOP 编排服务。
+type RCAService struct {
+	alertRepo repository.AlertRepository
+	rcaRepo   repository.RCARepository
+	sopClient sop.Client
+	tasksMu   sync.Mutex
+	tasks     map[string]*rcaActiveTask
+}
+
+// NewRCAService 创建 RCAService 实例。
+func NewRCAService(
+	alertRepo repository.AlertRepository,
+	rcaRepo repository.RCARepository,
+	sopClient sop.Client,
+) *RCAService {
+	return &RCAService{
+		alertRepo: alertRepo,
+		rcaRepo:   rcaRepo,
+		sopClient: sopClient,
+		tasks:     make(map[string]*rcaActiveTask),
+	}
+}
+
+// AnalyzeIncidentStream 对指定 Incident 发起流式 SOP 根因排查。
+// 支持后台异步持续运行：用户中途断开连接不会中断排障过程，再次打开时无缝续接进度。
+func (s *RCAService) AnalyzeIncidentStream(
+	ctx context.Context,
+	incidentID string,
+	force bool,
+	onEvent func(sop.SOPStreamEvent),
+) error {
+	// 1. 获取目标事件
+	inc, err := s.alertRepo.GetIncident(ctx, incidentID)
+	if err != nil {
+		return fmt.Errorf("get incident %s: %w", incidentID, err)
+	}
+	if inc == nil {
+		return alert.ErrIncidentNotFound
+	}
+
+	// 2. 如果非强制刷新，优先检查是否已有历史已完成的 RCA 报告与链路步骤（实现秒开缓存）
+	if !force && s.rcaRepo != nil {
+		cachedReport, cachedSteps, err := s.rcaRepo.GetLatestCompletedReport(ctx, incidentID)
+		if err == nil && cachedReport != nil {
+			slog.Info("replay cached completed RCA report from database",
+				"incident_id", incidentID,
+				"report_id", cachedReport.ID,
+				"steps_count", len(cachedSteps),
+				"completed_at", cachedReport.CompletedAt,
+			)
+
+			// 快速回放所有历史节点
+			var replayedNodes []*sop.RCASOPNode
+			for _, step := range cachedSteps {
+				node := &sop.RCASOPNode{
+					ID:         step.NodeID,
+					Name:       step.NodeName,
+					Category:   step.NodeType,
+					Status:     sop.RCANodeStatus(step.Status),
+					DurationMs: step.ElapsedMs,
+					Summary:    step.Summary,
+					Details:    step.Details,
+					Logs:       step.Logs,
+				}
+				replayedNodes = append(replayedNodes, node)
+				onEvent(sop.SOPStreamEvent{
+					Type:        sop.EventNodeComplete,
+					Node:        node,
+					TimestampMs: step.CreatedAt.UnixMilli(),
+				})
+			}
+
+			// 回放最终根因结论
+			completedAt := time.Now()
+			if cachedReport.CompletedAt != nil {
+				completedAt = *cachedReport.CompletedAt
+			}
+			finalResult := &sop.RCAResult{
+				IncidentID:       cachedReport.IncidentID,
+				RootCauseURI:     cachedReport.RootCauseURI,
+				RootCauseType:    cachedReport.RootCauseType,
+				Title:            cachedReport.Title,
+				Description:      cachedReport.Conclusion,
+				Confidence:       cachedReport.Confidence,
+				ImpactScope:      cachedReport.ImpactScope,
+				MitigationAction: cachedReport.MitigationAction,
+				Nodes:            replayedNodes,
+				CompletedAt:      completedAt,
+			}
+			onEvent(sop.SOPStreamEvent{
+				Type:        sop.EventRCAFinished,
+				Result:      finalResult,
+				TimestampMs: completedAt.UnixMilli(),
+			})
+			return nil
+		}
+	}
+
+	// 3. 检查当前是否已有正在后台执行的任务
+	task := s.getOrCreateTask(inc, force)
+
+	// 4. 注册当前客户端 listener 并补发历史已完成的 steps
+	listenerCh := make(chan sop.SOPStreamEvent, 100)
+
+	task.mu.Lock()
+	existingNodes := make([]*sop.RCASOPNode, len(task.nodes))
+	copy(existingNodes, task.nodes)
+	isDone := task.isDone
+	finalRes := task.result
+	taskErr := task.err
+	task.listeners[listenerCh] = struct{}{}
+	task.mu.Unlock()
+
+	defer func() {
+		task.mu.Lock()
+		delete(task.listeners, listenerCh)
+		task.mu.Unlock()
+	}()
+
+	// 4.1 立即向当前连接补推已完成的历史节点
+	for _, n := range existingNodes {
+		onEvent(sop.SOPStreamEvent{
+			Type:        sop.EventNodeComplete,
+			Node:        n,
+			TimestampMs: time.Now().UnixMilli(),
+		})
+	}
+
+	// 4.2 若任务已在后台执行完成，直接推最终结果并退出
+	if isDone {
+		if finalRes != nil {
+			onEvent(sop.SOPStreamEvent{
+				Type:        sop.EventRCAFinished,
+				Result:      finalRes,
+				TimestampMs: time.Now().UnixMilli(),
+			})
+			return nil
+		}
+		if taskErr != nil {
+			onEvent(sop.SOPStreamEvent{
+				Type:        sop.EventError,
+				Error:       taskErr.Error(),
+				TimestampMs: time.Now().UnixMilli(),
+			})
+			return taskErr
+		}
+		return nil
+	}
+
+	// 4.3 任务在后台持续运行中，实时流式消费广播事件
+	for {
+		select {
+		case <-ctx.Done():
+			// 客户端断开连接（如关闭弹窗），仅退出当前 SSE，后台任务继续在独立 goroutine 中运行
+			slog.Debug("client disconnected from RCA stream, task continues running in background",
+				"incident_id", incidentID,
+			)
+			return nil
+
+		case event, ok := <-listenerCh:
+			if !ok {
+				return nil
+			}
+			onEvent(event)
+			if event.Type == sop.EventRCAFinished || event.Type == sop.EventError {
+				return nil
+			}
+		}
+	}
+}
+
+// getOrCreateTask 获取正在执行的后台任务或启动新的后台 Worker
+func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActiveTask {
+	s.tasksMu.Lock()
+	defer s.tasksMu.Unlock()
+
+	existing, exists := s.tasks[inc.ID]
+	if exists && !force {
+		existing.mu.RLock()
+		done := existing.isDone
+		existing.mu.RUnlock()
+		if !done {
+			slog.Info("attaching client to already running background RCA task", "incident_id", inc.ID)
+			return existing
+		}
+	}
+
+	// 创建新的数据库报告记录
+	var reportID int64
+	if s.rcaRepo != nil {
+		repRecord := &repository.RCAReportRecord{
+			IncidentID:  inc.ID,
+			WorkflowID:  "nightgate_analysis",
+			Status:      "running",
+			ImpactScope: inc.AffectedURIs,
+			CreatedAt:   time.Now(),
+		}
+		if rep, err := s.rcaRepo.CreateReport(context.Background(), repRecord); err == nil {
+			reportID = rep.ID
+		} else {
+			slog.Warn("create rca report in db failed", "error", err)
+		}
+	}
+
+	task := &rcaActiveTask{
+		incidentID: inc.ID,
+		reportID:   reportID,
+		listeners:  make(map[chan sop.SOPStreamEvent]struct{}),
+	}
+	s.tasks[inc.ID] = task
+
+	// 启动不受 HTTP 请求生命周期约束的独立后台 Worker 协程
+	go s.runBackgroundTask(inc, task)
+
+	return task
+}
+
+// runBackgroundTask 在后台独立运行 SOP 流水线，并实时将结果持久化入库与广播
+func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask) {
+	// 后台独立 Context，最长允许执行 5 分钟
+	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	slog.Info("background RCA worker started",
+		"incident_id", inc.ID,
+		"primary_uri", inc.PrimaryURI,
+		"report_id", task.reportID,
+	)
+
+	req := sop.SOPAnalyzeRequest{
+		IncidentID:   inc.ID,
+		Title:        inc.Title,
+		Severity:     string(inc.Severity),
+		PrimaryURI:   inc.PrimaryURI,
+		AffectedURIs: inc.AffectedURIs,
+		Alerts:       inc.Alerts,
+		WindowStart:  inc.WindowStart,
+		WindowEnd:    inc.WindowEnd,
+	}
+
+	var stepIndex int
+	startTime := time.Now()
+
+	err := s.sopClient.ExecuteAnalyzeStream(bgCtx, req, func(event sop.SOPStreamEvent) {
+		task.mu.Lock()
+		defer task.mu.Unlock()
+
+		switch event.Type {
+		case sop.EventNodeComplete:
+			if event.Node != nil {
+				stepIndex++
+				task.nodes = append(task.nodes, event.Node)
+
+				// 实时落库 rca_steps
+				if s.rcaRepo != nil && task.reportID > 0 {
+					stepRec := &repository.RCAStepRecord{
+						ReportID:   task.reportID,
+						IncidentID: inc.ID,
+						StepIndex:  stepIndex,
+						NodeID:     event.Node.ID,
+						NodeName:   event.Node.Name,
+						NodeType:   event.Node.Category,
+						Status:     string(event.Node.Status),
+						Summary:    event.Node.Summary,
+						Details:    event.Node.Details,
+						Logs:       event.Node.Logs,
+						ElapsedMs:  event.Node.DurationMs,
+						CreatedAt:  time.Now(),
+					}
+					if sErr := s.rcaRepo.SaveStep(context.Background(), stepRec); sErr != nil {
+						slog.Warn("save rca step to db failed", "step", event.Node.Name, "error", sErr)
+					}
+				}
+			}
+
+		case sop.EventRCAFinished:
+			if event.Result != nil {
+				task.result = event.Result
+				task.isDone = true
+
+				// 最终完成：落库更新 rca_reports 为 completed
+				if s.rcaRepo != nil && task.reportID > 0 {
+					now := time.Now()
+					dur := time.Since(startTime).Milliseconds()
+					repUpdate := &repository.RCAReportRecord{
+						ID:               task.reportID,
+						IncidentID:       inc.ID,
+						RootCauseURI:     event.Result.RootCauseURI,
+						RootCauseType:    event.Result.RootCauseType,
+						Title:            event.Result.Title,
+						Conclusion:       event.Result.Description,
+						Confidence:       event.Result.Confidence,
+						ImpactScope:      event.Result.ImpactScope,
+						MitigationAction: event.Result.MitigationAction,
+						Status:           "completed",
+						DurationMs:       dur,
+						CompletedAt:      &now,
+					}
+					if uErr := s.rcaRepo.UpdateReport(context.Background(), repUpdate); uErr != nil {
+						slog.Warn("update rca report completed state failed", "error", uErr)
+					} else {
+						slog.Info("background RCA completed and persisted to database",
+							"incident_id", inc.ID,
+							"report_id", task.reportID,
+							"duration_ms", dur,
+							"confidence", event.Result.Confidence,
+						)
+					}
+				}
+			}
+
+		case sop.EventError:
+			task.err = fmt.Errorf("rca failed: %s", event.Error)
+			task.isDone = true
+			if s.rcaRepo != nil && task.reportID > 0 {
+				_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+					ID:         task.reportID,
+					IncidentID: inc.ID,
+					Status:     "failed",
+				})
+			}
+		}
+
+		// 广播给所有当前在线监听的客户端
+		for ch := range task.listeners {
+			select {
+			case ch <- event:
+			default:
+			}
+		}
+	})
+
+	if err != nil {
+		task.mu.Lock()
+		task.err = err
+		task.isDone = true
+		for ch := range task.listeners {
+			select {
+			case ch <- sop.SOPStreamEvent{
+				Type:        sop.EventError,
+				Error:       err.Error(),
+				TimestampMs: time.Now().UnixMilli(),
+			}:
+			default:
+			}
+		}
+		task.mu.Unlock()
+	}
+
+	// 任务完成后，保留 10 秒后从内存任务表清理（数据库已有完整持久化）
+	time.AfterFunc(10*time.Second, func() {
+		s.tasksMu.Lock()
+		if cur, ok := s.tasks[inc.ID]; ok && cur == task {
+			delete(s.tasks, inc.ID)
+		}
+		s.tasksMu.Unlock()
+	})
+}
+
+// ListIncidentReports 获取指定事件的全部历史排障诊断版本列表
+func (s *RCAService) ListIncidentReports(ctx context.Context, incidentID string) ([]*repository.RCAReportRecord, error) {
+	if s.rcaRepo == nil {
+		return nil, nil
+	}
+	return s.rcaRepo.ListReportsByIncident(ctx, incidentID)
+}
+
+// GetReportDetail 获取指定历史排障版本的详细结果与思考步骤节点
+func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.RCAResult, []*sop.RCASOPNode, error) {
+	if s.rcaRepo == nil {
+		return nil, nil, repository.ErrRCAReportNotFound
+	}
+	rep, steps, err := s.rcaRepo.GetReportByID(ctx, reportID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var nodes []*sop.RCASOPNode
+	for _, step := range steps {
+		node := &sop.RCASOPNode{
+			ID:         step.NodeID,
+			Name:       step.NodeName,
+			Category:   step.NodeType,
+			Status:     sop.RCANodeStatus(step.Status),
+			DurationMs: step.ElapsedMs,
+			Summary:    step.Summary,
+			Details:    step.Details,
+			Logs:       step.Logs,
+		}
+		nodes = append(nodes, node)
+	}
+
+	completedAt := rep.CreatedAt
+	if rep.CompletedAt != nil {
+		completedAt = *rep.CompletedAt
+	}
+
+	result := &sop.RCAResult{
+		IncidentID:       rep.IncidentID,
+		RootCauseURI:     rep.RootCauseURI,
+		RootCauseType:    rep.RootCauseType,
+		Title:            rep.Title,
+		Description:      rep.Conclusion,
+		Confidence:       rep.Confidence,
+		ImpactScope:      rep.ImpactScope,
+		MitigationAction: rep.MitigationAction,
+		Nodes:            nodes,
+		CompletedAt:      completedAt,
+	}
+
+	return result, nodes, nil
+}
+

@@ -44,6 +44,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/schema"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
+	"gitlab.com/pml/network-digital-twin/internal/sop"
 )
 
 func main() {
@@ -414,8 +415,50 @@ func main() {
 		slog.Warn("init alert service from repo failed", "error", err)
 	}
 
+	// 10.2 可选启用 Kafka 告警消费者 (从外部 Topic 消费告警并自动收敛入库)
+	if cfg.Alert.Kafka.Enabled {
+		alertSaramaCfg, err := events.NewSaramaConfig(cfg.Alert.Kafka.SASLUser, cfg.Alert.Kafka.SASLPass)
+		if err != nil {
+			slog.Error("create alert sarama config failed", "error", err)
+		} else {
+			alertConsumer, err := events.NewAlertKafkaConsumer(
+				cfg.Alert.Kafka.Brokers,
+				cfg.Alert.Kafka.Topic,
+				cfg.Alert.Kafka.GroupID,
+				alertSaramaCfg,
+			)
+			if err != nil {
+				slog.Error("create alert kafka consumer failed", "error", err)
+			} else {
+				defer alertConsumer.Close()
+				go func() {
+					if err := alertConsumer.Start(ctx, alertSvc); err != nil && ctx.Err() == nil {
+						slog.Error("alert kafka consumer exited", "error", err)
+					}
+				}()
+				slog.Info("alert kafka consumer enabled",
+					"brokers", cfg.Alert.Kafka.Brokers,
+					"topic", cfg.Alert.Kafka.Topic,
+					"group_id", cfg.Alert.Kafka.GroupID,
+				)
+			}
+		}
+	}
+
 	// 11. 构建 MCP Server 并注册工具
 	mcpServer := intmcp.NewNetworkTwinServer(analysisSvc, snapshotSvc, syncSvc, deviceSvc)
+
+	// 11.2 初始化 SOP 客户端与 RCA 根因排查服务
+	var rcaRepo repository.RCARepository
+	if pgPool != nil {
+		rcaRepo = repository.NewPGRCARepository(pgPool)
+		slog.Info("postgresql rca report repository enabled")
+	} else {
+		rcaRepo = repository.NewMemRCARepository()
+		slog.Info("memory rca report repository enabled (fallback)")
+	}
+	sopClient := sop.NewHTTPClient(cfg.SOP)
+	rcaSvc := service.NewRCAService(alertRepo, rcaRepo, sopClient)
 
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
@@ -427,6 +470,7 @@ func main() {
 		ConfigMgr:    configMgr,
 		ConnectorSvc: connectorSvc,
 		AlertSvc:     alertSvc,
+		RCASvc:       rcaSvc,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

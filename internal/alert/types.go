@@ -54,13 +54,40 @@ type NormalizedAlert struct {
 	Description string            `json:"description"`  // 描述
 }
 
+// FilterRule 告警前置过滤与静默丢弃规则 (第 0 阶段)
+type FilterRule struct {
+	ID            string            `json:"id"`                       // 规则唯一标识
+	Name          string            `json:"name"`                     // 规则名称
+	Enabled       bool              `json:"enabled"`                  // 是否启用
+	Sources       []string          `json:"sources,omitempty"`        // 匹配的数据源 (如 ["prometheus", "controller"])
+	AlertNames    []string          `json:"alert_names,omitempty"`     // 匹配的告警名集合 (如 ["TestPingFail", "HeartbeatLost"])
+	Severities    []Severity        `json:"severities,omitempty"`     // 匹配的严重级别 (如 ["info"])
+	EntityPattern string            `json:"entity_pattern,omitempty"` // 实体名称/URI包含匹配 (如 "test-", "lab-")
+	LabelMatch    map[string]string `json:"label_match,omitempty"`    // 标签键值完全匹配 (如 {"env": "test", "stage": "dev"})
+	Action        string            `json:"action"`                   // 处理动作: "drop" (直接丢弃不产生事件) / "silence" (静默)
+	Description   string            `json:"description"`              // 规则描述
+}
+
+// CorrelationRule 自定义事件关联与收敛规则 (Keep Rules 风格)
+type CorrelationRule struct {
+	ID            string   `json:"id"`                       // 规则唯一标识
+	Name          string   `json:"name"`                     // 规则名称
+	Enabled       bool     `json:"enabled"`                  // 是否启用
+	AlertNames    []string `json:"alert_names"`              // 匹配的告警名集合 (如 ["LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap"])
+	GroupBy       string   `json:"group_by"`                 // 聚合维度: "device" (同设备合并) / "interface" (同端口合并) / "slice" (同切片合并) / "topology" (同拓扑域)
+	WindowMinutes int      `json:"window_minutes,omitempty"` // 场景专属聚合时间窗口 (分钟)，留空或0表示继承全局默认窗口
+	Description   string   `json:"description"`              // 规则描述
+}
+
 // AggregatorConfig 告警治理与聚合引擎配置 (支持动态热更新)
 type AggregatorConfig struct {
-	DedupWindowMinutes int      `json:"dedup_window_minutes"` // 相同告警去重抑制窗口 (分钟)，默认 3
-	GroupWindowMinutes int      `json:"group_window_minutes"` // 关联告警聚合成 Incident 的时间窗口 (分钟)，默认 5
-	FingerprintFields  []string `json:"fingerprint_fields"`   // 参与计算指纹的核心字段 (如 source, name, entity_uri, severity)
-	IgnoredLabels      []string `json:"ignored_labels"`       // 计算指纹时忽略的跳变标签 (如 timestamp, value, pid)
-	MaxAlerts          int      `json:"max_alerts"`           // 内存中最多保留的历史告警条数，默认 2000
+	DedupWindowMinutes int               `json:"dedup_window_minutes"` // 相同告警去重抑制窗口 (分钟)，默认 3
+	GroupWindowMinutes int               `json:"group_window_minutes"` // 关联告警聚合成 Incident 的时间窗口 (分钟)，默认 5
+	FingerprintFields  []string          `json:"fingerprint_fields"`   // 参与计算指纹的核心字段 (如 source, name, entity_uri, severity)
+	IgnoredLabels      []string          `json:"ignored_labels"`       // 计算指纹时忽略的跳变标签 (如 timestamp, value, pid)
+	FilterRules        []FilterRule      `json:"filter_rules"`         // 前置过滤与静默黑名单规则集
+	Rules              []CorrelationRule `json:"rules"`                // 自定义场景关联收敛规则集
+	MaxAlerts          int               `json:"max_alerts"`           // 内存中最多保留的历史告警条数，默认 2000
 }
 
 // DefaultAggregatorConfig 默认配置
@@ -70,7 +97,45 @@ func DefaultAggregatorConfig() AggregatorConfig {
 		GroupWindowMinutes: 5,
 		FingerprintFields:  []string{"source", "name", "entity_uri"},
 		IgnoredLabels:      []string{"timestamp", "time", "count", "description", "value", "temp", "pid"},
-		MaxAlerts:          2000,
+		FilterRules: []FilterRule{
+			{
+				ID:          "filter-test-env",
+				Name:        "自动过滤测试与沙箱环境告警 (env=test/dev)",
+				Enabled:     true,
+				LabelMatch:  map[string]string{"env": "test"},
+				Action:      "drop",
+				Description: "当告警标签中包含 env=test 或 stage=dev 时，判定为沙箱噪音直接丢弃",
+			},
+			{
+				ID:          "filter-info-level",
+				Name:        "静默普通信息级别探测告警 (Severity=INFO)",
+				Enabled:     true,
+				Severities:  []Severity{SeverityInfo},
+				Action:      "drop",
+				Description: "日常探针心跳与正常信息通知不触发 Incident 生成",
+			},
+		},
+		Rules: []CorrelationRule{
+			{
+				ID:            "rule-backbone-storm",
+				Name:          "核心骨干链路与协议连锁风暴收敛",
+				Enabled:       true,
+				AlertNames:    []string{"LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap", "HighDropRate"},
+				GroupBy:       "device",
+				WindowMinutes: 3,
+				Description:   "当同一设备发生物理链路中断且伴随 ISIS/BGP 协议会话丢失时，自动收敛为单一核心事件 (3分钟短窗口)",
+			},
+			{
+				ID:            "rule-srv6-slice-degrade",
+				Name:          "SRv6 业务切片 SLA 性能劣化级联收敛",
+				Enabled:       true,
+				AlertNames:    []string{"SliceBandwidthViolation", "SliceLatencyViolation", "SliceDropRateHigh"},
+				GroupBy:       "slice",
+				WindowMinutes: 15,
+				Description:   "针对同一网络切片的多项 SLA 指标越限告警，自动聚合至对应业务切片事件 (15分钟长窗口)",
+			},
+		},
+		MaxAlerts: 2000,
 	}
 }
 
