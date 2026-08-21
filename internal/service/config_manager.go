@@ -30,6 +30,12 @@ type DynamicConfig struct {
 	KafkaTopic   string `json:"kafka_topic"`    // 外部事件 Topic
 	KafkaGroupID string `json:"kafka_group_id"` // Consumer Group ID
 
+	// 告警流 Kafka 数据源 (Alert Stream Layer) —— 从外部系统接收监控告警事件
+	AlertKafkaEnabled bool   `json:"alert_kafka_enabled"`
+	AlertKafkaBrokers string `json:"alert_kafka_brokers"`  // 逗号分隔
+	AlertKafkaTopic   string `json:"alert_kafka_topic"`    // 外部告警 Topic
+	AlertKafkaGroupID string `json:"alert_kafka_group_id"` // Consumer Group ID
+
 	// EventBus Kafka 配置 —— 当 event_bus_mode="kafka" 时生效，修改后需重启生效
 	EventBusKafkaBrokers string `json:"event_bus_kafka_brokers"` // 逗号分隔
 	EventBusKafkaTopic   string `json:"event_bus_kafka_topic"`
@@ -89,6 +95,10 @@ func NewConfigManager(
 			KafkaBrokers:          strings.Join(baseCfg.Kafka.Brokers, ","),
 			KafkaTopic:            baseCfg.Kafka.Topic,
 			KafkaGroupID:          baseCfg.Kafka.GroupID,
+			AlertKafkaEnabled:     baseCfg.Alert.Kafka.Enabled,
+			AlertKafkaBrokers:     strings.Join(baseCfg.Alert.Kafka.Brokers, ","),
+			AlertKafkaTopic:       baseCfg.Alert.Kafka.Topic,
+			AlertKafkaGroupID:     baseCfg.Alert.Kafka.GroupID,
 			EventBusKafkaBrokers:  strings.Join(baseCfg.EventBus.Kafka.Brokers, ","),
 			EventBusKafkaTopic:    baseCfg.EventBus.Kafka.Topic,
 			EventBusKafkaGroupID:  baseCfg.EventBus.Kafka.GroupID,

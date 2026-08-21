@@ -17,6 +17,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/api/handlers"
 	"gitlab.com/pml/network-digital-twin/internal/api/middleware"
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
 
@@ -74,6 +75,8 @@ type HandlerDeps struct {
 	ConnectorSvc *service.ConnectorService
 	AlertSvc     *service.AlertService
 	RCASvc       *service.RCAService
+	ProviderRepo repository.ProviderRepository
+	ProviderMgr  *service.ProviderManager
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -122,6 +125,17 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.GET("/connectors", connectorH.ListConnectors)
 	s.router.PUT("/connectors/:name", connectorH.UpdateConnector)
 	s.router.POST("/connectors/:name/test", connectorH.TestConnector)
+
+	// Providers (Data Sources)
+	if deps.ProviderRepo != nil {
+		provH := handlers.NewProviderHandler(deps.ProviderRepo, deps.ProviderMgr)
+		s.router.GET("/providers", provH.ListProviders)
+		s.router.GET("/providers/:id", provH.GetProvider)
+		s.router.POST("/providers", provH.CreateProvider)
+		s.router.PUT("/providers/:id", provH.UpdateProvider)
+		s.router.DELETE("/providers/:id", provH.DeleteProvider)
+		s.router.POST("/providers/:id/test", provH.TestProvider)
+	}
 
 	// Sync
 	s.router.POST("/sync", syncH.FullSync)

@@ -15,6 +15,7 @@ import {
   BranchesOutlined,
   PlayCircleOutlined,
   FilterOutlined,
+  ApiOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -65,6 +66,11 @@ const menuItems = [
         label: '告警风暴模拟器',
       },
     ],
+  },
+  {
+    key: '/providers',
+    icon: <ApiOutlined />,
+    label: '数据源 (Providers)',
   },
   {
     key: '/snapshots',

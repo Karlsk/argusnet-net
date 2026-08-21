@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -90,7 +91,13 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 
 	for _, raw := range rawAlerts {
 		// 第 0 阶段：前置过滤与丢弃 (Filter & Drop)
-		if shouldFilterOut(raw, a.cfg.FilterRules) {
+		if filtered, ruleName := shouldFilterOutWithDetail(raw, a.cfg.FilterRules); filtered {
+			slog.Info("alert filtered and dropped by rule",
+				"rule", ruleName,
+				"name", raw.Name,
+				"severity", raw.Severity,
+				"entity", raw.EntityName,
+			)
 			continue
 		}
 
@@ -443,10 +450,23 @@ func generateUUID() string {
 
 // shouldFilterOut 判断原始告警是否命中前置过滤/静默丢弃规则
 func shouldFilterOut(raw RawAlert, rules []FilterRule) bool {
+	filtered, _ := shouldFilterOutWithDetail(raw, rules)
+	return filtered
+}
+
+// shouldFilterOutWithDetail 判断原始告警是否命中前置过滤/静默丢弃规则并返回规则名称
+func shouldFilterOutWithDetail(raw RawAlert, rules []FilterRule) (bool, string) {
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
 		}
+
+		// 防御：若规则未配置任何有效匹配条件，则视为无效规则跳过，防止空规则全量误杀
+		hasCondition := len(r.Sources) > 0 || len(r.AlertNames) > 0 || len(r.Severities) > 0 || r.EntityPattern != "" || len(r.LabelMatch) > 0
+		if !hasCondition {
+			continue
+		}
+
 		// 1. 匹配数据源 (若配置)
 		if len(r.Sources) > 0 {
 			matched := false
@@ -516,10 +536,14 @@ func shouldFilterOut(raw RawAlert, rules []FilterRule) bool {
 
 		// 命中规则且动作为 drop (默认 drop)
 		if r.Action == "" || strings.EqualFold(r.Action, "drop") {
-			return true
+			name := r.Name
+			if name == "" {
+				name = r.ID
+			}
+			return true, name
 		}
 	}
-	return false
+	return false, ""
 }
 
 // matchAlertName 智能匹配告警名称（支持忽略大小写精确匹配与通配符 * 匹配，如 "Link*"、"*Drop*"）

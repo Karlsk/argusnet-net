@@ -9,6 +9,7 @@ import AlertFilter from './pages/AlertFilter';
 import AlertDedup from './pages/AlertDedup';
 import AlertCorrelation from './pages/AlertCorrelation';
 import AlertSimulator from './pages/AlertSimulator';
+import Providers from './pages/Providers';
 import Settings from './pages/Settings';
 
 export default function App() {
@@ -24,6 +25,7 @@ export default function App() {
           <Route path="/alerts/dedup" element={<AlertDedup />} />
           <Route path="/alerts/correlation" element={<AlertCorrelation />} />
           <Route path="/alerts/simulator" element={<AlertSimulator />} />
+          <Route path="/providers" element={<Providers />} />
           <Route path="/snapshots" element={<Snapshots />} />
           <Route path="/sync" element={<Sync />} />
           <Route path="/settings" element={<Settings />} />

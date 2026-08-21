@@ -233,7 +233,7 @@ func main() {
 	}
 
 	
-	// ── 从数据库动态配置覆盖 Kafka/EventBus 参数 ─────────────────
+	// ── 从数据库动态配置覆盖 EventBus 参数 ─────────────────
 	// 用 UI 保存到 PostgreSQL 的动态配置覆盖 config.yaml 默认值
 	{
 		dynCfg := configMgr.Get()
@@ -246,16 +246,6 @@ func main() {
 		}
 		if dynCfg.EventBusKafkaGroupID != "" {
 			cfg.EventBus.Kafka.GroupID = dynCfg.EventBusKafkaGroupID
-		}
-		cfg.Kafka.Enabled = dynCfg.KafkaEnabled
-		if dynCfg.KafkaBrokers != "" {
-			cfg.Kafka.Brokers = splitBrokers(dynCfg.KafkaBrokers)
-		}
-		if dynCfg.KafkaTopic != "" {
-			cfg.Kafka.Topic = dynCfg.KafkaTopic
-		}
-		if dynCfg.KafkaGroupID != "" {
-			cfg.Kafka.GroupID = dynCfg.KafkaGroupID
 		}
 		if dynCfg.ChannelBuffer > 0 {
 			cfg.Channel.BufferSize = dynCfg.ChannelBuffer
@@ -313,36 +303,9 @@ func main() {
 		slog.Info("event bus: Channel mode", "buffer_size", cfg.Channel.BufferSize)
 	}
 
-	// 6.1 初始化数据源层（DataSource Layer）
-	// 数据源层负责从外部系统接收事件，通过 publisher.Publish(event) 写入 EventBus。
-	// Webhook 数据源始终可用（通过 HandleWebhook 接收 HTTP 回调）。
-	// Kafka 数据源可选启用（cfg.Kafka.Enabled），从外部 Kafka Topic 消费事件。
-	if cfg.Kafka.Enabled {
-		slog.Info("data source: Kafka enabled",
-			"brokers", cfg.Kafka.Brokers,
-			"topic", cfg.Kafka.Topic,
-		)
-		// V2-03: 启动 Kafka DataSource Consumer
-		dsSaramaCfg, err := events.NewSaramaConfig(cfg.Kafka.SASLUser, cfg.Kafka.SASLPass)
-		if err != nil {
-			slog.Error("create data source sarama config", "error", err)
-			os.Exit(1)
-		}
-		dsConsumer, err := events.NewKafkaDataSourceConsumer(
-			cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID, dsSaramaCfg,
-		)
-		if err != nil {
-			slog.Error("create kafka data source consumer", "error", err)
-			os.Exit(1)
-		}
-		defer dsConsumer.Close()
-		// 数据源消费者在后台运行：消费外部 Topic → publisher.Publish(event) → EventBus
-		go func() {
-			if err := dsConsumer.Start(ctx, publisher); err != nil && ctx.Err() == nil {
-				slog.Error("kafka data source consumer stopped", "error", err)
-			}
-		}()
-	}
+	// 6.1 数据源层（DataSource Layer）
+	// 所有外部数据源（包括拓扑变更流与监控告警流）已全面升级为 Keep 风格的 Data Providers 中台体系，
+	// 由下方 ProviderManager 从 data_providers 专表动态加载、按需拉起并统一调度生命周期。
 
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
@@ -415,35 +378,22 @@ func main() {
 		slog.Warn("init alert service from repo failed", "error", err)
 	}
 
-	// 10.2 可选启用 Kafka 告警消费者 (从外部 Topic 消费告警并自动收敛入库)
-	if cfg.Alert.Kafka.Enabled {
-		alertSaramaCfg, err := events.NewSaramaConfig(cfg.Alert.Kafka.SASLUser, cfg.Alert.Kafka.SASLPass)
-		if err != nil {
-			slog.Error("create alert sarama config failed", "error", err)
-		} else {
-			alertConsumer, err := events.NewAlertKafkaConsumer(
-				cfg.Alert.Kafka.Brokers,
-				cfg.Alert.Kafka.Topic,
-				cfg.Alert.Kafka.GroupID,
-				alertSaramaCfg,
-			)
-			if err != nil {
-				slog.Error("create alert kafka consumer failed", "error", err)
-			} else {
-				defer alertConsumer.Close()
-				go func() {
-					if err := alertConsumer.Start(ctx, alertSvc); err != nil && ctx.Err() == nil {
-						slog.Error("alert kafka consumer exited", "error", err)
-					}
-				}()
-				slog.Info("alert kafka consumer enabled",
-					"brokers", cfg.Alert.Kafka.Brokers,
-					"topic", cfg.Alert.Kafka.Topic,
-					"group_id", cfg.Alert.Kafka.GroupID,
-				)
-			}
-		}
+
+
+	// 10.3 初始化 ProviderRepository 与 ProviderManager (多源数据中台，动态管理所有数据源)
+	var providerRepo repository.ProviderRepository
+	if pgPool != nil {
+		providerRepo = repository.NewPGProviderRepository(pgPool)
+		slog.Info("postgresql provider repository enabled")
+	} else {
+		providerRepo = repository.NewMemProviderRepository()
+		slog.Info("memory provider repository enabled (fallback)")
 	}
+	providerMgr := service.NewProviderManager(providerRepo, alertSvc, syncSvc)
+	if err := providerMgr.Start(ctx); err != nil {
+		slog.Warn("provider manager start failed", "error", err)
+	}
+	defer providerMgr.StopAll()
 
 	// 11. 构建 MCP Server 并注册工具
 	mcpServer := intmcp.NewNetworkTwinServer(analysisSvc, snapshotSvc, syncSvc, deviceSvc)
@@ -471,6 +421,8 @@ func main() {
 		ConnectorSvc: connectorSvc,
 		AlertSvc:     alertSvc,
 		RCASvc:       rcaSvc,
+		ProviderRepo: providerRepo,
+		ProviderMgr:  providerMgr,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

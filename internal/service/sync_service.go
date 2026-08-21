@@ -57,8 +57,8 @@ type SyncService struct {
 	lock               *snapshot.GraphLock
 	publisher          events.EventPublisher        // 事件写入端（Channel 或 Kafka 实现）
 	consumer           events.EventConsumer         // 事件消费端（与 publisher 共享底层通道）
-	syncLogRepo        repository.SyncLogRepository     // V2-07: 同步日志（可为 nil）
-	snapshotMgr        *snapshot.SnapshotManager        // V2-21: FullSync 后自动导出快照（可为 nil）
+	syncLogRepo        repository.SyncLogRepository // V2-07: 同步日志（可为 nil）
+	snapshotMgr        *snapshot.SnapshotManager    // V2-21: FullSync 后自动导出快照（可为 nil）
 	autoCheckpointFunc func() bool                  // 动态判定是否开启自动快照备份
 }
 

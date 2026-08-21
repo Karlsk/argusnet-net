@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Tabs,
   Form,
@@ -34,6 +35,7 @@ import {
   CodeOutlined,
   ReloadOutlined,
   ExclamationCircleOutlined,
+  ApiOutlined,
 } from '@ant-design/icons';
 import { fetchSystemConfig, saveSystemConfig, type SystemConfig } from '../api/config';
 import { fetchConnectors, updateConnector, testConnector, type ConnectorItem } from '../api/connector';
@@ -44,6 +46,7 @@ import type { AuditEntry } from '../api/types';
 const { Text } = Typography;
 
 export default function Settings() {
+  const navigate = useNavigate();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -523,54 +526,27 @@ export default function Settings() {
             }}
           </Form.Item>
 
-          {/* Kafka 数据源 (DataSource Layer) */}
+          {/* 外部多源数据接入中台引导 (Data Providers) */}
           <Card
             bordered={false}
             size="small"
-            title="Kafka 外部数据源"
+            title="外部多源数据接入 (Data Providers)"
             style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
             styles={{ header: { borderBottom: '1px solid var(--border-color)' } }}
-            extra={<span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>修改后需重启</span>}
           >
-            <Form.Item
-              name="kafka_enabled"
-              label="启用 Kafka 数据源"
-              valuePropName="checked"
-              extra="开启后从外部 Kafka Topic 消费变更事件写入 EventBus"
-            >
-              <Switch />
-            </Form.Item>
-
-            <Form.Item noStyle shouldUpdate={(prev, curr) => prev.kafka_enabled !== curr.kafka_enabled}>
-              {({ getFieldValue }) => {
-                if (getFieldValue('kafka_enabled')) {
-                  return (
-                    <>
-                      <Form.Item
-                        name="kafka_brokers"
-                        label="Broker 地址"
-                        extra="逗号分隔多个 Broker"
-                      >
-                        <Input placeholder="172.17.1.224:9092" />
-                      </Form.Item>
-                      <Form.Item
-                        name="kafka_topic"
-                        label="外部事件 Topic"
-                      >
-                        <Input placeholder="external-sync-events" />
-                      </Form.Item>
-                      <Form.Item
-                        name="kafka_group_id"
-                        label="Consumer Group ID"
-                      >
-                        <Input placeholder="network-twin" />
-                      </Form.Item>
-                    </>
-                  );
-                }
-                return null;
-              }}
-            </Form.Item>
+            <div style={{ padding: '8px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <Text strong style={{ fontSize: 14 }}>
+                  外部数据源已全面迁移至 Keep 风格的「数据源集成 (Providers)」中台
+                </Text>
+                <div style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 4 }}>
+                  支持配置多个独立的 Kafka 实例、业务流分发（监控告警流 vs 拓扑变更流）、热插拔与实时健康状态监控。
+                </div>
+              </div>
+              <Button type="primary" icon={<ApiOutlined />} onClick={() => navigate('/providers')}>
+                前往数据源管理
+              </Button>
+            </div>
           </Card>
         </Card>
       ),

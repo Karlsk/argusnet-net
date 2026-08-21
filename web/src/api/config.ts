@@ -5,11 +5,16 @@ export interface SystemConfig {
   sync_interval: string;
   event_bus_mode: string;
   channel_buffer: number;
-  // Kafka 数据源 (DataSource Layer) — 修改后需重启生效
+  // Kafka 拓扑数据源 (DataSource Layer) — 修改后需重启生效
   kafka_enabled: boolean;
   kafka_brokers: string;
   kafka_topic: string;
   kafka_group_id: string;
+  // 监控告警 Kafka 数据源 (Alert Stream Layer) — 修改后需重启生效
+  alert_kafka_enabled: boolean;
+  alert_kafka_brokers: string;
+  alert_kafka_topic: string;
+  alert_kafka_group_id: string;
   // EventBus Kafka 配置 — 当 event_bus_mode="kafka" 时生效，修改后需重启生效
   event_bus_kafka_brokers: string;
   event_bus_kafka_topic: string;
