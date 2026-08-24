@@ -75,21 +75,26 @@ func TestAlertService(t *testing.T) {
 
 	// 6. 测试配置更新与持久化
 	newCfg := alert.AggregatorConfig{
-		DedupWindowMinutes: 6,
-		GroupWindowMinutes: 10,
-		FingerprintFields:  []string{"source", "name", "entity_uri"},
-		IgnoredLabels:      []string{"timestamp"},
-		MaxAlerts:          1000,
+		ProviderDedupRules: []alert.ProviderDedupRule{
+			{
+				ID:                 "pdedup-test",
+				ProviderID:         "prov-test",
+				Enabled:            true,
+				DedupWindowMinutes: 6,
+				FingerprintFields:  []string{"source", "name", "entity_uri"},
+			},
+		},
 	}
 	err = svc.UpdateConfig(ctx, newCfg)
 	require.NoError(t, err)
 
 	gotCfg := svc.GetConfig(ctx)
-	assert.Equal(t, 6, gotCfg.DedupWindowMinutes)
+	assert.Len(t, gotCfg.ProviderDedupRules, 1)
+	assert.Equal(t, 6, gotCfg.ProviderDedupRules[0].DedupWindowMinutes)
 
 	// 7. 测试启动初始化与预热
 	svc2 := service.NewAlertService(nil, repo)
 	err = svc2.InitFromRepo(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 6, svc2.GetConfig(ctx).DedupWindowMinutes)
+	assert.Len(t, svc2.GetConfig(ctx).ProviderDedupRules, 1)
 }

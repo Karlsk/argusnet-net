@@ -78,11 +78,7 @@ func TestAlertNormalizer(t *testing.T) {
 }
 
 func TestAlertAggregator_DeduplicationAndGrouping(t *testing.T) {
-	cfg := alert.AggregatorConfig{
-		DedupWindowMinutes: 2,
-		GroupWindowMinutes: 5,
-		MaxAlerts:          100,
-	}
+	cfg := alert.AggregatorConfig{}
 	agg := alert.NewAlertAggregator(cfg)
 
 	now := time.Now()
@@ -304,6 +300,112 @@ func TestAlertAggregator_WildcardMatching(t *testing.T) {
 	assert.Len(t, incidents[0].Alerts, 2)
 	assert.Equal(t, alert.SeverityCritical, incidents[0].Severity)
 }
+
+func TestAlertAggregator_ProviderBindingRules(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 1. 设置一条仅针对 prov-dc-a 生效的过滤规则
+	cfg.FilterRules = []alert.FilterRule{
+		{
+			ID:          "filter-dc-a-only",
+			Name:        "仅过滤数据中心A的警告",
+			Enabled:     true,
+			ProviderIDs: []string{"prov-dc-a"},
+			AlertNames:  []string{"StorageWarning"},
+			Action:      "drop",
+		},
+	}
+	// 2. 设置一条仅针对 prov-dc-a 生效的关联收敛规则
+	cfg.Rules = []alert.CorrelationRule{
+		{
+			ID:          "rule-dc-a-device",
+			Name:        "数据中心A专用设备聚合",
+			Enabled:     true,
+			ProviderIDs: []string{"prov-dc-a"},
+			AlertNames:  []string{"BGPSessionDown", "ISISDown"},
+			GroupBy:     "device",
+		},
+	}
+
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	// 来自 prov-dc-a 的 StorageWarning 告警 -> 命中特定 Provider 规则，被丢弃
+	raw1 := alert.RawAlert{
+		ProviderID: "prov-dc-a",
+		Name:       "StorageWarning",
+		Severity:   alert.SeverityWarning,
+		EntityName: "Router-1",
+		StartedAt:  now,
+	}
+
+	// 来自 prov-dc-b 的 StorageWarning 告警 -> 未命中 prov-dc-a 的规则，正常通过
+	raw2 := alert.RawAlert{
+		ProviderID: "prov-dc-b",
+		Name:       "StorageWarning",
+		Severity:   alert.SeverityWarning,
+		EntityName: "Router-2",
+		StartedAt:  now,
+	}
+
+	normList, incidents, err := agg.Ingest([]alert.RawAlert{raw1, raw2})
+	require.NoError(t, err)
+	assert.Len(t, normList, 1)
+	assert.Equal(t, "prov-dc-b", normList[0].ProviderID)
+	assert.Len(t, incidents, 1)
+}
+
+func TestAlertAggregator_ProviderDedupRuleOverride(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+
+	// 为 prov-snmp 配置 10 分钟专属去重窗口与专属字段
+	cfg.ProviderDedupRules = []alert.ProviderDedupRule{
+		{
+			ID:                 "pdedup-snmp",
+			ProviderID:         "prov-snmp",
+			Enabled:            true,
+			DedupWindowMinutes: 10,
+			FingerprintFields:  []string{"source", "name", "component"},
+		},
+	}
+
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	// 1. prov-snmp 告警 1
+	rawSnmp1 := alert.RawAlert{
+		ProviderID: "prov-snmp",
+		Source:     "snmp",
+		Name:       "FanFailure",
+		Severity:   alert.SeverityWarning,
+		EntityName: "Switch-01",
+		Labels: map[string]string{
+			"component": "FAN-0",
+		},
+		StartedAt: now,
+	}
+
+	// 2. 5分钟后收到同组件告警 (超出全局3分钟，但在该源10分钟窗口内) -> 应该被去重压制
+	rawSnmp2 := alert.RawAlert{
+		ProviderID: "prov-snmp",
+		Source:     "snmp",
+		Name:       "FanFailure",
+		Severity:   alert.SeverityWarning,
+		EntityName: "Switch-01",
+		Labels: map[string]string{
+			"component": "FAN-0",
+		},
+		StartedAt: now.Add(5 * time.Minute),
+	}
+
+	_, _, err := agg.Ingest([]alert.RawAlert{rawSnmp1})
+	require.NoError(t, err)
+
+	normList2, _, err := agg.Ingest([]alert.RawAlert{rawSnmp2})
+	require.NoError(t, err)
+	assert.Len(t, normList2, 1)
+	assert.Equal(t, 2, normList2[0].Count) // 成功命中专属 10 分钟窗口累加 Count 为 2
+}
+
 
 
 

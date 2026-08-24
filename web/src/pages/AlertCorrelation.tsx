@@ -5,25 +5,21 @@ import {
   Space,
   Form,
   InputNumber,
-  Row,
-  Col,
+  Input,
+  Select,
   Table,
   Tag,
   Switch,
-  Input,
-  Popconfirm,
   Modal,
-  Spin,
+  Popconfirm,
   message,
-  Select,
+  Spin,
 } from 'antd';
 import {
   BranchesOutlined,
-  SaveOutlined,
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
-  NodeIndexOutlined,
 } from '@ant-design/icons';
 import {
   fetchAlertConfig,
@@ -31,13 +27,13 @@ import {
   type AlertGovernanceConfig,
   type CorrelationRule,
 } from '../api/alert';
+import { fetchProviders, type DataProvider } from '../api/provider';
 
 export default function AlertCorrelation() {
-  const [form] = Form.useForm();
   const [ruleForm] = Form.useForm();
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [fullConfig, setFullConfig] = useState<AlertGovernanceConfig | null>(null);
+  const [providers, setProviders] = useState<DataProvider[]>([]);
 
   // 规则列表状态
   const [rules, setRules] = useState<CorrelationRule[]>([]);
@@ -47,12 +43,13 @@ export default function AlertCorrelation() {
   const loadConfig = async () => {
     setLoading(true);
     try {
-      const cfg = await fetchAlertConfig();
+      const [cfg, provs] = await Promise.all([
+        fetchAlertConfig(),
+        fetchProviders().catch(() => []),
+      ]);
       setFullConfig(cfg);
-      form.setFieldsValue({
-        group_window_minutes: cfg.group_window_minutes,
-      });
       setRules(cfg.rules || []);
+      setProviders(provs);
     } catch (err: unknown) {
       message.error(`加载配置失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -65,33 +62,14 @@ export default function AlertCorrelation() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSaveGlobal = async () => {
-    try {
-      const values = await form.validateFields();
-      setSaving(true);
-      const payload: AlertGovernanceConfig = {
-        ...(fullConfig || { dedup_window_minutes: 3, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
-        ...values,
-        rules: rules,
-      };
-      await updateAlertConfig(payload);
-      message.success('聚合时间窗口已成功更新！');
-      loadConfig();
-    } catch (err: unknown) {
-      if (err instanceof Error) {
-        message.error(`保存失败：${err.message}`);
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleOpenAddRule = () => {
     setEditingRuleId(null);
     ruleForm.resetFields();
     ruleForm.setFieldsValue({
       enabled: true,
+      provider_ids: [],
       group_by: 'device',
+      window_minutes: 5,
       alert_names: [],
     });
     setEditingRuleModalOpen(true);
@@ -99,7 +77,10 @@ export default function AlertCorrelation() {
 
   const handleOpenEditRule = (record: CorrelationRule) => {
     setEditingRuleId(record.id);
-    ruleForm.setFieldsValue({ ...record });
+    ruleForm.setFieldsValue({
+      ...record,
+      provider_ids: record.provider_ids || [],
+    });
     setEditingRuleModalOpen(true);
   };
 
@@ -120,10 +101,8 @@ export default function AlertCorrelation() {
       setEditingRuleModalOpen(false);
 
       // 自动保存至后端
-      const curFormValues = form.getFieldsValue();
       await updateAlertConfig({
-        ...(fullConfig || { dedup_window_minutes: 3, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
-        ...curFormValues,
+        ...(fullConfig || {}),
         rules: updatedList,
       });
       message.success('规则已保存并应用！');
@@ -135,10 +114,8 @@ export default function AlertCorrelation() {
   const handleDeleteRule = async (ruleId: string) => {
     const updatedList = rules.filter((r) => r.id !== ruleId);
     setRules(updatedList);
-    const curFormValues = form.getFieldsValue();
     await updateAlertConfig({
-      ...(fullConfig || { dedup_window_minutes: 3, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
-      ...curFormValues,
+      ...(fullConfig || {}),
       rules: updatedList,
     });
     message.success('规则已删除');
@@ -147,10 +124,8 @@ export default function AlertCorrelation() {
   const handleToggleRuleStatus = async (ruleId: string, enabled: boolean) => {
     const updatedList = rules.map((r) => (r.id === ruleId ? { ...r, enabled } : r));
     setRules(updatedList);
-    const curFormValues = form.getFieldsValue();
     await updateAlertConfig({
-      ...(fullConfig || { dedup_window_minutes: 3, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
-      ...curFormValues,
+      ...(fullConfig || {}),
       rules: updatedList,
     });
     message.success(`规则已${enabled ? '启用' : '禁用'}`);
@@ -160,13 +135,35 @@ export default function AlertCorrelation() {
     {
       title: '规则名称 / 场景描述',
       key: 'name',
-      width: 280,
+      width: 260,
       render: (_: any, r: CorrelationRule) => (
         <div>
           <strong style={{ color: 'var(--text-primary)', fontSize: 13 }}>{r.name}</strong>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{r.description}</div>
         </div>
       ),
+    },
+    {
+      title: '适用数据源 (Providers)',
+      key: 'providers',
+      width: 220,
+      render: (_: any, r: CorrelationRule) => {
+        if (!r.provider_ids || r.provider_ids.length === 0) {
+          return <Tag color="default">🌐 跨数据源全局收敛</Tag>;
+        }
+        return (
+          <Space wrap size={[2, 4]}>
+            {r.provider_ids.map((pid) => {
+              const p = providers.find((item) => item.id === pid);
+              return (
+                <Tag key={pid} color="geekblue" style={{ fontSize: 11 }}>
+                  {p ? p.name : pid}
+                </Tag>
+              );
+            })}
+          </Space>
+        );
+      },
     },
     {
       title: '匹配的告警名集合 (Alert Set)',
@@ -205,12 +202,11 @@ export default function AlertCorrelation() {
       dataIndex: 'window_minutes',
       key: 'window_minutes',
       width: 130,
-      render: (w?: number) => {
-        if (w && w > 0) {
-          return <Tag color="blue" style={{ fontWeight: 500 }}>{w} 分钟 (专属)</Tag>;
-        }
-        return <Tag color="default">继承全局 ({fullConfig?.group_window_minutes || 5}m)</Tag>;
-      },
+      render: (w?: number) => (
+        <Tag color="cyan" style={{ fontSize: 12 }}>
+          ⏱️ {w ? `${w} 分钟` : '5 分钟'}
+        </Tag>
+      ),
     },
     {
       title: '状态',
@@ -236,14 +232,18 @@ export default function AlertCorrelation() {
             size="small"
             icon={<EditOutlined />}
             onClick={() => handleOpenEditRule(r)}
-          />
+          >
+            编辑
+          </Button>
           <Popconfirm
             title="确定删除此收敛规则？"
             onConfirm={() => handleDeleteRule(r.id)}
             okText="删除"
             cancelText="取消"
           >
-            <Button type="text" danger size="small" icon={<DeleteOutlined />} />
+            <Button type="text" danger size="small" icon={<DeleteOutlined />}>
+              删除
+            </Button>
           </Popconfirm>
         </Space>
       ),
@@ -262,71 +262,37 @@ export default function AlertCorrelation() {
       </div>
 
       <Spin spinning={loading}>
-        <Form form={form} layout="vertical">
-          {/* 时间收敛窗口卡片 */}
-          <Card
-            bordered={false}
-            style={{ background: 'var(--bg-elevated)', marginBottom: 20 }}
-          >
-            <div style={{ marginBottom: 16, color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.6 }}>
-              系统采用 <strong>场景规则驱动 (Rule-Driven)</strong> 的事件收敛模型。在滑动时间窗口内，命中下方关联收敛规则的告警将按照规则指定的拓扑维度（设备/端口/切片）自动聚合为单一 Incident；未命中任何规则的告警将按精准实体独立生成事件。
-            </div>
-
-            <Row gutter={24}>
-              <Col span={12}>
-                <Form.Item
-                  name="group_window_minutes"
-                  label="全局事件聚合时间窗口 (Group Window Minutes)"
-                  rules={[{ required: true, message: '请输入聚合时间窗口' }]}
-                  extra="多源告警被关联归入同一个 Incident 的最大时间间隔跨度（分钟）"
-                >
-                  <InputNumber min={1} max={60} addonAfter="分钟 (Minutes)" style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-              <Col span={12} style={{ display: 'flex', alignItems: 'center' }}>
-                <Button
-                  type="primary"
-                  icon={<SaveOutlined />}
-                  onClick={handleSaveGlobal}
-                  loading={saving}
-                  style={{ marginTop: 12, background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)', borderColor: '#1677ff' }}
-                >
-                  保存时间窗口配置
-                </Button>
-              </Col>
-            </Row>
-          </Card>
-
-          {/* 自定义多场景收敛规则列表 (Keep Rules) */}
-          <Card
-            bordered={false}
-            style={{ background: 'var(--bg-elevated)' }}
-            title={
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Space>
-                  <NodeIndexOutlined style={{ color: '#1677ff' }} />
-                  <span style={{ color: 'var(--text-primary)' }}>自定义场景关联收敛规则列表 (Keep Rules)</span>
-                </Space>
-                <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleOpenAddRule}>
-                  新增收敛规则
-                </Button>
-              </div>
-            }
-          >
-            <div style={{ marginBottom: 12, color: 'var(--text-secondary)', fontSize: 13 }}>
-              自定义特定网络故障场景下的强关联规则。命中的告警集将优先按照规则指定的 Group By 维度执行精准收敛：
-            </div>
-
-            <Table
-              dataSource={rules}
-              columns={ruleColumns}
-              rowKey="id"
-              pagination={false}
-              size="middle"
-              bordered
-            />
-          </Card>
-        </Form>
+        {/* 自定义关联规则列表卡片 */}
+        <Card
+          title={
+            <Space>
+              <BranchesOutlined style={{ color: '#1677ff' }} />
+              <span>事件关联规则集</span>
+            </Space>
+          }
+          extra={
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={handleOpenAddRule}
+            >
+              新增收敛规则
+            </Button>
+          }
+          bordered={false}
+          style={{ background: 'var(--bg-elevated)' }}
+        >
+          <div style={{ marginBottom: 16, color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.6 }}>
+            系统采用 <strong>场景规则驱动 (Rule-Driven)</strong> 的事件收敛模型。在滑动时间窗口内，命中关联收敛规则的告警将按照规则指定的拓扑维度（设备/端口/切片）自动聚合为单一 Incident；未命中任何规则的告警将按精准实体独立生成事件。
+          </div>
+          <Table
+            dataSource={rules}
+            columns={ruleColumns}
+            rowKey="id"
+            pagination={false}
+            locale={{ emptyText: '暂无关联收敛规则' }}
+          />
+        </Card>
       </Spin>
 
       {/* 新增/编辑规则弹窗 */}
@@ -346,6 +312,22 @@ export default function AlertCorrelation() {
             rules={[{ required: true, message: '请输入规则名称' }]}
           >
             <Input placeholder="如: 核心骨干链路与协议连锁风暴收敛" />
+          </Form.Item>
+
+          <Form.Item
+            name="provider_ids"
+            label="适用数据源 (Providers)"
+            extra="指定此规则适用的数据源实例；留空表示跨所有接入的数据源全局通用收敛"
+          >
+            <Select
+              mode="multiple"
+              placeholder="留空表示跨数据源全局收敛 (适用于全部数据源)"
+              allowClear
+              options={providers.map((p) => ({
+                label: `${p.name} (${p.provider_type}${p.category ? ` - ${p.category}` : ''})`,
+                value: p.id,
+              }))}
+            />
           </Form.Item>
 
           <Form.Item
@@ -385,10 +367,10 @@ export default function AlertCorrelation() {
 
           <Form.Item
             name="window_minutes"
-            label="场景专属时间收敛窗口 (可选，分钟)"
-            extra="针对此特定故障场景设定的独立时间跨度。留空或填 0 表示继承全局默认窗口"
+            label="时间收敛窗口 (分钟)"
+            extra="针对此特定故障场景设定的独立时间跨度（默认 5 分钟）"
           >
-            <InputNumber min={1} max={120} placeholder={`继承全局 (${fullConfig?.group_window_minutes || 5}分钟)`} style={{ width: '100%' }} />
+            <InputNumber min={1} max={120} placeholder="默认 5 分钟" style={{ width: '100%' }} />
           </Form.Item>
 
           <Form.Item name="description" label="场景描述说明">

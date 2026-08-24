@@ -55,10 +55,17 @@ func TestMemAlertRepository_RuleDedicatedStorage(t *testing.T) {
 	assert.Equal(t, "corr-1", loadedCorrs[0].ID)
 
 	// 5. 保存全套 GovernanceConfig 并测试自动聚合
+	dedupRules := []alert.ProviderDedupRule{
+		{
+			ID:                 "pdedup-rule-test",
+			ProviderID:         "prov-kafka-01",
+			Enabled:            true,
+			DedupWindowMinutes: 5,
+			FingerprintFields:  []string{"source", "name"},
+		},
+	}
 	cfg := alert.AggregatorConfig{
-		DedupWindowMinutes: 5,
-		GroupWindowMinutes: 10,
-		FingerprintFields:  []string{"source", "name"},
+		ProviderDedupRules: dedupRules,
 		FilterRules:        filters,
 		Rules:              corrs,
 	}
@@ -68,7 +75,8 @@ func TestMemAlertRepository_RuleDedicatedStorage(t *testing.T) {
 	mergedCfg, err := repo.GetGovernanceConfig(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, mergedCfg)
-	assert.Equal(t, 5, mergedCfg.DedupWindowMinutes)
+	assert.Len(t, mergedCfg.ProviderDedupRules, 1)
+	assert.Equal(t, 5, mergedCfg.ProviderDedupRules[0].DedupWindowMinutes)
 	assert.Len(t, mergedCfg.FilterRules, 1)
 	assert.Len(t, mergedCfg.Rules, 1)
 }

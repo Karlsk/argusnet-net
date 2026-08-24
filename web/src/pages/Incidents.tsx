@@ -35,6 +35,20 @@ import RCAModal from '../components/RCA/RCAModal';
 
 const { Text } = Typography;
 
+function formatDateTime(dateStr?: string): string {
+  if (!dateStr) return '-';
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const YYYY = d.getFullYear();
+  const MM = pad(d.getMonth() + 1);
+  const DD = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const mm = pad(d.getMinutes());
+  const ss = pad(d.getSeconds());
+  return `${YYYY}-${MM}-${DD} ${hh}:${mm}:${ss}`;
+}
+
 export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(false);
@@ -195,8 +209,12 @@ export default function Incidents() {
       title: '最近更新',
       dataIndex: 'updated_at',
       key: 'updated_at',
-      width: 160,
-      render: (t: string) => new Date(t).toLocaleTimeString(),
+      width: 170,
+      render: (t: string) => (
+        <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {formatDateTime(t)}
+        </span>
+      ),
     },
     {
       title: '操作',
@@ -410,11 +428,18 @@ export default function Incidents() {
                       {
                         title: '首次 / 最近收到时间',
                         key: 'time',
-                        width: 200,
+                        width: 220,
                         render: (_: any, a: NormalizedAlert) => (
-                          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                            {new Date(a.started_at).toLocaleTimeString()} ~ {new Date(a.last_seen_at).toLocaleTimeString()}
-                          </span>
+                          <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                            <div>
+                              <span style={{ color: 'var(--text-secondary)' }}>首次: </span>
+                              <span>{formatDateTime(a.started_at)}</span>
+                            </div>
+                            <div>
+                              <span style={{ color: 'var(--text-secondary)' }}>最近: </span>
+                              <span>{formatDateTime(a.last_seen_at)}</span>
+                            </div>
+                          </div>
                         ),
                       },
                     ]}

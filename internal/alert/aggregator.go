@@ -30,21 +30,11 @@ type AlertAggregator struct {
 	incidents map[string]*Incident
 }
 
+// 内部常量保底 (限制内存中最多保留活跃告警条数，防 OOM)
+const defaultMaxAlerts = 2000
+
 // NewAlertAggregator 创建 AlertAggregator 实例。
 func NewAlertAggregator(cfg AggregatorConfig) *AlertAggregator {
-	if cfg.DedupWindowMinutes <= 0 {
-		cfg.DedupWindowMinutes = 3
-	}
-	if cfg.GroupWindowMinutes <= 0 {
-		cfg.GroupWindowMinutes = 5
-	}
-	if len(cfg.FingerprintFields) == 0 {
-		cfg.FingerprintFields = []string{"source", "name", "entity_uri"}
-	}
-	if cfg.MaxAlerts <= 0 {
-		cfg.MaxAlerts = 2000
-	}
-
 	return &AlertAggregator{
 		cfg:          cfg,
 		normalizer:   NewAlertNormalizer(),
@@ -64,19 +54,6 @@ func (a *AlertAggregator) GetConfig() AggregatorConfig {
 func (a *AlertAggregator) UpdateConfig(cfg AggregatorConfig) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
-	if cfg.DedupWindowMinutes <= 0 {
-		cfg.DedupWindowMinutes = 3
-	}
-	if cfg.GroupWindowMinutes <= 0 {
-		cfg.GroupWindowMinutes = 5
-	}
-	if len(cfg.FingerprintFields) == 0 {
-		cfg.FingerprintFields = []string{"source", "name", "entity_uri"}
-	}
-	if cfg.MaxAlerts <= 0 {
-		cfg.MaxAlerts = 2000
-	}
 	a.cfg = cfg
 }
 
@@ -87,7 +64,6 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 
 	var normalizedList []*NormalizedAlert
 	incidentMap := make(map[string]*Incident)
-	dedupWindow := time.Duration(a.cfg.DedupWindowMinutes) * time.Minute
 
 	for _, raw := range rawAlerts {
 		// 第 0 阶段：前置过滤与丢弃 (Filter & Drop)
@@ -101,15 +77,32 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 			continue
 		}
 
-		norm := a.normalizer.NormalizeWithConfig(raw, a.cfg)
+		// 确定当前告警的去重与指纹配置 (优先使用 Provider 专属定制策略，未配置时采用 3分钟/标准维度 兜底)
+		effectiveDedupWindow := 3 * time.Minute
+		var matchedDedupRule *ProviderDedupRule
+
+		if raw.ProviderID != "" {
+			for i := range a.cfg.ProviderDedupRules {
+				pRule := &a.cfg.ProviderDedupRules[i]
+				if pRule.Enabled && strings.EqualFold(pRule.ProviderID, raw.ProviderID) {
+					matchedDedupRule = pRule
+					if pRule.DedupWindowMinutes > 0 {
+						effectiveDedupWindow = time.Duration(pRule.DedupWindowMinutes) * time.Minute
+					}
+					break
+				}
+			}
+		}
+
+		norm := a.normalizer.NormalizeWithDedupRule(raw, matchedDedupRule)
 		now := norm.StartedAt
 		if now.IsZero() {
 			now = time.Now()
 		}
 
-		// 1. 滑动窗口去重与计数
+		// 1. 滑动窗口去重与计数 (使用当前告警对应的有效去重时间窗口)
 		existing, found := a.activeAlerts[norm.Fingerprint]
-		if found && now.Sub(existing.LastSeenAt) <= dedupWindow {
+		if found && now.Sub(existing.LastSeenAt) <= effectiveDedupWindow {
 			// 在去重窗口内：累加计数与更新最近时间
 			existing.Count++
 			existing.LastSeenAt = now
@@ -121,7 +114,7 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 			norm = existing
 		} else {
 			// 新告警或已超出旧窗口：重置/加入 activeAlerts
-			if found && now.Sub(existing.LastSeenAt) > dedupWindow {
+			if found && now.Sub(existing.LastSeenAt) > effectiveDedupWindow {
 				norm.FlapCount = existing.FlapCount + 1 // 再次复发增加翻转计数
 			}
 			a.activeAlerts[norm.Fingerprint] = norm
@@ -159,6 +152,19 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		if !r.Enabled {
 			continue
 		}
+		// 检查适用数据源 (若配置了特定 ProviderIDs)
+		if len(r.ProviderIDs) > 0 {
+			providerMatched := false
+			for _, pid := range r.ProviderIDs {
+				if strings.EqualFold(pid, norm.ProviderID) {
+					providerMatched = true
+					break
+				}
+			}
+			if !providerMatched {
+				continue
+			}
+		}
 		for _, name := range r.AlertNames {
 			if matchAlertName(name, norm.Name) {
 				matchedRule = r
@@ -170,8 +176,8 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		}
 	}
 
-	// 优先使用匹配规则的专属时间收敛窗口；未命中规则或未指定时继承全局默认窗口
-	groupWindow := time.Duration(a.cfg.GroupWindowMinutes) * time.Minute
+	// 优先使用匹配规则的专属时间收敛窗口；未命中规则或未指定时使用 5 分钟默认收敛窗口
+	groupWindow := 5 * time.Minute
 	if matchedRule != nil && matchedRule.WindowMinutes > 0 {
 		groupWindow = time.Duration(matchedRule.WindowMinutes) * time.Minute
 	}
@@ -462,12 +468,26 @@ func shouldFilterOutWithDetail(raw RawAlert, rules []FilterRule) (bool, string) 
 		}
 
 		// 防御：若规则未配置任何有效匹配条件，则视为无效规则跳过，防止空规则全量误杀
-		hasCondition := len(r.Sources) > 0 || len(r.AlertNames) > 0 || len(r.Severities) > 0 || r.EntityPattern != "" || len(r.LabelMatch) > 0
+		hasCondition := len(r.ProviderIDs) > 0 || len(r.Sources) > 0 || len(r.AlertNames) > 0 || len(r.Severities) > 0 || r.EntityPattern != "" || len(r.LabelMatch) > 0
 		if !hasCondition {
 			continue
 		}
 
-		// 1. 匹配数据源 (若配置)
+		// 0. 匹配数据源 Provider ID (若配置)
+		if len(r.ProviderIDs) > 0 {
+			matched := false
+			for _, pid := range r.ProviderIDs {
+				if strings.EqualFold(pid, raw.ProviderID) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		// 1. 匹配数据源技术标识 (若配置)
 		if len(r.Sources) > 0 {
 			matched := false
 			for _, s := range r.Sources {

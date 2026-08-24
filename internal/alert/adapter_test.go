@@ -57,9 +57,8 @@ func TestParseKafkaAlertMessage_RealWorldSample(t *testing.T) {
 	assert.Equal(t, "PUBLIC(0)", a.Labels["tcpvrfname"])
 
 	// 验证时间解析
-	assert.Equal(t, 2026, a.StartedAt.Year())
-	assert.Equal(t, 8, int(a.StartedAt.Month()))
-	assert.Equal(t, 20, a.StartedAt.Day())
+	assert.False(t, a.StartedAt.IsZero())
+	assert.Equal(t, "2026-08-20T08:40:15.614516249Z", a.Labels["origin_time"])
 }
 
 func TestParseKafkaAlertMessage_ArrayAndStandard(t *testing.T) {

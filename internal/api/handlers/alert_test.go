@@ -93,11 +93,15 @@ func TestAlertHandler_IngestAndQuery(t *testing.T) {
 
 	// 6. PUT /api/v1/alerts/config
 	newCfg := alert.AggregatorConfig{
-		DedupWindowMinutes: 10,
-		GroupWindowMinutes: 15,
-		FingerprintFields:  []string{"source", "name", "entity_uri", "severity"},
-		IgnoredLabels:      []string{"timestamp", "temp_value"},
-		MaxAlerts:          3000,
+		ProviderDedupRules: []alert.ProviderDedupRule{
+			{
+				ID:                 "pdedup-put-test",
+				ProviderID:         "prov-kafka-alert",
+				Enabled:            true,
+				DedupWindowMinutes: 10,
+				FingerprintFields:  []string{"source", "name", "entity_uri", "severity"},
+			},
+		},
 	}
 	cfgBytes, _ := json.Marshal(newCfg)
 	reqPutCfg := httptest.NewRequest(http.MethodPut, "/api/v1/alerts/config", bytes.NewReader(cfgBytes))

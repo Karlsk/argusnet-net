@@ -38,9 +38,10 @@ func (s *AlertService) InitFromRepo(ctx context.Context) error {
 		slog.Warn("load governance config from repo failed", "error", err)
 	} else if cfg != nil {
 		s.aggregator.UpdateConfig(*cfg)
-		slog.Info("alert governance config loaded from repo",
-			"dedup_window", cfg.DedupWindowMinutes,
-			"group_window", cfg.GroupWindowMinutes,
+		slog.Info("alert governance rules loaded from dedicated tables",
+			"provider_dedup_rules", len(cfg.ProviderDedupRules),
+			"filter_rules", len(cfg.FilterRules),
+			"correlation_rules", len(cfg.Rules),
 		)
 	}
 
@@ -118,10 +119,5 @@ func (s *AlertService) UpdateConfig(ctx context.Context, cfg alert.AggregatorCon
 	if err := s.repo.SaveGovernanceConfig(ctx, cfg); err != nil {
 		slog.Warn("save governance config to repo failed", "error", err)
 	}
-	slog.Info("alert governance config updated and persisted",
-		"dedup_window_mins", cfg.DedupWindowMinutes,
-		"group_window_mins", cfg.GroupWindowMinutes,
-		"fingerprint_fields", cfg.FingerprintFields,
-	)
 	return nil
 }

@@ -27,11 +27,13 @@ import {
   type AlertGovernanceConfig,
   type FilterRule,
 } from '../api/alert';
+import { fetchProviders, type DataProvider } from '../api/provider';
 
 export default function AlertFilter() {
   const [ruleForm] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [fullConfig, setFullConfig] = useState<AlertGovernanceConfig | null>(null);
+  const [providers, setProviders] = useState<DataProvider[]>([]);
 
   // 规则列表与弹窗
   const [filterRules, setFilterRules] = useState<FilterRule[]>([]);
@@ -41,9 +43,13 @@ export default function AlertFilter() {
   const loadConfig = async () => {
     setLoading(true);
     try {
-      const cfg = await fetchAlertConfig();
+      const [cfg, provs] = await Promise.all([
+        fetchAlertConfig(),
+        fetchProviders().catch(() => []),
+      ]);
       setFullConfig(cfg);
       setFilterRules(cfg.filter_rules || []);
+      setProviders(provs);
     } catch (err: unknown) {
       message.error(`加载配置失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -62,6 +68,7 @@ export default function AlertFilter() {
     ruleForm.setFieldsValue({
       enabled: true,
       action: 'drop',
+      provider_ids: [],
       sources: [],
       alert_names: [],
       severities: [],
@@ -106,6 +113,7 @@ export default function AlertFilter() {
         id: editingRuleId || `filter-${Date.now()}`,
         name: values.name,
         enabled: values.enabled,
+        provider_ids: values.provider_ids || [],
         sources: values.sources || [],
         alert_names: values.alert_names || [],
         severities: values.severities || [],
@@ -127,7 +135,7 @@ export default function AlertFilter() {
 
       // 自动保存配置
       await updateAlertConfig({
-        ...(fullConfig || { dedup_window_minutes: 3, group_window_minutes: 5, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
+        ...(fullConfig || {}),
         filter_rules: updatedList,
       });
       message.success('过滤规则已保存并实时生效！');
@@ -140,7 +148,7 @@ export default function AlertFilter() {
     const updatedList = filterRules.filter((r) => r.id !== ruleId);
     setFilterRules(updatedList);
     await updateAlertConfig({
-      ...(fullConfig || { dedup_window_minutes: 3, group_window_minutes: 5, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
+      ...(fullConfig || {}),
       filter_rules: updatedList,
     });
     message.success('过滤规则已删除');
@@ -150,7 +158,7 @@ export default function AlertFilter() {
     const updatedList = filterRules.map((r) => (r.id === ruleId ? { ...r, enabled } : r));
     setFilterRules(updatedList);
     await updateAlertConfig({
-      ...(fullConfig || { dedup_window_minutes: 3, group_window_minutes: 5, fingerprint_fields: [], ignored_labels: [], max_alerts: 2000 }),
+      ...(fullConfig || {}),
       filter_rules: updatedList,
     });
     message.success(`过滤规则已${enabled ? '启用' : '禁用'}`);
@@ -160,13 +168,35 @@ export default function AlertFilter() {
     {
       title: '规则名称 / 描述',
       key: 'name',
-      width: 280,
+      width: 260,
       render: (_: any, r: FilterRule) => (
         <div>
           <strong style={{ color: 'var(--text-primary)', fontSize: 13 }}>{r.name}</strong>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{r.description}</div>
         </div>
       ),
+    },
+    {
+      title: '适用数据源 (Providers)',
+      key: 'providers',
+      width: 220,
+      render: (_: any, r: FilterRule) => {
+        if (!r.provider_ids || r.provider_ids.length === 0) {
+          return <Tag color="default">🌐 全部数据源 (全局通用)</Tag>;
+        }
+        return (
+          <Space wrap size={[2, 4]}>
+            {r.provider_ids.map((pid) => {
+              const p = providers.find((item) => item.id === pid);
+              return (
+                <Tag key={pid} color="geekblue" style={{ fontSize: 11 }}>
+                  {p ? p.name : pid}
+                </Tag>
+              );
+            })}
+          </Space>
+        );
+      },
     },
     {
       title: '前置拦截条件 (Filter Condition)',
@@ -211,7 +241,7 @@ export default function AlertFilter() {
           )}
           {r.sources && r.sources.length > 0 && (
             <div>
-              <span style={{ color: 'var(--text-secondary)' }}>数据源: </span>
+              <span style={{ color: 'var(--text-secondary)' }}>数据源类型: </span>
               {r.sources.map((s) => (
                 <Tag key={s}>{s}</Tag>
               ))}
@@ -336,6 +366,22 @@ export default function AlertFilter() {
           <Divider plain style={{ fontSize: 12, margin: '12px 0', color: 'var(--text-secondary)' }}>
             前置匹配条件 (任一条件留空表示不限制)
           </Divider>
+
+          <Form.Item
+            name="provider_ids"
+            label="适用数据源 (Providers)"
+            extra="指定此规则适用的数据源实例；留空或全不选表示对所有接入的数据源全局通用生效"
+          >
+            <Select
+              mode="multiple"
+              placeholder="留空表示全局通用 (适用于全部数据源)"
+              allowClear
+              options={providers.map((p) => ({
+                label: `${p.name} (${p.provider_type}${p.category ? ` - ${p.category}` : ''})`,
+                value: p.id,
+              }))}
+            />
+          </Form.Item>
 
           <Form.Item
             name="severities"

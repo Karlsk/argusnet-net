@@ -216,6 +216,10 @@ func (h *providerKafkaHandler) ConsumeClaim(
 				)
 				_ = h.manager.repo.UpdateStatus(context.Background(), h.provider.ID, "HEALTHY", &now, "parse error: "+err.Error())
 			} else if len(alerts) > 0 {
+				for i := range alerts {
+					alerts[i].ProviderID = h.provider.ID
+					alerts[i].ProviderName = h.provider.Name
+				}
 				slog.Info("kafka alert message parsed successfully",
 					"provider_id", h.provider.ID,
 					"alerts_count", len(alerts),

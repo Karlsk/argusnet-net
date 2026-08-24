@@ -26,32 +26,36 @@ const (
 	IncidentStatusResolved   IncidentStatus = "resolved"
 )
 
-// RawAlert 原始告警输入 (来自 Prometheus / Controller / Webhook)
+// RawAlert 原始告警输入 (来自 Prometheus / Controller / Webhook / Kafka Provider)
 type RawAlert struct {
-	Source      string            `json:"source"`                 // 数据源标识: prometheus / controller / zabbix
-	Name        string            `json:"name"`                   // 告警名称: LinkDown / BGPNeighborLoss / HighDropRate
-	Severity    Severity          `json:"severity"`               // 告警严重级别
-	EntityName  string            `json:"entity_name"`            // 设备/接口名: Router-01 / GigabitEthernet0/0/1
-	EntityType  string            `json:"entity_type,omitempty"`  // 对应本体标签: Device / Interface / Link (可选)
-	StartedAt   time.Time         `json:"started_at,omitempty"`   // 告警产生时间
-	Labels      map[string]string `json:"labels,omitempty"`       // 原始标签集
-	Description string            `json:"description,omitempty"`  // 详细描述
+	ProviderID   string            `json:"provider_id,omitempty"`   // 来源 Provider 实例 ID (如 prov-kafka-alert-1)
+	ProviderName string            `json:"provider_name,omitempty"` // 来源 Provider 友好名称
+	Source       string            `json:"source"`                  // 数据源技术标识: prometheus / controller / zabbix / snmp
+	Name         string            `json:"name"`                    // 告警名称: LinkDown / BGPNeighborLoss / HighDropRate
+	Severity     Severity          `json:"severity"`                // 告警严重级别
+	EntityName   string            `json:"entity_name"`             // 设备/接口名: Router-01 / GigabitEthernet0/0/1
+	EntityType   string            `json:"entity_type,omitempty"`   // 对应本体标签: Device / Interface / Link (可选)
+	StartedAt    time.Time         `json:"started_at,omitempty"`    // 告警产生时间
+	Labels       map[string]string `json:"labels,omitempty"`        // 原始标签集
+	Description  string            `json:"description,omitempty"`   // 详细描述
 }
 
 // NormalizedAlert 归一化后的告警
 type NormalizedAlert struct {
-	Fingerprint string            `json:"fingerprint"`  // SHA256 指纹 (由 source+name+entity_uri+key_labels 派生)
-	EntityURI   string            `json:"entity_uri"`   // 映射生成的统一图节点 URI (如 device:pe-01)
-	EntityType  string            `json:"entity_type"`  // Device / Interface / Link / ISIS / BGP
-	Source      string            `json:"source"`       // 来源
-	Name        string            `json:"name"`         // 告警名
-	Severity    Severity          `json:"severity"`     // 级别
-	StartedAt   time.Time         `json:"started_at"`   // 首次发生时间
-	LastSeenAt  time.Time         `json:"last_seen_at"` // 最近一次收到时间
-	Count       int               `json:"count"`        // 窗口期内重复触发次数
-	FlapCount   int               `json:"flap_count"`   // 状态翻转/震荡频次
-	Labels      map[string]string `json:"labels"`       // 归一化标签集
-	Description string            `json:"description"`  // 描述
+	Fingerprint  string            `json:"fingerprint"`            // SHA256 指纹 (由 source+name+entity_uri+key_labels 派生)
+	ProviderID   string            `json:"provider_id,omitempty"`   // 关联 Provider 实例 ID
+	ProviderName string            `json:"provider_name,omitempty"` // 关联 Provider 友好名称
+	EntityURI    string            `json:"entity_uri"`             // 映射生成的统一图节点 URI (如 device:pe-01)
+	EntityType   string            `json:"entity_type"`            // Device / Interface / Link / ISIS / BGP
+	Source       string            `json:"source"`                 // 来源
+	Name         string            `json:"name"`                   // 告警名
+	Severity     Severity          `json:"severity"`               // 级别
+	StartedAt    time.Time         `json:"started_at"`             // 首次发生时间
+	LastSeenAt   time.Time         `json:"last_seen_at"`           // 最近一次收到时间
+	Count        int               `json:"count"`                  // 窗口期内重复触发次数
+	FlapCount    int               `json:"flap_count"`             // 状态翻转/震荡频次
+	Labels       map[string]string `json:"labels"`                 // 归一化标签集
+	Description  string            `json:"description"`            // 描述
 }
 
 // FilterRule 告警前置过滤与静默丢弃规则 (第 0 阶段)
@@ -59,7 +63,8 @@ type FilterRule struct {
 	ID            string            `json:"id"`                       // 规则唯一标识
 	Name          string            `json:"name"`                     // 规则名称
 	Enabled       bool              `json:"enabled"`                  // 是否启用
-	Sources       []string          `json:"sources,omitempty"`        // 匹配的数据源 (如 ["prometheus", "controller"])
+	ProviderIDs   []string          `json:"provider_ids,omitempty"`   // 适用的 Provider ID 列表 (留空表示全部数据源通用)
+	Sources       []string          `json:"sources,omitempty"`        // 匹配的数据源技术标识 (如 ["prometheus", "controller"])
 	AlertNames    []string          `json:"alert_names,omitempty"`     // 匹配的告警名集合 (如 ["TestPingFail", "HeartbeatLost"])
 	Severities    []Severity        `json:"severities,omitempty"`     // 匹配的严重级别 (如 ["info"])
 	EntityPattern string            `json:"entity_pattern,omitempty"` // 实体名称/URI包含匹配 (如 "test-", "lab-")
@@ -73,30 +78,35 @@ type CorrelationRule struct {
 	ID            string   `json:"id"`                       // 规则唯一标识
 	Name          string   `json:"name"`                     // 规则名称
 	Enabled       bool     `json:"enabled"`                  // 是否启用
+	ProviderIDs   []string `json:"provider_ids,omitempty"`   // 适用的 Provider ID 列表 (留空表示跨所有数据源全局聚合)
 	AlertNames    []string `json:"alert_names"`              // 匹配的告警名集合 (如 ["LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap"])
 	GroupBy       string   `json:"group_by"`                 // 聚合维度: "device" (同设备合并) / "interface" (同端口合并) / "slice" (同切片合并) / "topology" (同拓扑域)
 	WindowMinutes int      `json:"window_minutes,omitempty"` // 场景专属聚合时间窗口 (分钟)，留空或0表示继承全局默认窗口
 	Description   string   `json:"description"`              // 规则描述
 }
 
-// AggregatorConfig 告警治理与聚合引擎配置 (支持动态热更新)
+// ProviderDedupRule 数据源专属去重与指纹定制规则 (Keep 规范)
+type ProviderDedupRule struct {
+	ID                 string   `json:"id"`                   // 规则唯一标识
+	ProviderID         string   `json:"provider_id"`          // 绑定的数据源 Provider ID
+	Enabled            bool     `json:"enabled"`              // 是否启用
+	DedupWindowMinutes int      `json:"dedup_window_minutes"` // 该数据源专属去重窗口 (分钟)
+	FingerprintFields  []string `json:"fingerprint_fields"`   // 该数据源专属指纹字段
+	IgnoredLabels      []string `json:"ignored_labels"`       // 该数据源专属忽略标签
+	Description        string   `json:"description"`          // 场景说明
+}
+
+// AggregatorConfig 告警治理与聚合引擎配置 (纯三组专表规则驱动)
 type AggregatorConfig struct {
-	DedupWindowMinutes int               `json:"dedup_window_minutes"` // 相同告警去重抑制窗口 (分钟)，默认 3
-	GroupWindowMinutes int               `json:"group_window_minutes"` // 关联告警聚合成 Incident 的时间窗口 (分钟)，默认 5
-	FingerprintFields  []string          `json:"fingerprint_fields"`   // 参与计算指纹的核心字段 (如 source, name, entity_uri, severity)
-	IgnoredLabels      []string          `json:"ignored_labels"`       // 计算指纹时忽略的跳变标签 (如 timestamp, value, pid)
-	FilterRules        []FilterRule      `json:"filter_rules"`         // 前置过滤与静默黑名单规则集
-	Rules              []CorrelationRule `json:"rules"`                // 自定义场景关联收敛规则集
-	MaxAlerts          int               `json:"max_alerts"`           // 内存中最多保留的历史告警条数，默认 2000
+	ProviderDedupRules []ProviderDedupRule `json:"provider_dedup_rules"` // 数据源专属去重与指纹策略集 (alert_dedup_rules)
+	FilterRules        []FilterRule        `json:"filter_rules"`         // 前置过滤与静默黑名单规则集 (alert_filter_rules)
+	Rules              []CorrelationRule   `json:"rules"`                // 自定义场景关联收敛规则集 (alert_correlation_rules)
 }
 
 // DefaultAggregatorConfig 默认配置
 func DefaultAggregatorConfig() AggregatorConfig {
 	return AggregatorConfig{
-		DedupWindowMinutes: 3,
-		GroupWindowMinutes: 5,
-		FingerprintFields:  []string{"source", "name", "entity_uri"},
-		IgnoredLabels:      []string{"timestamp", "time", "count", "description", "value", "temp", "pid"},
+		ProviderDedupRules: []ProviderDedupRule{},
 		FilterRules: []FilterRule{
 			{
 				ID:          "filter-test-env",
@@ -135,7 +145,6 @@ func DefaultAggregatorConfig() AggregatorConfig {
 				Description:   "针对同一网络切片的多项 SLA 指标越限告警，自动聚合至对应业务切片事件 (15分钟长窗口)",
 			},
 		},
-		MaxAlerts: 2000,
 	}
 }
 

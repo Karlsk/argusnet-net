@@ -14,13 +14,13 @@ func NewAlertNormalizer() *AlertNormalizer {
 	return &AlertNormalizer{}
 }
 
-// Normalize 将单条 RawAlert 转换为 NormalizedAlert。
+// Normalize 将单条 RawAlert 转换为 NormalizedAlert (使用默认指纹配置)。
 func (n *AlertNormalizer) Normalize(raw RawAlert) *NormalizedAlert {
-	return n.NormalizeWithConfig(raw, DefaultAggregatorConfig())
+	return n.NormalizeWithDedupRule(raw, nil)
 }
 
-// NormalizeWithConfig 使用特定治理配置将单条 RawAlert 转换为 NormalizedAlert。
-func (n *AlertNormalizer) NormalizeWithConfig(raw RawAlert, cfg AggregatorConfig) *NormalizedAlert {
+// NormalizeWithDedupRule 使用数据源专属去重规则 (若为空则采用默认指纹维度) 将单条 RawAlert 转换为 NormalizedAlert。
+func (n *AlertNormalizer) NormalizeWithDedupRule(raw RawAlert, dedupRule *ProviderDedupRule) *NormalizedAlert {
 	now := time.Now()
 	startedAt := raw.StartedAt
 	if startedAt.IsZero() {
@@ -33,26 +33,40 @@ func (n *AlertNormalizer) NormalizeWithConfig(raw RawAlert, cfg AggregatorConfig
 		severity = SeverityWarning
 	}
 
+	fingerprintFields := []string{"source", "name", "entity_uri"}
+	ignoredLabels := []string{"timestamp", "time", "count", "description", "value", "temp", "pid"}
+
+	if dedupRule != nil {
+		if len(dedupRule.FingerprintFields) > 0 {
+			fingerprintFields = dedupRule.FingerprintFields
+		}
+		if len(dedupRule.IgnoredLabels) > 0 {
+			ignoredLabels = dedupRule.IgnoredLabels
+		}
+	}
+
 	fingerprint := CalculateFingerprintWithConfig(
 		raw.Source, raw.Name, entityURI, string(severity),
 		raw.Labels,
-		cfg.FingerprintFields,
-		cfg.IgnoredLabels,
+		fingerprintFields,
+		ignoredLabels,
 	)
 
 	return &NormalizedAlert{
-		Fingerprint: fingerprint,
-		EntityURI:   entityURI,
-		EntityType:  entityType,
-		Source:      raw.Source,
-		Name:        raw.Name,
-		Severity:    severity,
-		StartedAt:   startedAt,
-		LastSeenAt:  startedAt,
-		Count:       1,
-		FlapCount:   0,
-		Labels:      raw.Labels,
-		Description: raw.Description,
+		Fingerprint:  fingerprint,
+		ProviderID:   raw.ProviderID,
+		ProviderName: raw.ProviderName,
+		EntityURI:    entityURI,
+		EntityType:   entityType,
+		Source:       raw.Source,
+		Name:         raw.Name,
+		Severity:     severity,
+		StartedAt:    startedAt,
+		LastSeenAt:   startedAt,
+		Count:        1,
+		FlapCount:    0,
+		Labels:       raw.Labels,
+		Description:  raw.Description,
 	}
 }
 

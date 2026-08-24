@@ -76,11 +76,15 @@ func TestMemAlertRepository(t *testing.T) {
 
 	// 5. 保存与获取配置
 	cfg := alert.AggregatorConfig{
-		DedupWindowMinutes: 8,
-		GroupWindowMinutes: 12,
-		FingerprintFields:  []string{"source", "name", "entity_uri"},
-		IgnoredLabels:      []string{"timestamp", "temp"},
-		MaxAlerts:          1500,
+		ProviderDedupRules: []alert.ProviderDedupRule{
+			{
+				ID:                 "pdedup-unit-test",
+				ProviderID:         "prov-snmp-01",
+				Enabled:            true,
+				DedupWindowMinutes: 8,
+				FingerprintFields:  []string{"source", "name", "entity_uri"},
+			},
+		},
 	}
 	err = repo.SaveGovernanceConfig(ctx, cfg)
 	require.NoError(t, err)
@@ -88,6 +92,6 @@ func TestMemAlertRepository(t *testing.T) {
 	savedCfg, err := repo.GetGovernanceConfig(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, savedCfg)
-	assert.Equal(t, 8, savedCfg.DedupWindowMinutes)
-	assert.Equal(t, 12, savedCfg.GroupWindowMinutes)
+	assert.Len(t, savedCfg.ProviderDedupRules, 1)
+	assert.Equal(t, 8, savedCfg.ProviderDedupRules[0].DedupWindowMinutes)
 }

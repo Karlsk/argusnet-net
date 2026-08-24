@@ -4,6 +4,8 @@ export type Severity = 'critical' | 'major' | 'minor' | 'warning' | 'info';
 export type IncidentStatus = 'open' | 'analyzing' | 'mitigating' | 'resolved';
 
 export interface RawAlert {
+  provider_id?: string;
+  provider_name?: string;
   source: string;
   name: string;
   severity: Severity;
@@ -16,6 +18,8 @@ export interface RawAlert {
 
 export interface NormalizedAlert {
   fingerprint: string;
+  provider_id?: string;
+  provider_name?: string;
   entity_uri: string;
   entity_type: string;
   source: string;
@@ -47,6 +51,7 @@ export interface FilterRule {
   id: string;
   name: string;
   enabled: boolean;
+  provider_ids?: string[];
   sources?: string[];
   alert_names?: string[];
   severities?: Severity[];
@@ -60,20 +65,27 @@ export interface CorrelationRule {
   id: string;
   name: string;
   enabled: boolean;
+  provider_ids?: string[];
   alert_names: string[];
   group_by: 'device' | 'interface' | 'slice' | 'topology';
   window_minutes?: number;
   description: string;
 }
 
-export interface AlertGovernanceConfig {
+export interface ProviderDedupRule {
+  id: string;
+  provider_id: string;
+  enabled: boolean;
   dedup_window_minutes: number;
-  group_window_minutes: number;
   fingerprint_fields: string[];
-  ignored_labels: string[];
+  ignored_labels?: string[];
+  description?: string;
+}
+
+export interface AlertGovernanceConfig {
+  provider_dedup_rules?: ProviderDedupRule[];
   filter_rules?: FilterRule[];
   rules?: CorrelationRule[];
-  max_alerts: number;
 }
 
 /** 获取告警去重与治理规则配置 — GET /api/v1/alerts/config */

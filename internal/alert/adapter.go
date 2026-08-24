@@ -137,15 +137,15 @@ func convertMapToRawAlert(m map[string]any) (RawAlert, error) {
 		}
 	}
 
-	// 6. 发生时间 (StartedAt)
+	// 6. 发生时间 (StartedAt): 统一采用系统实时摄入时间，确保滑动窗口与去重基准绝对精准
 	alert.StartedAt = time.Now()
+
+	// 将上游原始发生时间保存在 Labels 中用于排查追溯
 	timeFields := []string{"originTime", "time", "started_at", "timestamp"}
 	for _, field := range timeFields {
 		if val, ok := m[field].(string); ok && strings.TrimSpace(val) != "" {
-			if t, err := parseTimeFlexible(val); err == nil {
-				alert.StartedAt = t
-				break
-			}
+			alert.Labels["origin_time"] = strings.TrimSpace(val)
+			break
 		}
 	}
 
