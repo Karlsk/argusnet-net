@@ -58,7 +58,7 @@ observability:
 # ==================== SOP 诊断与排障服务 ====================
 sop:
   enabled: true # 是否启用外部 SOP 排障服务调用 (false 时使用内置规则引擎)
-  base_url: "http://127.0.0.1:7801" # 外部 AIOps 诊断服务地址
+  base_url: "http://172.17.1.227:5173" # 外部 AIOps 诊断服务地址
   workflow_id: "nightgate_analysis"
   timeout_seconds: 120 # 诊断分析超时时间
   api_key: "" # 认证 Token (可选)

@@ -255,13 +255,13 @@ func (r *PGRCARepository) GetLatestCompletedReport(ctx context.Context, incident
 		_ = json.Unmarshal(impactRaw, &rep.ImpactScope)
 	}
 
-	// 查询对应的 steps
+	// 查询对应的 steps，过滤掉 running 态（服务中断导致的残留步骤）
 	stepsQuery := `
 		SELECT id, report_id, incident_id, step_index, node_id, node_name,
 		       node_type, exec_type, mcp_tool, llm_model, status,
 		       summary, details, logs, elapsed_ms, created_at
 		FROM rca_steps
-		WHERE report_id = $1
+		WHERE report_id = $1 AND status != 'running'
 		ORDER BY step_index ASC, id ASC`
 
 	rows, err := r.pool.Query(ctx, stepsQuery, rep.ID)
@@ -324,12 +324,13 @@ func (r *PGRCARepository) GetReportByID(ctx context.Context, reportID int64) (*R
 		_ = json.Unmarshal(impactRaw, &rep.ImpactScope)
 	}
 
+	// 过滤掉 running 态（服务中断导致的残留步骤）
 	stepsQuery := `
 		SELECT id, report_id, incident_id, step_index, node_id, node_name,
 		       node_type, exec_type, mcp_tool, llm_model, status,
 		       summary, details, logs, elapsed_ms, created_at
 		FROM rca_steps
-		WHERE report_id = $1
+		WHERE report_id = $1 AND status != 'running'
 		ORDER BY step_index ASC, id ASC`
 
 	rows, err := r.pool.Query(ctx, stepsQuery, rep.ID)
@@ -370,7 +371,7 @@ func (r *PGRCARepository) ListReportsByIncident(ctx context.Context, incidentID 
 		       title, conclusion, confidence, impact_scope, mitigation_action,
 		       status, duration_ms, created_at, completed_at
 		FROM rca_reports
-		WHERE incident_id = $1
+		WHERE incident_id = $1 AND status = 'completed'
 		ORDER BY created_at DESC`
 
 	rows, err := r.pool.Query(ctx, query, incidentID)
@@ -465,7 +466,13 @@ func (m *MemRCARepository) GetReportByID(_ context.Context, reportID int64) (*RC
 	if !ok {
 		return nil, nil, ErrRCAReportNotFound
 	}
-	steps := m.steps[reportID]
+	// 过滤掉 running 态的残留步骤
+	var steps []*RCAStepRecord
+	for _, s := range m.steps[reportID] {
+		if s.Status != "running" {
+			steps = append(steps, s)
+		}
+	}
 	return r, steps, nil
 }
 
@@ -484,7 +491,13 @@ func (m *MemRCARepository) GetLatestCompletedReport(_ context.Context, incidentI
 	if latest == nil {
 		return nil, nil, nil
 	}
-	steps := m.steps[latest.ID]
+	// 过滤掉 running 态的残留步骤
+	var steps []*RCAStepRecord
+	for _, s := range m.steps[latest.ID] {
+		if s.Status != "running" {
+			steps = append(steps, s)
+		}
+	}
 	return latest, steps, nil
 }
 
@@ -494,7 +507,7 @@ func (m *MemRCARepository) ListReportsByIncident(_ context.Context, incidentID s
 
 	var list []*RCAReportRecord
 	for _, r := range m.reports {
-		if r.IncidentID == incidentID {
+		if r.IncidentID == incidentID && r.Status == "completed" {
 			list = append(list, r)
 		}
 	}

@@ -21,10 +21,11 @@ const (
 type RCANodeStatus string
 
 const (
-	NodeStatusWaiting RCANodeStatus = "waiting"
-	NodeStatusRunning RCANodeStatus = "running"
-	NodeStatusSuccess RCANodeStatus = "success"
-	NodeStatusFailed  RCANodeStatus = "failed"
+	NodeStatusWaiting  RCANodeStatus = "waiting"
+	NodeStatusRunning  RCANodeStatus = "running"
+	NodeStatusSuccess  RCANodeStatus = "success" // deprecated, use NodeStatusCompleted
+	NodeStatusCompleted RCANodeStatus = "completed"
+	NodeStatusFailed   RCANodeStatus = "failed"
 )
 
 // RCASOPNode 单个 SOP 节点的执行结果定义
@@ -100,6 +101,7 @@ type XWRCASubmitResponse struct {
 
 // XWRCAStepPayload SSE event: step 载荷
 type XWRCAStepPayload struct {
+	StepID     string `json:"step_id"`
 	NodeName   string `json:"node_name"`
 	NodeType   string `json:"node_type"`
 	ExecType   string `json:"exec_type"`
@@ -109,6 +111,8 @@ type XWRCAStepPayload struct {
 	StepResult string `json:"step_result"`
 	NextStep   string `json:"next_step"`
 	Error      any    `json:"error"`
+	// 新增字段：步骤状态（running|completed|failed）
+	Status     string `json:"status"`
 }
 
 // XWRCAResultPayload SSE event: result 载荷
@@ -117,4 +121,20 @@ type XWRCAResultPayload struct {
 	FinalConclusion string              `json:"final_conclusion"`
 	TotalCircles    int                 `json:"total_circles"`
 	Steps           []*XWRCAStepPayload `json:"steps"`
+}
+
+// XWRCAStatusResponse 查询 GET /api/v1/xw-rca/task/{id}/status 的响应
+type XWRCAStatusResponse struct {
+	Code int `json:"code"`
+	Data struct {
+		TaskID     string              `json:"task_id"`
+		WorkflowID string              `json:"workflow_id"`
+		Status     string              `json:"status"` // "running" | "completed" | "failed"
+		CreateTime string              `json:"create_time"`
+		StepCount  int                 `json:"step_count"`
+		Steps      []*XWRCAStepPayload `json:"steps"`
+		Result     *XWRCAResultPayload `json:"result"`
+		Error      any                 `json:"error"`
+	} `json:"data"`
+	Msg any `json:"msg"`
 }

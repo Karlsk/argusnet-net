@@ -102,7 +102,7 @@ export default function AppLayout() {
       setHealthy(ok);
     };
     poll();
-    const timer = setInterval(poll, 15000);
+    const timer = setInterval(poll, 60000);
     return () => clearInterval(timer);
   }, []);
 

@@ -11,6 +11,7 @@ import {
   Row,
   Col,
   Select,
+  Popconfirm,
   message,
 } from 'antd';
 import {
@@ -41,6 +42,17 @@ import {
 } from '../../api/alert';
 
 const { Text, Paragraph } = Typography;
+
+function AnimatedDots() {
+  const [count, setCount] = useState(1);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCount((c) => (c % 3) + 1);
+    }, 450);
+    return () => clearInterval(timer);
+  }, []);
+  return <span style={{ display: 'inline-block', width: 14, textAlign: 'left' }}>{'.'.repeat(count)}</span>;
+}
 
 interface RCAModalProps {
   open: boolean;
@@ -99,10 +111,10 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   };
 
   // 切换到查看某个历史版本
-  const handleSelectHistoryReport = async (reportId: number) => {
+  const handleSelectHistoryReport = async (reportId: number, keepLive = false) => {
     if (!incident) return;
     try {
-      setSelectedReportId(reportId);
+      setSelectedReportId(keepLive ? 'live' : reportId);
       const detail = await fetchRCAReportDetail(reportId);
       setResult(detail.result);
       setNodes(detail.nodes);
@@ -144,11 +156,45 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
       case 'running':
         return <LoadingOutlined style={{ color: '#1677ff', fontSize: 14 }} />;
       case 'success':
+      case 'completed': // treat completed as success
         return <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 14 }} />;
       case 'failed':
         return <CloseCircleOutlined style={{ color: '#ff4d4f', fontSize: 14 }} />;
       default:
         return <ClockCircleOutlined style={{ color: 'var(--text-secondary)', fontSize: 14 }} />;
+    }
+  };
+
+  const getNodeSummaryText = (node: RCASOPNode) => {
+    if (node.summary && node.summary.trim()) {
+      return node.summary;
+    }
+    switch (node.status) {
+      case 'running':
+        return '正在执行诊断...';
+      case 'waiting':
+        return '等待执行...';
+      case 'failed':
+        return '诊断异常或失败';
+      case 'success':
+      case 'completed': // completed 与 success 同义
+        return '诊断执行完成';
+      default:
+        return '诊断执行完成';
+    }
+  };
+
+  const getNodeStatusLabel = (status: RCASOPNode['status']) => {
+    switch (status) {
+      case 'running':
+        return '正在执行';
+      case 'success':
+      case 'completed': // completed 与 success 同义
+        return '执行完成';
+      case 'failed':
+        return '执行失败';
+      default:
+        return '等待中';
     }
   };
 
@@ -194,7 +240,10 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                   value={selectedReportId}
                   onChange={(val) => {
                     if (val === 'live') {
-                      startAnalysis(false);
+                      // 直接加载最新一条历史报告，而非重新发起分析（避免数据不一致）
+                      if (historyReports.length > 0) {
+                        handleSelectHistoryReport(historyReports[0].id, true);
+                      }
                     } else {
                       handleSelectHistoryReport(Number(val));
                     }
@@ -232,41 +281,59 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
               }
             />
             <Tag color="default">已执行 {nodes.length} 个 SOP 节点</Tag>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              onClick={() => startAnalysis(true)}
-              loading={analyzing}
+            <Popconfirm
+              title="确认重新排查"
+              description="将重新发起一次完整的 RCA 分析，当前进行中的排查过程将被放弃，是否继续？"
+              onConfirm={() => startAnalysis(true)}
+              okText="确认"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
             >
-              重新排查
-            </Button>
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={analyzing}
+              >
+                重新排查
+              </Button>
+            </Popconfirm>
           </Space>
         </div>
       }
       onCancel={onClose}
       width={1180}
       footer={[
-        <Button key="reanalyze" icon={<ReloadOutlined />} onClick={() => startAnalysis(true)} loading={analyzing}>
-          重新排查
-        </Button>,
+        // <Popconfirm
+        //   key="reanalyze"
+        //   title="确认重新排查"
+        //   description="将重新发起一次完整的 RCA 分析，当前进行中的排查过程将被放弃，是否继续？"
+        //   onConfirm={() => startAnalysis(true)}
+        //   okText="确认"
+        //   cancelText="取消"
+        //   okButtonProps={{ danger: true }}
+        // >
+        //   <Button icon={<ReloadOutlined />} loading={analyzing}>
+        //     重新排查
+        //   </Button>
+        // </Popconfirm>,
         <Button key="close" onClick={onClose}>
           关闭
         </Button>,
-        result && (
-          <Button
-            key="mitigate"
-            type="primary"
-            icon={<SendOutlined />}
-            loading={executingMitigation}
-            onClick={handleExecuteMitigation}
-            style={{
-              background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)',
-              borderColor: '#1677ff',
-            }}
-          >
-            一键执行推荐自愈预案
-          </Button>
-        ),
+        // result && (
+        //   <Button
+        //     key="mitigate"
+        //     type="primary"
+        //     icon={<SendOutlined />}
+        //     loading={executingMitigation}
+        //     onClick={handleExecuteMitigation}
+        //     style={{
+        //       background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)',
+        //       borderColor: '#1677ff',
+        //     }}
+        //   >
+        //     一键执行推荐自愈预案
+        //   </Button>
+        // ),
       ]}
       style={{ top: 20 }}
     >
@@ -371,13 +438,28 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                       whiteSpace: 'nowrap',
                       lineHeight: '1.4',
                     }}
-                    title={node.summary}
+                    title={node.summary || getNodeSummaryText(node)}
                   >
-                    {node.summary || '正在执行诊断...'}
+                    {node.summary && node.summary.trim() ? (
+                      node.summary
+                    ) : node.status === 'running' ? (
+                      null  // 状态行已有"正在执行..."动画，摘要行不重复
+                    ) : (
+                      getNodeSummaryText(node)
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-secondary)' }}>
-                    <span>{node.status === 'running' ? '正在执行' : '执行完成'}</span>
+                    <span>
+                      {node.status === 'running' ? (
+                        <span style={{ color: '#1677ff' }}>
+                          正在执行
+                          <AnimatedDots />
+                        </span>
+                      ) : (
+                        getNodeStatusLabel(node.status)
+                      )}
+                    </span>
                     {node.duration_ms ? <span>{node.duration_ms} ms</span> : null}
                   </div>
                 </div>
@@ -402,7 +484,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
             {activeNode ? (
               <>
                 {/* 节点标题栏 */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 12, transition: 'all 0.3s ease' }}>
                   <div>
                     <Space size="small">
                       <Tag color={getCategoryColor(activeNode.category)} style={{ fontSize: 12 }}>
@@ -419,7 +501,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
 
                   <Space>
                     {activeNode.status === 'running' && <Tag color="processing">正在执行</Tag>}
-                    {activeNode.status === 'success' && <Tag color="success">执行成功</Tag>}
+                    {(activeNode.status === 'success' || activeNode.status === 'completed') && <Tag color="success">执行成功</Tag>}
                     {activeNode.duration_ms && (
                       <Tag icon={<ClockCircleOutlined />} color="default">
                         耗时 {activeNode.duration_ms} ms

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Card,
   Table,
@@ -13,6 +13,9 @@ import {
   Popconfirm,
   Select,
   Modal,
+  Input,
+  DatePicker,
+  Tooltip,
 } from 'antd';
 import {
   FireOutlined,
@@ -22,7 +25,11 @@ import {
   ExclamationCircleOutlined,
   AimOutlined,
   ClockCircleOutlined,
+  SearchOutlined,
+  ClearOutlined,
+  FilterOutlined,
 } from '@ant-design/icons';
+import type { Dayjs } from 'dayjs';
 import {
   fetchIncidents,
   resolveIncident,
@@ -52,7 +59,12 @@ function formatDateTime(dateStr?: string): string {
 export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(false);
+
+  // 多维度过滤条件状态
+  const [searchKeyword, setSearchKeyword] = useState<string>('');
+  const [severityFilter, setSeverityFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [timeRange, setTimeRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   // RCA 模态窗状态
   const [rcaOpen, setRcaOpen] = useState(false);
@@ -101,7 +113,8 @@ export default function Incidents() {
   const loadIncidents = async () => {
     setLoading(true);
     try {
-      const data = await fetchIncidents(50, statusFilter || undefined);
+      // 获取全量事件供前端多维极速检索
+      const data = await fetchIncidents(100);
       setIncidents(data);
     } catch (err: unknown) {
       message.error(`加载聚合事件失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -112,8 +125,7 @@ export default function Incidents() {
 
   useEffect(() => {
     loadIncidents();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+  }, []);
 
   const handleResolveIncident = async (id: string) => {
     try {
@@ -125,7 +137,56 @@ export default function Incidents() {
     }
   };
 
-  // 统计指标
+  const handleResetFilters = () => {
+    setSearchKeyword('');
+    setSeverityFilter('');
+    setStatusFilter('');
+    setTimeRange(null);
+  };
+
+  // 前端多维联合过滤
+  const filteredIncidents = useMemo(() => {
+    return incidents.filter((inc) => {
+      // 1. 状态过滤
+      if (statusFilter && inc.status !== statusFilter) {
+        return false;
+      }
+      // 2. 严重级别过滤
+      if (severityFilter && inc.severity !== severityFilter) {
+        return false;
+      }
+      // 3. 关键字/实体搜索 (标题、PrimaryURI、AffectedURIs、ID、内部告警名)
+      if (searchKeyword.trim()) {
+        const kw = searchKeyword.trim().toLowerCase();
+        const matchTitle = inc.title?.toLowerCase().includes(kw);
+        const matchPrimary = inc.primary_uri?.toLowerCase().includes(kw);
+        const matchID = inc.id?.toLowerCase().includes(kw);
+        const matchAffected = inc.affected_uris?.some((uri) => uri.toLowerCase().includes(kw));
+        const matchAlertName = inc.alerts?.some((a) => a.name?.toLowerCase().includes(kw));
+        if (!matchTitle && !matchPrimary && !matchID && !matchAffected && !matchAlertName) {
+          return false;
+        }
+      }
+      // 4. 时间范围过滤 (创建时间或最近更新时间在区间内)
+      if (timeRange && timeRange[0] && timeRange[1]) {
+        const startTime = timeRange[0].valueOf();
+        const endTime = timeRange[1].valueOf();
+        const incCreatedAt = new Date(inc.created_at).getTime();
+        const incUpdatedAt = new Date(inc.updated_at).getTime();
+        const inRange =
+          (incCreatedAt >= startTime && incCreatedAt <= endTime) ||
+          (incUpdatedAt >= startTime && incUpdatedAt <= endTime);
+        if (!inRange) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [incidents, statusFilter, severityFilter, searchKeyword, timeRange]);
+
+  const hasActiveFilters = Boolean(searchKeyword || severityFilter || statusFilter || timeRange);
+
+  // 全局统计指标
   const activeIncidentsCount = incidents.filter((i) => i.status !== 'resolved').length;
   const totalAlertsCount = incidents.reduce((acc, cur) => acc + (cur.alerts ? cur.alerts.length : 0), 0);
   const totalRawCount = incidents.reduce(
@@ -206,7 +267,7 @@ export default function Incidents() {
       },
     },
     {
-      title: '最近更新',
+      title: '最近更新时间',
       dataIndex: 'updated_at',
       key: 'updated_at',
       width: 170,
@@ -333,43 +394,119 @@ export default function Incidents() {
           </Col>
         </Row>
 
-        {/* 聚合事件列表 */}
+        {/* 聚合事件列表与多维检索栏 */}
         <Card
           bordered={false}
-          style={{ background: 'transparent' }}
+          style={{ background: 'var(--bg-elevated, #141414)', borderRadius: 8 }}
           title={
             <Space>
               <ExclamationCircleOutlined style={{ color: 'var(--color-primary, #1677ff)' }} />
               <span style={{ color: 'var(--text-primary)' }}>网络运维事件列表</span>
-            </Space>
-          }
-          extra={
-            <Space>
-              <Select
-                value={statusFilter}
-                onChange={setStatusFilter}
-                style={{ width: 140 }}
-                size="small"
-                options={[
-                  { label: '全部状态', value: '' },
-                  { label: '仅活动 (Open)', value: 'open' },
-                  { label: '已解决 (Resolved)', value: 'resolved' },
-                ]}
-              />
-              <Button icon={<ReloadOutlined />} onClick={loadIncidents} loading={loading} size="small">
-                刷新
-              </Button>
+              {hasActiveFilters && (
+                <Tag color="geekblue" style={{ marginLeft: 8 }}>
+                  已过滤: 显示 {filteredIncidents.length} / 共 {incidents.length} 项
+                </Tag>
+              )}
             </Space>
           }
         >
+          {/* 顶栏多维检索筛选器 */}
+          <div
+            style={{
+              padding: '12px 16px',
+              marginBottom: 16,
+              background: 'rgba(255, 255, 255, 0.02)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 8,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 12,
+              alignItems: 'center',
+            }}
+          >
+            {/* 关键词/实体搜索 */}
+            <Input
+              placeholder="搜索事件标题 / 核心实体 URI / ID"
+              prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              style={{ width: 280 }}
+              allowClear
+            />
+
+            {/* 严重级别过滤 */}
+            <Select
+              value={severityFilter}
+              onChange={setSeverityFilter}
+              style={{ width: 145 }}
+              placeholder="全部严重级别"
+              options={[
+                { label: '全部严重级别', value: '' },
+                { label: '🔴 紧急 (Critical)', value: 'critical' },
+                { label: '🟠 高危 (Major)', value: 'major' },
+                { label: '🟡 中危 (Minor)', value: 'minor' },
+                { label: '🔵 警告 (Warning)', value: 'warning' },
+                { label: '⚪ 信息 (Info)', value: 'info' },
+              ]}
+            />
+
+            {/* 状态过滤 */}
+            <Select
+              value={statusFilter}
+              onChange={setStatusFilter}
+              style={{ width: 135 }}
+              placeholder="全部状态"
+              options={[
+                { label: '全部状态', value: '' },
+                { label: '🔴 未恢复 (Open)', value: 'open' },
+                { label: '🟡 分析中 (Analyzing)', value: 'analyzing' },
+                { label: '⚪ 已恢复 (Resolved)', value: 'resolved' },
+              ]}
+            />
+
+            {/* 时间范围过滤 */}
+            <DatePicker.RangePicker
+              showTime
+              format="YYYY-MM-DD HH:mm:ss"
+              value={timeRange}
+              onChange={(dates) => setTimeRange(dates as [Dayjs | null, Dayjs | null] | null)}
+              placeholder={['发生/更新时间 (起)', '发生/更新时间 (止)']}
+              style={{ width: 340 }}
+            />
+
+            {/* 重置筛选 */}
+            {hasActiveFilters && (
+              <Button icon={<ClearOutlined />} onClick={handleResetFilters}>
+                重置
+              </Button>
+            )}
+
+            {/* 靠右对齐的纯图标刷新按钮 */}
+            <div style={{ marginLeft: 'auto' }}>
+              <Tooltip title="刷新事件列表">
+                <Button
+                  icon={<ReloadOutlined />}
+                  onClick={loadIncidents}
+                  loading={loading}
+                />
+              </Tooltip>
+            </div>
+          </div>
+
           <Table
-            dataSource={incidents}
+            dataSource={filteredIncidents}
             columns={columns}
             rowKey="id"
             loading={loading}
-            pagination={{ pageSize: 10 }}
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50', '100'],
+              showTotal: (total) => `共 ${total} 个事件`,
+            }}
             size="middle"
             style={{ background: 'transparent' }}
+            locale={{ emptyText: hasActiveFilters ? '未找到符合筛选条件的运维事件' : '暂无聚合运维事件' }}
             expandable={{
               expandedRowRender: (record: Incident) => (
                 <div

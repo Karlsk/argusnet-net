@@ -14,11 +14,37 @@ import (
 
 	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/api/handlers"
-	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/sop"
 )
+
+type mockSOPClient struct{}
+
+func (m *mockSOPClient) ExecuteAnalyzeStream(ctx context.Context, req sop.SOPAnalyzeRequest, onEvent func(sop.SOPStreamEvent)) error {
+	nodes := []*sop.RCASOPNode{
+		{ID: "node-1", Name: "拓扑分析", Category: "topology", Status: sop.NodeStatusSuccess, Summary: "拓扑正常"},
+		{ID: "node-2", Name: "遥测分析", Category: "telemetry", Status: sop.NodeStatusSuccess, Summary: "遥测完成"},
+		{ID: "node-3", Name: "协议分析", Category: "protocol", Status: sop.NodeStatusSuccess, Summary: "协议完成"},
+	}
+	for _, n := range nodes {
+		onEvent(sop.SOPStreamEvent{Type: sop.EventNodeComplete, Node: n, TimestampMs: time.Now().UnixMilli()})
+	}
+	onEvent(sop.SOPStreamEvent{
+		Type: sop.EventRCAFinished,
+		Result: &sop.RCAResult{
+			IncidentID:    req.IncidentID,
+			RootCauseURI:  req.PrimaryURI,
+			RootCauseType: "LinkFault",
+			Title:         "链路中断",
+			Confidence:    95,
+			Nodes:         nodes,
+			CompletedAt:   time.Now(),
+		},
+		TimestampMs: time.Now().UnixMilli(),
+	})
+	return nil
+}
 
 func setupRCARouter() (*gin.Engine, *repository.MemAlertRepository, *repository.MemRCARepository) {
 	gin.SetMode(gin.TestMode)
@@ -26,11 +52,7 @@ func setupRCARouter() (*gin.Engine, *repository.MemAlertRepository, *repository.
 
 	alertRepo := repository.NewMemAlertRepository()
 	rcaRepo := repository.NewMemRCARepository()
-	cfg := config.SOPConfig{
-		Enabled:        false, // 使用本地确定性 fallback
-		TimeoutSeconds: 5,
-	}
-	sopClient := sop.NewHTTPClient(cfg)
+	sopClient := &mockSOPClient{}
 	rcaSvc := service.NewRCAService(alertRepo, rcaRepo, sopClient)
 	h := handlers.NewRCAHandler(rcaSvc)
 
@@ -78,5 +100,5 @@ func TestRCAHandler_StreamAnalyze(t *testing.T) {
 			eventCount++
 		}
 	}
-	assert.GreaterOrEqual(t, eventCount, 5) // 至少包含了多个节点的推进事件
+	assert.GreaterOrEqual(t, eventCount, 4) // 包含多个节点的推进事件与完成事件
 }

@@ -65,8 +65,21 @@ func (s *RCAService) AnalyzeIncidentStream(
 		return alert.ErrIncidentNotFound
 	}
 
-	// 2. 如果非强制刷新，优先检查是否已有历史已完成的 RCA 报告与链路步骤（实现秒开缓存）
-	if !force && s.rcaRepo != nil {
+	// 2. 非强制刷新时：先检查内存中是否有正在运行的后台任务（优先级高于 DB 缓存）。
+	//    场景：用户在本次分析进行中刷新页面，重连后应续接正在运行的任务，而非展示上一次的旧完成报告。
+	hasActiveTask := false
+	if !force {
+		s.tasksMu.Lock()
+		if et, ok := s.tasks[inc.ID]; ok {
+			et.mu.RLock()
+			hasActiveTask = !et.isDone
+			et.mu.RUnlock()
+		}
+		s.tasksMu.Unlock()
+	}
+
+	// 3. 无运行中任务时，才查 DB 缓存（秒开回放上次完成的报告）
+	if !force && !hasActiveTask && s.rcaRepo != nil {
 		cachedReport, cachedSteps, err := s.rcaRepo.GetLatestCompletedReport(ctx, incidentID)
 		if err == nil && cachedReport != nil {
 			slog.Info("replay cached completed RCA report from database",
@@ -123,7 +136,7 @@ func (s *RCAService) AnalyzeIncidentStream(
 		}
 	}
 
-	// 3. 检查当前是否已有正在后台执行的任务
+	// 4. 检查当前是否已有正在后台执行的任务，或创建新任务
 	task := s.getOrCreateTask(inc, force)
 
 	// 4. 注册当前客户端 listener 并补发历史已完成的 steps
@@ -273,13 +286,24 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 		defer task.mu.Unlock()
 
 		switch event.Type {
+		// case sop.EventNodeStart:
+		// 	// 将 running 态节点 upsert 进 task.nodes，使新连接客户端补发时能看到正在执行的步骤
+		// 	if event.Node != nil {
+		// 		upsertNode(task, event.Node)
+		// 	}
+
 		case sop.EventNodeComplete:
 			if event.Node != nil {
-				stepIndex++
-				task.nodes = append(task.nodes, event.Node)
+				// upsert：若已有同 ID 的 running 节点，替换为 complete 版本
+				if !upsertNode(task, event.Node) {
+					stepIndex++
+				}
 
-				// 实时落库 rca_steps
-				if s.rcaRepo != nil && task.reportID > 0 {
+				// 实时落库 rca_steps：仅写 completed/success 态节点，跳过 running 中间态。
+				// client.go 对同一个 step 会先后触发 running + completed 两次 EventNodeComplete，
+				// 内存层 upsertNode 已去重，但 SaveStep 是纯 INSERT，若不过滤会写两条重复记录。
+				if s.rcaRepo != nil && task.reportID > 0 &&
+					event.Node.Status != sop.NodeStatusRunning {
 					stepRec := &repository.RCAStepRecord{
 						ReportID:   task.reportID,
 						IncidentID: inc.ID,
@@ -304,6 +328,9 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 			if event.Result != nil {
 				task.result = event.Result
 				task.isDone = true
+
+				// Log the final RCA result for debugging
+				slog.Info("RCA finished", "incident_id", inc.ID, "result", event.Result)
 
 				// 最终完成：落库更新 rca_reports 为 completed
 				if s.rcaRepo != nil && task.reportID > 0 {
@@ -372,6 +399,22 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 			}
 		}
 		task.mu.Unlock()
+
+		// 无论是超时、网络断开还是其他错误，确保 DB 中的 report 状态从 running 收敛到 failed，
+		// 避免报告长期停留在 running 状态而无法被清理或重新触发。
+		// 注意：若 onEvent(EventError) 路径已先将状态更新为 failed，UpdateReport 是幂等的，不影响正确性。
+		if s.rcaRepo != nil && task.reportID > 0 {
+			slog.Warn("background RCA task failed, marking report as failed in database",
+				"incident_id", inc.ID,
+				"report_id", task.reportID,
+				"error", err,
+			)
+			_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+				ID:         task.reportID,
+				IncidentID: inc.ID,
+				Status:     "failed",
+			})
+		}
 	}
 
 	// 任务完成后，保留 10 秒后从内存任务表清理（数据库已有完整持久化）
@@ -382,6 +425,22 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 		}
 		s.tasksMu.Unlock()
 	})
+}
+
+// upsertNode 将 node 插入或替换 task.nodes 中同 ID 的节点。
+// 返回 true 表示执行了替换（节点已存在），false 表示新增。
+// 调用方须持有 task.mu 写锁。
+func upsertNode(task *rcaActiveTask, node *sop.RCASOPNode) bool {
+	for i, n := range task.nodes {
+		if n.ID == node.ID && n.Status == sop.NodeStatusRunning {
+			// Replace the running node with the completed one
+			task.nodes[i] = node
+			return true
+		}
+	}
+	// No running node found, append as new
+	task.nodes = append(task.nodes, node)
+	return false
 }
 
 // ListIncidentReports 获取指定事件的全部历史排障诊断版本列表
@@ -437,4 +496,3 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 
 	return result, nodes, nil
 }
-

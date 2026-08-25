@@ -10,52 +10,35 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/sop"
 )
 
-func TestHTTPClient_LocalFallback(t *testing.T) {
-	// 配置不可达的 BaseURL，验证自动 fallback 到本地确定性 SOP 引擎
-	cfg := config.SOPConfig{
+func TestHTTPClient_ErrorHandling(t *testing.T) {
+	// 1. 测试服务禁用时返回明确错误
+	cfgDisabled := config.SOPConfig{
+		Enabled: false,
+	}
+	clientDisabled := sop.NewHTTPClient(cfgDisabled)
+	req := sop.SOPAnalyzeRequest{
+		IncidentID: "inc-test-1",
+		Title:      "Test LinkDown Storm",
+		PrimaryURI: "interface:pe-01:ge-0-0-1",
+	}
+	err := clientDisabled.ExecuteAnalyzeStream(context.Background(), req, func(e sop.SOPStreamEvent) {})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "disabled")
+
+	// 2. 测试配置不可达的 BaseURL 时，原样返回网络错误而不是静默掩盖
+	cfgUnreachable := config.SOPConfig{
 		Enabled:        true,
 		BaseURL:        "http://127.0.0.1:54321",
 		TimeoutSeconds: 1,
 	}
-	client := sop.NewHTTPClient(cfg)
-
-	req := sop.SOPAnalyzeRequest{
-		IncidentID:   "inc-test-1",
-		Title:        "Test LinkDown Storm",
-		Severity:     "critical",
-		PrimaryURI:   "interface:pe-01:ge-0-0-1",
-		AffectedURIs: []string{"interface:pe-01:ge-0-0-1", "device:pe-01"},
-		Alerts: []*alert.NormalizedAlert{
-			{
-				Name:      "LinkDown",
-				EntityURI: "interface:pe-01:ge-0-0-1",
-			},
-		},
-	}
-
-	var events []sop.SOPStreamEvent
-	err := client.ExecuteAnalyzeStream(context.Background(), req, func(e sop.SOPStreamEvent) {
-		events = append(events, e)
-	})
-
-	require.NoError(t, err)
-	assert.NotEmpty(t, events)
-
-	var hasFinish bool
-	for _, e := range events {
-		if e.Type == sop.EventRCAFinished {
-			hasFinish = true
-			assert.NotNil(t, e.Result)
-			assert.Equal(t, "interface:pe-01:ge-0-0-1", e.Result.RootCauseURI)
-			assert.Equal(t, 96, e.Result.Confidence)
-		}
-	}
-	assert.True(t, hasFinish)
+	clientUnreachable := sop.NewHTTPClient(cfgUnreachable)
+	err = clientUnreachable.ExecuteAnalyzeStream(context.Background(), req, func(e sop.SOPStreamEvent) {})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "54321")
 }
 
 func TestHTTPClient_RemoteXWRCA(t *testing.T) {
@@ -140,13 +123,19 @@ func TestHTTPClient_RemoteXWRCA(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Len(t, events, 2)
+	assert.Len(t, events, 3)
 
-	assert.Equal(t, sop.EventNodeComplete, events[0].Type)
-	assert.Contains(t, events[0].Node.Name, "SDN 控制器状态与拓扑探测")
-	assert.Equal(t, "获取 BGP NBR 状态: Established", events[0].Node.Summary)
+	// 1. 验证初始派发的 running 事件
+	assert.Equal(t, sop.EventNodeStart, events[0].Type)
+	assert.Equal(t, sop.NodeStatusRunning, events[0].Node.Status)
 
-	assert.Equal(t, sop.EventRCAFinished, events[1].Type)
-	assert.Equal(t, 98, events[1].Result.Confidence)
-	assert.Contains(t, events[1].Result.Description, "两端 BGP 会话处于 Established 状态")
+	// 2. 验证完成的 step 事件
+	assert.Equal(t, sop.EventNodeComplete, events[1].Type)
+	assert.Contains(t, events[1].Node.Name, "SDN 控制器状态与拓扑探测")
+	assert.Equal(t, "获取 BGP NBR 状态: Established", events[1].Node.Summary)
+
+	// 3. 验证最终完成报告
+	assert.Equal(t, sop.EventRCAFinished, events[2].Type)
+	assert.Equal(t, 98, events[2].Result.Confidence)
+	assert.Contains(t, events[2].Result.Description, "两端 BGP 会话处于 Established 状态")
 }

@@ -127,7 +127,7 @@ export async function ingestAlerts(alerts: RawAlert[]): Promise<Incident[]> {
 
 // ==================== RCA & SOP 诊断流水线类型 ====================
 
-export type RCANodeStatus = 'waiting' | 'running' | 'success' | 'failed';
+export type RCANodeStatus = 'waiting' | 'running' | 'success' | 'failed' | 'completed';
 
 export interface RCASOPNode {
   id: string;
@@ -226,124 +226,10 @@ export async function runRCAAnalysisStream(
     if (finalResult) {
       return finalResult;
     }
-  } catch {
-    // 后端 SSE 不可达时的本地模拟兜底
+    throw new Error('未收到外部 SOP 排障服务的最终根因判定结论');
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
   }
-
-  // 兜底本地模拟返回
-  const initialNodes: RCASOPNode[] = [
-    {
-      id: 'node-1',
-      name: '拓扑实体与影响邻域回溯',
-      category: 'topology',
-      status: 'waiting',
-      summary: '通过 Neo4j 图查询 1-hop/2-hop 拓扑邻居及受影响网络切片',
-      logs: [],
-    },
-    {
-      id: 'node-2',
-      name: '端口遥测与时序指标异常探测',
-      category: 'telemetry',
-      status: 'waiting',
-      summary: '探测光功率、误码率、丢包率与带宽利用率异动',
-      logs: [],
-    },
-    {
-      id: 'node-3',
-      name: '网络控制面协议状态诊断',
-      category: 'protocol',
-      status: 'waiting',
-      summary: '核查 ISIS 邻居状态、BGP 会话 Flap 频次与路由收敛',
-      logs: [],
-    },
-    {
-      id: 'node-4',
-      name: '时序配置变更与快照比对',
-      category: 'change',
-      status: 'waiting',
-      summary: '比对故障前 15 分钟内是否有配置下发或端口参数改动',
-      logs: [],
-    },
-    {
-      id: 'node-5',
-      name: 'SOP 规则引擎与根因决策生成',
-      category: 'ai_decision',
-      status: 'waiting',
-      summary: '综合拓扑因果关系、协议故障与指标时序，输出根因结论与自愈预案',
-      logs: [],
-    },
-  ];
-
-  const currentNodes = [...initialNodes];
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  currentNodes[0].status = 'running';
-  onNodeUpdate(currentNodes[0], currentNodes);
-  await sleep(400);
-  currentNodes[0].status = 'success';
-  currentNodes[0].duration_ms = 120;
-  currentNodes[0].summary = `命中实体 ${incident.primary_uri}，关联发现 2 台直连路由器与 1 个网络切片`;
-  currentNodes[0].details = {
-    target_node: incident.primary_uri,
-    connected_edges: ['HAS_INTERFACE', 'PEER_WITH'],
-  };
-  onNodeUpdate(currentNodes[0], currentNodes);
-
-  currentNodes[1].status = 'running';
-  onNodeUpdate(currentNodes[1], currentNodes);
-  await sleep(500);
-  currentNodes[1].status = 'success';
-  currentNodes[1].duration_ms = 180;
-  currentNodes[1].summary = '检测到光模块接收光功率异常突降 (-34.2 dBm)';
-  currentNodes[1].details = { rx_power: '-34.2 dBm', packet_loss: '100%' };
-  onNodeUpdate(currentNodes[1], currentNodes);
-
-  currentNodes[2].status = 'running';
-  onNodeUpdate(currentNodes[2], currentNodes);
-  await sleep(400);
-  currentNodes[2].status = 'success';
-  currentNodes[2].duration_ms = 150;
-  currentNodes[2].summary = '底层物理中断导致 ISIS 邻居丢失与 BGP 会话重置';
-  currentNodes[2].details = { isis_state: 'DOWN', bgp_state: 'IDLE' };
-  onNodeUpdate(currentNodes[2], currentNodes);
-
-  currentNodes[3].status = 'running';
-  onNodeUpdate(currentNodes[3], currentNodes);
-  await sleep(350);
-  currentNodes[3].status = 'success';
-  currentNodes[3].duration_ms = 130;
-  currentNodes[3].summary = '近 30 分钟无配置变更，排除误配置故障';
-  currentNodes[3].details = { recent_changes: 0 };
-  onNodeUpdate(currentNodes[3], currentNodes);
-
-  currentNodes[4].status = 'running';
-  onNodeUpdate(currentNodes[4], currentNodes);
-  await sleep(500);
-
-  const fallbackResult: RCAResult = {
-    incident_id: incident.id,
-    root_cause_uri: incident.primary_uri,
-    root_cause_type: 'Physical_Fiber_Fault',
-    title: `[根因判定] ${incident.primary_uri} 光纤劣化 / 物理链路中断`,
-    description: `经 SOP 节点排查判定：${incident.primary_uri} 发生光功率异常中断 (-34.2dBm)，底层物理链路失效引发后续协议震荡。`,
-    confidence: 96,
-    impact_scope: incident.affected_uris || [incident.primary_uri],
-    mitigation_action: '下发 SRv6 Policy 动态绕路指令，将业务流量旁路至备用链路 Path-B',
-    nodes: currentNodes,
-    completed_at: new Date().toISOString(),
-  };
-
-  currentNodes[4].status = 'success';
-  currentNodes[4].duration_ms = 210;
-  currentNodes[4].summary = `根因判定完成：${fallbackResult.root_cause_type}（置信度 ${fallbackResult.confidence}%）`;
-  currentNodes[4].details = {
-    root_cause: fallbackResult.root_cause_uri,
-    confidence: `${fallbackResult.confidence}%`,
-    recommended_action: fallbackResult.mitigation_action,
-  };
-  onNodeUpdate(currentNodes[4], currentNodes, fallbackResult);
-
-  return fallbackResult;
 }
 
 export interface RCAReportSummary {
