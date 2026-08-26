@@ -13,6 +13,8 @@ import {
   Select,
   Popconfirm,
   message,
+  Tooltip,
+  Table,
 } from 'antd';
 import {
   AimOutlined,
@@ -21,20 +23,15 @@ import {
   ClockCircleOutlined,
   CloseCircleOutlined,
   ThunderboltOutlined,
-  SafetyCertificateOutlined,
-  ClusterOutlined,
-  ToolOutlined,
-  CodeOutlined,
-  FileTextOutlined,
   ReloadOutlined,
   HistoryOutlined,
+  CopyOutlined,
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
   fetchRCAReportsList,
   fetchRCAReportDetail,
   type Incident,
-  type NormalizedAlert,
   type RCASOPNode,
   type RCAResult,
   type RCAReportSummary,
@@ -43,29 +40,140 @@ import {
 
 const { Text } = Typography;
 
-function AnimatedDots() {
-  const [count, setCount] = useState(1);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCount((c) => (c % 3) + 1);
-    }, 450);
-    return () => clearInterval(timer);
-  }, []);
-  return <span style={{ display: 'inline-block', width: 14, textAlign: 'left' }}>{'.'.repeat(count)}</span>;
+
+
+function EvidenceValueRenderer({ value }: { value: any }) {
+  if (value === null || value === undefined) {
+    return <span style={{ color: 'var(--text-secondary)', fontStyle: 'italic' }}>-</span>;
+  }
+  if (typeof value === 'boolean') {
+    return <Tag color={value ? 'success' : 'error'}>{value ? 'TRUE' : 'FALSE'}</Tag>;
+  }
+  if (typeof value === 'number') {
+    return <strong style={{ color: '#fa8c16', fontFamily: 'SFMono-Regular, Consolas, Menlo, monospace' }}>{value}</strong>;
+  }
+  if (typeof value === 'string') {
+    const s = value.trim();
+    const lower = s.toLowerCase();
+    if (['down', 'failed', 'error', 'critical', 'loss', 'unreachable', 'dead'].includes(lower)) {
+      return <Tag color="error" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
+    }
+    if (['up', 'ok', 'active', 'success', 'normal', 'established', 'reachable', 'full'].includes(lower)) {
+      return <Tag color="success" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
+    }
+    if (['warning', 'minor', 'major', 'degraded', 'flapping'].includes(lower)) {
+      return <Tag color="warning" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
+    }
+    if (s.includes(':') || s.startsWith('/') || (s.includes('.') && /\d+\.\d+\.\d+\.\d+/.test(s))) {
+      return <Text code style={{ fontSize: 12 }}>{s}</Text>;
+    }
+    return <span style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>{s}</span>;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span style={{ color: 'var(--text-secondary)' }}>[]</span>;
+    if (value.every((item) => typeof item === 'string' || typeof item === 'number')) {
+      return (
+        <Space wrap size={4}>
+          {value.map((item, idx) => (
+            <Tag key={idx} color="blue" style={{ fontSize: 11, margin: 0 }}>
+              {String(item)}
+            </Tag>
+          ))}
+        </Space>
+      );
+    }
+    if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) {
+      const keys = Object.keys(value[0]);
+      const columns = keys.map((k) => ({
+        title: k,
+        dataIndex: k,
+        key: k,
+        render: (val: any) => <EvidenceValueRenderer value={val} />,
+      }));
+      return (
+        <Table
+          dataSource={value.map((v, i) => ({ ...v, __key: i }))}
+          columns={columns}
+          rowKey="__key"
+          size="small"
+          pagination={value.length > 5 ? { pageSize: 5, size: 'small' } : false}
+          style={{ width: '100%', marginTop: 4 }}
+        />
+      );
+    }
+  }
+  if (typeof value === 'object') {
+    return (
+      <div
+        style={{
+          background: 'rgba(255, 255, 255, 0.02)',
+          border: '1px dashed var(--border-color)',
+          borderRadius: 4,
+          padding: '6px 10px',
+        }}
+      >
+        <Row gutter={[12, 6]}>
+          {Object.entries(value).map(([k, v]) => (
+            <Col key={k} span={12}>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{k}:</div>
+              <EvidenceValueRenderer value={v} />
+            </Col>
+          ))}
+        </Row>
+      </div>
+    );
+  }
+  return <span>{String(value)}</span>;
 }
 
-function formatDateTime(dateStr?: string): string {
-  if (!dateStr) return '-';
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return dateStr;
-  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-  const YYYY = d.getFullYear();
-  const MM = pad(d.getMonth() + 1);
-  const DD = pad(d.getDate());
-  const hh = pad(d.getHours());
-  const mm = pad(d.getMinutes());
-  const ss = pad(d.getSeconds());
-  return `${YYYY}-${MM}-${DD} ${hh}:${mm}:${ss}`;
+function DiagnosticEvidenceViewer({ details }: { details: Record<string, any> }) {
+  const copyJson = () => {
+    navigator.clipboard.writeText(JSON.stringify(details, null, 2));
+    message.success('已复制诊断证据数据到剪贴板');
+  };
+
+  const entries = Object.entries(details || {});
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+          📋 诊断依据与数据
+        </div>
+        <Tooltip title="复制诊断数据 (JSON)">
+          <Button size="small" type="text" icon={<CopyOutlined style={{ fontSize: 12, color: 'var(--text-secondary)' }} />} onClick={copyJson}>
+            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>复制数据</span>
+          </Button>
+        </Tooltip>
+      </div>
+
+      <div
+        style={{
+          background: 'rgba(0, 0, 0, 0.18)',
+          border: '1px solid var(--border-color)',
+          borderRadius: 6,
+          padding: '10px 12px',
+        }}
+      >
+        <Row gutter={[16, 10]}>
+          {entries.map(([key, val]) => (
+            <Col
+              key={key}
+              span={typeof val === 'object' && val !== null ? 24 : 12}
+              style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
+                {key.replace(/_/g, ' ')}
+              </div>
+              <div>
+                <EvidenceValueRenderer value={val} />
+              </div>
+            </Col>
+          ))}
+        </Row>
+      </div>
+    </div>
+  );
 }
 
 interface RCAModalProps {
@@ -129,10 +237,13 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     try {
       setSelectedReportId(keepLive ? 'live' : reportId);
       const detail = await fetchRCAReportDetail(reportId);
-      setResult(detail.result);
-      setNodes(detail.nodes);
-      if (detail.nodes.length > 0) {
-        setSelectedNodeId(detail.nodes[0].id);
+      setResult(detail.result || null);
+      const loadedNodes = Array.isArray(detail.nodes) ? detail.nodes : [];
+      setNodes(loadedNodes);
+      if (loadedNodes.length > 0) {
+        setSelectedNodeId(loadedNodes[0].id);
+      } else {
+        setSelectedNodeId(null);
       }
     } catch (err) {
       message.error(`加载历史排障报告失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -149,8 +260,9 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
 
   // 当节点增加且未手动切换时，自动选中最后一个节点并平滑滚动
   useEffect(() => {
-    if (nodes.length > 0 && (!selectedNodeId || !nodes.find((n) => n.id === selectedNodeId))) {
-      setSelectedNodeId(nodes[nodes.length - 1].id);
+    const safe = Array.isArray(nodes) ? nodes : [];
+    if (safe.length > 0 && (!selectedNodeId || !safe.find((n) => n.id === selectedNodeId))) {
+      setSelectedNodeId(safe[safe.length - 1].id);
     }
   }, [nodes, selectedNodeId]);
 
@@ -235,8 +347,9 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     }
   };
 
-  // 当前选中的节点数据
-  const activeNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
+  // 当前安全的节点列表与选中的节点数据
+  const safeNodes = Array.isArray(nodes) ? nodes : [];
+  const activeNode = safeNodes.find((n) => n.id === selectedNodeId) || safeNodes[safeNodes.length - 1] || null;
 
   return (
     <Modal
@@ -375,18 +488,42 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
           >
             <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', padding: '2px 6px', display: 'flex', justifyContent: 'space-between' }}>
               <span>SOP 排障步骤流水线</span>
-              <span>{nodes.length} 步骤</span>
+              <span>{safeNodes.length} 步骤</span>
             </div>
 
-            {nodes.length === 0 && (
-              <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-secondary)', fontSize: 13 }}>
-                <LoadingOutlined style={{ fontSize: 20, color: '#1677ff', marginBottom: 12 }} />
-                <div>正在连接排障引擎并初始化节点...</div>
+            {safeNodes.length === 0 && (
+              <div style={{ textAlign: 'center', padding: '36px 12px', color: 'var(--text-secondary)', fontSize: 13 }}>
+                {analyzing ? (
+                  <>
+                    <LoadingOutlined style={{ fontSize: 22, color: '#1677ff', marginBottom: 12 }} />
+                    <div style={{ color: 'var(--text-primary)', fontWeight: 500 }}>正在连接排障引擎并初始化节点...</div>
+                    <div style={{ fontSize: 11, marginTop: 4 }}>正在下发 AIOps 流水线任务并订阅执行链路</div>
+                  </>
+                ) : (
+                  <>
+                    <CloseCircleOutlined style={{ fontSize: 24, color: '#ff4d4f', marginBottom: 10 }} />
+                    <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
+                      未生成诊断步骤
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 14 }}>
+                      本次排障分析因超时或外部引擎异常中断
+                    </div>
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<ReloadOutlined />}
+                      onClick={() => startAnalysis(true)}
+                      style={{ borderRadius: 4 }}
+                    >
+                      重新发起排查
+                    </Button>
+                  </>
+                )}
               </div>
             )}
 
-            {nodes.map((node, idx) => {
-              const isSelected = (selectedNodeId === node.id) || (!selectedNodeId && idx === nodes.length - 1);
+            {safeNodes.map((node, idx) => {
+              const isSelected = (selectedNodeId === node.id) || (!selectedNodeId && idx === safeNodes.length - 1);
               return (
                 <div
                   key={node.id}
@@ -478,27 +615,9 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                   </div>
                 </div>
 
-                {/* 拓扑/遥测推导详情 */}
+                {/* 诊断依据与数据 (智能结构化卡片 + 原始 JSON 双模切换) */}
                 {activeNode.details && Object.keys(activeNode.details).length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      🔬 遥测指标与因果推导数据
-                    </div>
-                    <div
-                      style={{
-                        padding: '10px 12px',
-                        background: '#0d1117',
-                        border: '1px solid #30363d',
-                        borderRadius: 6,
-                        fontFamily: 'SFMono-Regular, Consolas, Menlo, monospace',
-                        fontSize: 12,
-                        color: '#c9d1d9',
-                        overflowX: 'auto',
-                      }}
-                    >
-                      <pre style={{ margin: 0 }}>{JSON.stringify(activeNode.details, null, 2)}</pre>
-                    </div>
-                  </div>
+                  <DiagnosticEvidenceViewer details={activeNode.details} />
                 )}
 
                 {/* 执行日志 */}
@@ -533,7 +652,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
               </>
             ) : (
               <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-secondary)' }}>
-                请选择左侧排障步骤以查看实时诊断日志
+                {safeNodes.length === 0 ? '暂无可用步骤诊断详情' : '请选择左侧排障步骤以查看实时诊断日志'}
               </div>
             )}
           </div>

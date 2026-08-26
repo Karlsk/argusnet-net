@@ -78,15 +78,15 @@ func (s *RCAService) AnalyzeIncidentStream(
 		s.tasksMu.Unlock()
 	}
 
-	// 3. 无运行中任务时，才查 DB 缓存（秒开回放上次完成的报告）
+	// 3. 无运行中任务时，查 DB 最近一次排障记录（秒开回放上次完成的报告，或回放已失败的诊断记录，避免无休止重复分析）
 	if !force && !hasActiveTask && s.rcaRepo != nil {
-		cachedReport, cachedSteps, err := s.rcaRepo.GetLatestCompletedReport(ctx, incidentID)
+		cachedReport, cachedSteps, err := s.rcaRepo.GetLatestReport(ctx, incidentID)
 		if err == nil && cachedReport != nil {
-			slog.Info("replay cached completed RCA report from database",
+			slog.Info("replay cached RCA report from database",
 				"incident_id", incidentID,
 				"report_id", cachedReport.ID,
+				"status", cachedReport.Status,
 				"steps_count", len(cachedSteps),
-				"completed_at", cachedReport.CompletedAt,
 			)
 
 			// 快速回放所有历史节点
@@ -110,29 +110,45 @@ func (s *RCAService) AnalyzeIncidentStream(
 				})
 			}
 
-			// 回放最终根因结论
-			completedAt := time.Now()
-			if cachedReport.CompletedAt != nil {
-				completedAt = *cachedReport.CompletedAt
+			// 如果上一次是完成态，回放最终根因结论
+			if cachedReport.Status == "completed" {
+				completedAt := time.Now()
+				if cachedReport.CompletedAt != nil {
+					completedAt = *cachedReport.CompletedAt
+				}
+				finalResult := &sop.RCAResult{
+					IncidentID:       cachedReport.IncidentID,
+					RootCauseURI:     cachedReport.RootCauseURI,
+					RootCauseType:    cachedReport.RootCauseType,
+					Title:            cachedReport.Title,
+					Description:      cachedReport.Conclusion,
+					Confidence:       cachedReport.Confidence,
+					ImpactScope:      cachedReport.ImpactScope,
+					MitigationAction: cachedReport.MitigationAction,
+					Nodes:            replayedNodes,
+					CompletedAt:      completedAt,
+				}
+				onEvent(sop.SOPStreamEvent{
+					Type:        sop.EventRCAFinished,
+					Result:      finalResult,
+					TimestampMs: completedAt.UnixMilli(),
+				})
+				return nil
 			}
-			finalResult := &sop.RCAResult{
-				IncidentID:       cachedReport.IncidentID,
-				RootCauseURI:     cachedReport.RootCauseURI,
-				RootCauseType:    cachedReport.RootCauseType,
-				Title:            cachedReport.Title,
-				Description:      cachedReport.Conclusion,
-				Confidence:       cachedReport.Confidence,
-				ImpactScope:      cachedReport.ImpactScope,
-				MitigationAction: cachedReport.MitigationAction,
-				Nodes:            replayedNodes,
-				CompletedAt:      completedAt,
+
+			// 如果上一次是失败态，回放错误事件并退出，避免自动无休止发起新任务
+			if cachedReport.Status == "failed" {
+				errMsg := "上一次排障分析异常中断或超时（若需重试请点击「重新排查」按钮）"
+				if cachedReport.Conclusion != "" {
+					errMsg = cachedReport.Conclusion
+				}
+				onEvent(sop.SOPStreamEvent{
+					Type:        sop.EventError,
+					Error:       errMsg,
+					TimestampMs: time.Now().UnixMilli(),
+				})
+				return nil
 			}
-			onEvent(sop.SOPStreamEvent{
-				Type:        sop.EventRCAFinished,
-				Result:      finalResult,
-				TimestampMs: completedAt.UnixMilli(),
-			})
-			return nil
 		}
 	}
 
@@ -461,7 +477,7 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 		return nil, nil, err
 	}
 
-	var nodes []*sop.RCASOPNode
+	nodes := make([]*sop.RCASOPNode, 0)
 	for _, step := range steps {
 		node := &sop.RCASOPNode{
 			ID:         step.NodeID,

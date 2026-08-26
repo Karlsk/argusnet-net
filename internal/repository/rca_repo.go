@@ -63,6 +63,7 @@ type RCARepository interface {
 	UpdateReport(ctx context.Context, report *RCAReportRecord) error
 	SaveStep(ctx context.Context, step *RCAStepRecord) error
 	GetReportByID(ctx context.Context, reportID int64) (*RCAReportRecord, []*RCAStepRecord, error)
+	GetLatestReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error)
 	GetLatestCompletedReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error)
 	ListReportsByIncident(ctx context.Context, incidentID string) ([]*RCAReportRecord, error)
 }
@@ -221,6 +222,72 @@ func (r *PGRCARepository) SaveStep(ctx context.Context, step *RCAStepRecord) err
 		return fmt.Errorf("insert rca_steps: %w", err)
 	}
 	return nil
+}
+
+func (r *PGRCARepository) GetLatestReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error) {
+	if r.pool == nil {
+		return nil, nil, errors.New("pg pool is nil")
+	}
+
+	reportQuery := `
+		SELECT id, incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
+		       title, conclusion, confidence, impact_scope, mitigation_action,
+		       status, duration_ms, created_at, completed_at
+		FROM rca_reports
+		WHERE incident_id = $1
+		ORDER BY created_at DESC
+		LIMIT 1`
+
+	var rep RCAReportRecord
+	var impactRaw []byte
+
+	err := r.pool.QueryRow(ctx, reportQuery, incidentID).Scan(
+		&rep.ID, &rep.IncidentID, &rep.TaskID, &rep.WorkflowID, &rep.RootCauseURI, &rep.RootCauseType,
+		&rep.Title, &rep.Conclusion, &rep.Confidence, &impactRaw, &rep.MitigationAction,
+		&rep.Status, &rep.DurationMs, &rep.CreatedAt, &rep.CompletedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, nil // 无历史记录
+		}
+		return nil, nil, fmt.Errorf("query latest rca_reports: %w", err)
+	}
+	if len(impactRaw) > 0 {
+		_ = json.Unmarshal(impactRaw, &rep.ImpactScope)
+	}
+
+	// 查询对应的 steps，过滤掉 running 态（服务中断导致的残留步骤）
+	stepsQuery := `
+		SELECT id, report_id, incident_id, step_index, node_id, node_name,
+		       node_type, exec_type, mcp_tool, llm_model, status,
+		       summary, details, logs, elapsed_ms, created_at
+		FROM rca_steps
+		WHERE report_id = $1 AND status != 'running'
+		ORDER BY step_index ASC, id ASC`
+
+	rows, err := r.pool.Query(ctx, stepsQuery, rep.ID)
+	if err != nil {
+		return &rep, nil, fmt.Errorf("query rca_steps: %w", err)
+	}
+	defer rows.Close()
+
+	var steps []*RCAStepRecord
+	for rows.Next() {
+		var s RCAStepRecord
+		var detailsRaw []byte
+		if err := rows.Scan(
+			&s.ID, &s.ReportID, &s.IncidentID, &s.StepIndex, &s.NodeID, &s.NodeName,
+			&s.NodeType, &s.ExecType, &s.MCPTool, &s.LLMModel, &s.Status,
+			&s.Summary, &detailsRaw, &s.Logs, &s.ElapsedMs, &s.CreatedAt,
+		); err != nil {
+			continue
+		}
+		if len(detailsRaw) > 0 {
+			_ = json.Unmarshal(detailsRaw, &s.Details)
+		}
+		steps = append(steps, &s)
+	}
+	return &rep, steps, nil
 }
 
 func (r *PGRCARepository) GetLatestCompletedReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error) {
@@ -474,6 +541,31 @@ func (m *MemRCARepository) GetReportByID(_ context.Context, reportID int64) (*RC
 		}
 	}
 	return r, steps, nil
+}
+
+func (m *MemRCARepository) GetLatestReport(_ context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var latest *RCAReportRecord
+	for _, r := range m.reports {
+		if r.IncidentID == incidentID {
+			if latest == nil || r.CreatedAt.After(latest.CreatedAt) {
+				latest = r
+			}
+		}
+	}
+	if latest == nil {
+		return nil, nil, nil
+	}
+	// 过滤掉 running 态的残留步骤
+	var steps []*RCAStepRecord
+	for _, s := range m.steps[latest.ID] {
+		if s.Status != "running" {
+			steps = append(steps, s)
+		}
+	}
+	return latest, steps, nil
 }
 
 func (m *MemRCARepository) GetLatestCompletedReport(_ context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error) {
