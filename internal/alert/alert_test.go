@@ -406,6 +406,34 @@ func TestAlertAggregator_ProviderDedupRuleOverride(t *testing.T) {
 	assert.Equal(t, 2, normList2[0].Count) // 成功命中专属 10 分钟窗口累加 Count 为 2
 }
 
+func TestAlertAggregator_FilterSilenceAction(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	cfg.FilterRules = []alert.FilterRule{
+		{
+			ID:         "filter-silence-bgp",
+			Name:       "静默所有BGP振荡告警",
+			Enabled:    true,
+			AlertNames: []string{"*BGP*"},
+			Action:     "silence",
+		},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+
+	raw := alert.RawAlert{
+		Source:     "kafka",
+		Name:       "BGPFlap",
+		Severity:   alert.SeverityWarning,
+		EntityName: "pe-01",
+	}
+
+	normList, incidents, err := agg.Ingest([]alert.RawAlert{raw})
+	require.NoError(t, err)
+	assert.Len(t, normList, 1, "silenced alert should be recorded in normalized feed")
+	assert.Equal(t, "true", normList[0].Labels["silenced"])
+	assert.Equal(t, "静默所有BGP振荡告警", normList[0].Labels["silence_rule"])
+	assert.Empty(t, incidents, "silenced alert should not generate incident")
+}
+
 
 
 

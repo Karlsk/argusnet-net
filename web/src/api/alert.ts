@@ -136,6 +136,7 @@ export interface RCASOPNode {
   status: RCANodeStatus;
   duration_ms?: number;
   summary: string;
+  command?: string;
   details?: Record<string, any>;
   logs: string[];
 }
@@ -276,6 +277,29 @@ export async function fetchRCAReportDetail(reportId: number): Promise<{
   const json = await resp.json();
   return json.data;
 }
+
+/**
+ * 获取全量告警动态流 (Alerts Feed) — GET /api/v1/alerts/feed
+ */
+export async function fetchAlertsFeed(params?: {
+  limit?: number;
+  severity?: string;
+  provider_id?: string;
+  provider_name?: string;
+  keyword?: string;
+}): Promise<NormalizedAlert[]> {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.severity) query.set('severity', params.severity);
+  if (params?.provider_id) query.set('provider_id', params.provider_id);
+  if (params?.provider_name) query.set('provider_name', params.provider_name);
+  if (params?.keyword) query.set('keyword', params.keyword);
+
+  const url = `/api/v1/alerts/feed${query.toString() ? `?${query.toString()}` : ''}`;
+  const { data } = await client.get<NormalizedAlert[]>(url);
+  return data || [];
+}
+
 
 
 

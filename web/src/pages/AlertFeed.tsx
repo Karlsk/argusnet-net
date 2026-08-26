@@ -1,0 +1,626 @@
+import { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Card,
+  Table,
+  Tag,
+  Button,
+  Space,
+  Row,
+  Col,
+  Input,
+  Select,
+  Badge,
+  Tooltip,
+  Typography,
+  message,
+  Switch,
+} from 'antd';
+import {
+  AlertOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  ClearOutlined,
+  ThunderboltOutlined,
+  ApiOutlined,
+  FireOutlined,
+  SyncOutlined,
+  RightOutlined,
+} from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
+import {
+  fetchAlertsFeed,
+  fetchIncidents,
+  type NormalizedAlert,
+  type Severity,
+  type Incident,
+} from '../api/alert';
+import { fetchProviders, type DataProvider } from '../api/provider';
+
+const { Text, Paragraph } = Typography;
+
+function formatDateTime(dateStr?: string): string {
+  if (!dateStr) return '-';
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const YYYY = d.getFullYear();
+  const MM = pad(d.getMonth() + 1);
+  const DD = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const mm = pad(d.getMinutes());
+  const ss = pad(d.getSeconds());
+  return `${YYYY}-${MM}-${DD} ${hh}:${mm}:${ss}`;
+}
+
+export default function AlertFeed() {
+  const navigate = useNavigate();
+  const [alerts, setAlerts] = useState<NormalizedAlert[]>([]);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [providers, setProviders] = useState<DataProvider[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  // 过滤条件
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [severityFilter, setSeverityFilter] = useState('');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [flappingOnly, setFlappingOnly] = useState(false);
+
+  // 自动刷新 (毫秒, 0 表示关闭)
+  const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(10000);
+  const timerRef = useRef<any>(null);
+
+  const loadData = async (showLoading = true) => {
+    if (showLoading) setLoading(true);
+    try {
+      const [feedData, incData, provData] = await Promise.all([
+        fetchAlertsFeed({ limit: 300 }),
+        fetchIncidents(100).catch(() => []),
+        fetchProviders().catch(() => []),
+      ]);
+      setAlerts(feedData || []);
+      setIncidents(incData || []);
+      setProviders(provData || []);
+    } catch (err) {
+      if (showLoading) {
+        message.error(`加载告警流失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      if (showLoading) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData(true);
+  }, []);
+
+  // 自动轮询
+  useEffect(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (autoRefreshInterval > 0) {
+      timerRef.current = setInterval(() => {
+        loadData(false);
+      }, autoRefreshInterval);
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [autoRefreshInterval]);
+
+  // 根据 fingerprint 匹配关联的 Incident
+  const alertToIncidentMap = useMemo(() => {
+    const map = new Map<string, Incident>();
+    for (const inc of incidents) {
+      for (const a of inc.alerts || []) {
+        if (a.fingerprint) {
+          map.set(a.fingerprint, inc);
+        }
+      }
+    }
+    return map;
+  }, [incidents]);
+
+  // 提取动态 Provider 选项列表（优先 provider_name）
+  const providerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of providers) {
+      map.set(p.name || p.id, `${p.name || p.id} (${p.category || 'alert'})`);
+    }
+    for (const a of alerts) {
+      const name = a.provider_name || a.provider_id;
+      if (name && !map.has(name)) {
+        map.set(name, name);
+      }
+    }
+    return Array.from(map.entries()).map(([val, label]) => ({
+      label,
+      value: val,
+    }));
+  }, [providers, alerts]);
+
+  // 本地多维筛选
+  const filteredAlerts = useMemo(() => {
+    return alerts.filter((a) => {
+      if (severityFilter && a.severity !== severityFilter) {
+        return false;
+      }
+      if (providerFilter) {
+        const pMatch =
+          a.provider_name?.toLowerCase() === providerFilter.toLowerCase() ||
+          a.provider_id?.toLowerCase() === providerFilter.toLowerCase();
+        if (!pMatch) return false;
+      }
+      if (flappingOnly && (!a.flap_count || a.flap_count <= 0)) {
+        return false;
+      }
+      if (searchKeyword.trim()) {
+        const kw = searchKeyword.trim().toLowerCase();
+        const matchName = a.name?.toLowerCase().includes(kw);
+        const matchURI = a.entity_uri?.toLowerCase().includes(kw);
+        const matchFP = a.fingerprint?.toLowerCase().includes(kw);
+        const matchDesc = a.description?.toLowerCase().includes(kw);
+        const matchLabels = a.labels && Object.entries(a.labels).some(([k, v]) => `${k}:${v}`.toLowerCase().includes(kw));
+        if (!matchName && !matchURI && !matchFP && !matchDesc && !matchLabels) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [alerts, severityFilter, providerFilter, flappingOnly, searchKeyword]);
+
+  const hasActiveFilters = Boolean(searchKeyword || severityFilter || providerFilter || flappingOnly);
+
+  // 统计指标
+  const criticalCount = alerts.filter((a) => a.severity === 'critical').length;
+  const majorCount = alerts.filter((a) => a.severity === 'major').length;
+  const flappingCount = alerts.filter((a) => a.flap_count && a.flap_count > 0).length;
+  const totalCount = alerts.length;
+  const rawSumCount = alerts.reduce((acc, cur) => acc + (cur.count || 1), 0);
+
+  const severityColor = (sev: Severity) => {
+    switch (sev) {
+      case 'critical':
+        return 'error';
+      case 'major':
+        return 'volcano';
+      case 'minor':
+        return 'warning';
+      case 'warning':
+        return 'gold';
+      default:
+        return 'blue';
+    }
+  };
+
+  const columns = [
+    {
+      title: '告警名称 / 指纹',
+      dataIndex: 'name',
+      key: 'name',
+      width: 240,
+      render: (name: string, record: NormalizedAlert) => (
+        <div>
+          <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 14 }}>
+            {name}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, fontFamily: 'monospace' }}>
+            FP: {record.fingerprint ? `${record.fingerprint.substring(0, 12)}...` : '-'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '严重级别',
+      dataIndex: 'severity',
+      key: 'severity',
+      width: 100,
+      render: (sev: Severity) => <Tag color={severityColor(sev)}>{sev.toUpperCase()}</Tag>,
+    },
+    {
+      title: '目标实体 (Entity URI)',
+      dataIndex: 'entity_uri',
+      key: 'entity_uri',
+      render: (uri: string, r: NormalizedAlert) => (
+        <div>
+          <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--color-primary, #1677ff)' }}>
+            {uri}
+          </span>
+          {r.entity_type && (
+            <Tag color="cyan" style={{ marginLeft: 6, fontSize: 11, padding: '0 4px' }}>
+              {r.entity_type}
+            </Tag>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '数据源 (Provider)',
+      key: 'provider',
+      width: 160,
+      render: (_: any, r: NormalizedAlert) => {
+        const provName = r.provider_name || r.provider_id || '默认数据源';
+        return (
+          <Tag icon={<ApiOutlined />} color="purple">
+            {provName}
+          </Tag>
+        );
+      },
+    },
+    {
+      title: '去重触发',
+      dataIndex: 'count',
+      key: 'count',
+      width: 110,
+      render: (c: number) => (
+        <Tooltip title={`在去重时间窗口内连续拦截并折叠了 ${c || 1} 次重复上报`}>
+          <Badge
+            count={c || 1}
+            overflowCount={999}
+            style={{ backgroundColor: c > 1 ? '#fa8c16' : '#8c8c8c' }}
+          />
+        </Tooltip>
+      ),
+    },
+    {
+      title: '震荡状态',
+      dataIndex: 'flap_count',
+      key: 'flap_count',
+      width: 110,
+      render: (f: number) =>
+        f > 0 ? (
+          <Tag color="volcano" icon={<ThunderboltOutlined />}>
+            {f} 次翻转
+          </Tag>
+        ) : (
+          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>稳定</span>
+        ),
+    },
+    {
+      title: '首次 / 最近上报时间',
+      key: 'times',
+      width: 200,
+      render: (_: any, a: NormalizedAlert) => (
+        <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+          <div>
+            <span style={{ color: 'var(--text-secondary)' }}>最近: </span>
+            <strong style={{ color: 'var(--text-primary)' }}>{formatDateTime(a.last_seen_at)}</strong>
+          </div>
+          <div>
+            <span style={{ color: 'var(--text-secondary)' }}>首次: </span>
+            <span>{formatDateTime(a.started_at)}</span>
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '所属事件 (Incident)',
+      key: 'incident',
+      width: 200,
+      render: (_: any, a: NormalizedAlert) => {
+        const matchedInc = alertToIncidentMap.get(a.fingerprint);
+        if (matchedInc) {
+          return (
+            <Button
+              type="link"
+              size="small"
+              icon={<FireOutlined style={{ color: '#ff4d4f' }} />}
+              style={{ padding: 0, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}
+              onClick={() => navigate('/incidents')}
+            >
+              <span>{matchedInc.id.substring(0, 8)}...</span>
+              <RightOutlined style={{ fontSize: 10 }} />
+            </Button>
+          );
+        }
+        if (a.labels?.silenced === 'true') {
+          return (
+            <Tooltip title={`命中静默规则: ${a.labels.silence_rule || '未命名规则'}，已静默不生成事件`}>
+              <Tag color="warning">
+                🔇 已静默屏蔽
+              </Tag>
+            </Tooltip>
+          );
+        }
+        return (
+          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+            未聚类 (独立告警)
+          </span>
+        );
+      },
+    },
+  ];
+
+  return (
+    <div style={{ padding: '0 0 24px 0' }}>
+      <Space direction="vertical" size="large" style={{ width: '100%' }}>
+        {/* 顶部标题与功能说明 */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 12,
+          }}
+        >
+          <div>
+            <h2 style={{ margin: 0, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertOutlined style={{ color: '#1677ff' }} />
+              告警动态流 (Alerts Feed)
+            </h2>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 4 }}>
+              全量统一接入流大盘（Keep 风格） — 汇聚各 Provider 数据源的标准化告警流，实时跟踪去重与事件收敛状态
+            </div>
+          </div>
+          <Space>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginRight: 8 }}>
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>自动刷新:</span>
+              <Select
+                value={autoRefreshInterval}
+                onChange={(val) => setAutoRefreshInterval(val)}
+                size="small"
+                style={{ width: 100 }}
+                options={[
+                  { label: '关闭', value: 0 },
+                  { label: '10 秒', value: 10000 },
+                  { label: '30 秒', value: 30000 },
+                  { label: '60 秒', value: 60000 },
+                ]}
+              />
+            </div>
+            <Button
+              icon={<ReloadOutlined spin={loading} />}
+              onClick={() => loadData(true)}
+              loading={loading}
+            >
+              刷新
+            </Button>
+          </Space>
+        </div>
+
+        {/* 统计指标卡片 */}
+        <Row gutter={[16, 16]}>
+          <Col span={6}>
+            <Card
+              size="small"
+              bordered={false}
+              style={{
+                background: 'rgba(255, 255, 255, 0.02)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 8,
+              }}
+            >
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>当前流式告警 (Feed Items)</div>
+              <div style={{ fontSize: 24, fontWeight: 'bold', color: 'var(--text-primary)', marginTop: 4 }}>
+                {totalCount}{' '}
+                <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
+                  条 (累计截获 {rawSumCount} 次)
+                </span>
+              </div>
+            </Card>
+          </Col>
+          <Col span={6}>
+            <Card
+              size="small"
+              bordered={false}
+              style={{
+                background: 'rgba(255, 255, 255, 0.02)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 8,
+              }}
+            >
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Critical / Major 严重告警</div>
+              <div style={{ fontSize: 24, fontWeight: 'bold', color: '#ff4d4f', marginTop: 4 }}>
+                {criticalCount + majorCount}{' '}
+                <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
+                  (Critical: {criticalCount}, Major: {majorCount})
+                </span>
+              </div>
+            </Card>
+          </Col>
+          <Col span={6}>
+            <Card
+              size="small"
+              bordered={false}
+              style={{
+                background: 'rgba(255, 255, 255, 0.02)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 8,
+              }}
+            >
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>震荡抖动告警 (Flapping)</div>
+              <div style={{ fontSize: 24, fontWeight: 'bold', color: '#fa8c16', marginTop: 4 }}>
+                {flappingCount}{' '}
+                <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
+                  条处于翻转状态
+                </span>
+              </div>
+            </Card>
+          </Col>
+          <Col span={6}>
+            <Card
+              size="small"
+              bordered={false}
+              style={{
+                background: 'rgba(255, 255, 255, 0.02)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 8,
+              }}
+            >
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>已关联聚合事件 (Incidents)</div>
+              <div style={{ fontSize: 24, fontWeight: 'bold', color: '#52c41a', marginTop: 4 }}>
+                {incidents.length}{' '}
+                <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
+                  个活跃故障群
+                </span>
+              </div>
+            </Card>
+          </Col>
+        </Row>
+
+        {/* 告警流大盘与多维筛选卡片 */}
+        <Card
+          bordered={false}
+          style={{ background: 'var(--bg-elevated, #141414)', borderRadius: 8 }}
+          title={
+            <Space>
+              <SyncOutlined style={{ color: 'var(--color-primary, #1677ff)' }} />
+              <span style={{ color: 'var(--text-primary)' }}>实时告警流大盘</span>
+              {hasActiveFilters && (
+                <Tag color="geekblue" style={{ marginLeft: 8 }}>
+                  已过滤: 显示 {filteredAlerts.length} / 共 {alerts.length} 条
+                </Tag>
+              )}
+            </Space>
+          }
+        >
+          {/* 筛选过滤工具栏 */}
+          <div
+            style={{
+              padding: '12px 16px',
+              marginBottom: 16,
+              background: 'rgba(255, 255, 255, 0.02)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 8,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 12,
+              alignItems: 'center',
+            }}
+          >
+            {/* 关键词/实体搜索 */}
+            <Input
+              placeholder="搜索告警名称 / 实体 URI / 指纹 / 描述"
+              prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              style={{ width: 280 }}
+              allowClear
+            />
+
+            {/* 严重级别过滤 */}
+            <Select
+              placeholder="告警严重级"
+              value={severityFilter || undefined}
+              onChange={(val) => setSeverityFilter(val || '')}
+              style={{ width: 130 }}
+              allowClear
+              options={[
+                { label: 'CRITICAL', value: 'critical' },
+                { label: 'MAJOR', value: 'major' },
+                { label: 'MINOR', value: 'minor' },
+                { label: 'WARNING', value: 'warning' },
+                { label: 'INFO', value: 'info' },
+              ]}
+            />
+
+            {/* 数据源 Provider 过滤 */}
+            <Select
+              placeholder="数据源 Provider"
+              value={providerFilter || undefined}
+              onChange={(val) => setProviderFilter(val || '')}
+              style={{ width: 200 }}
+              allowClear
+              options={providerOptions}
+            />
+
+            {/* 仅看震荡 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Switch
+                checked={flappingOnly}
+                onChange={(checked) => setFlappingOnly(checked)}
+                size="small"
+              />
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>仅看震荡 Flapping</span>
+            </div>
+
+            {/* 重置筛选 */}
+            {hasActiveFilters && (
+              <Button
+                icon={<ClearOutlined />}
+                onClick={() => {
+                  setSearchKeyword('');
+                  setSeverityFilter('');
+                  setProviderFilter('');
+                  setFlappingOnly(false);
+                }}
+              >
+                重置
+              </Button>
+            )}
+          </div>
+
+          {/* 表格 */}
+          <Table
+            dataSource={filteredAlerts}
+            columns={columns}
+            rowKey="fingerprint"
+            loading={loading}
+            pagination={{
+              pageSize: 15,
+              showSizeChanger: true,
+              pageSizeOptions: ['15', '30', '50', '100'],
+              showTotal: (total) => `共 ${total} 条告警流`,
+            }}
+            size="middle"
+            style={{ background: 'transparent' }}
+            locale={{ emptyText: hasActiveFilters ? '未找到符合筛选条件的告警' : '暂无流式告警数据' }}
+            expandable={{
+              expandedRowRender: (record: NormalizedAlert) => (
+                <div
+                  style={{
+                    padding: '12px 18px',
+                    background: 'rgba(22, 119, 255, 0.03)',
+                    border: '1px dashed rgba(22, 119, 255, 0.25)',
+                    borderRadius: 8,
+                  }}
+                >
+                  <Row gutter={[16, 12]}>
+                    <Col span={12}>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6, fontSize: 13 }}>
+                        🏷️ 告警元数据标签 (Labels):
+                      </div>
+                      {record.labels && Object.keys(record.labels).length > 0 ? (
+                        <Space wrap>
+                          {Object.entries(record.labels).map(([k, v]) => (
+                            <Tag key={k} color="blue">
+                              <strong>{k}</strong>: {v}
+                            </Tag>
+                          ))}
+                        </Space>
+                      ) : (
+                        <span style={{ color: 'var(--text-secondary)' }}>无附加标签</span>
+                      )}
+                    </Col>
+                    {/* <Col span={12}>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6, fontSize: 13 }}>
+                        📝 详细描述与上下文 (Description):
+                      </div>
+                      <Paragraph
+                        style={{
+                          margin: 0,
+                          fontSize: 12,
+                          color: 'var(--text-secondary)',
+                          background: 'rgba(0, 0, 0, 0.2)',
+                          padding: '6px 10px',
+                          borderRadius: 4,
+                        }}
+                      >
+                        {record.description || '无详细描述'}
+                      </Paragraph>
+                    </Col> */}
+                  </Row>
+                  <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
+                    唯一指纹 (Fingerprint): <Text code>{record.fingerprint}</Text>
+                  </div>
+                </div>
+              ),
+            }}
+          />
+        </Card>
+      </Space>
+    </div>
+  );
+}

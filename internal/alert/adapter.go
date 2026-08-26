@@ -81,19 +81,18 @@ func convertMapToRawAlert(m map[string]any) (RawAlert, error) {
 	}
 	alert.Severity = mapSeverity(levelStr)
 
-	// 3. 数据源 (Source)
-	if src, ok := m["source"].(string); ok && strings.TrimSpace(src) != "" {
-		alert.Source = strings.TrimSpace(src)
-	} else if traceID, ok := m["traceId"].(string); ok && strings.TrimSpace(traceID) != "" {
-		alert.Source = strings.TrimSpace(traceID)
-	} else if mod, ok := m["module"].(string); ok && strings.TrimSpace(mod) != "" {
-		alert.Source = strings.TrimSpace(mod)
-	} else {
-		alert.Source = "kafka"
-	}
-
-	// 4. 关联实体识别 (EntityName / Device)
-	if src, ok := m["source"].(string); ok && strings.TrimSpace(src) != "" {
+	// 3. 关联实体识别 (EntityName / Device)
+	if entity, ok := m["entity_name"].(string); ok && strings.TrimSpace(entity) != "" {
+		alert.EntityName = strings.TrimSpace(entity)
+		alert.Labels["device"] = alert.EntityName
+	} else if dev, ok := m["device"].(string); ok && strings.TrimSpace(dev) != "" {
+		alert.EntityName = strings.TrimSpace(dev)
+		alert.Labels["device"] = alert.EntityName
+	} else if host, ok := m["host"].(string); ok && strings.TrimSpace(host) != "" {
+		alert.EntityName = strings.TrimSpace(host)
+		alert.Labels["device"] = alert.EntityName
+	} else if src, ok := m["source"].(string); ok && strings.TrimSpace(src) != "" {
+		// 第三方告警格式中，source 字段为产生告警的源设备名称 (如 "NJ-SCT-R01")
 		alert.EntityName = strings.TrimSpace(src)
 		alert.Labels["device"] = alert.EntityName
 	}
@@ -102,6 +101,22 @@ func convertMapToRawAlert(m map[string]any) (RawAlert, error) {
 		if alert.EntityName == "" {
 			alert.EntityName = strings.TrimSpace(comp)
 		}
+	}
+
+	// 4. 数据源接入通道/协议类型 (Source)
+	if ds, ok := m["data_source"].(string); ok && strings.TrimSpace(ds) != "" {
+		alert.Source = strings.TrimSpace(ds)
+	} else if collector, ok := m["collector"].(string); ok && strings.TrimSpace(collector) != "" {
+		alert.Source = strings.TrimSpace(collector)
+	} else if entity, ok := m["entity_name"].(string); ok && strings.TrimSpace(entity) != "" {
+		// 标准格式下：当存在明确的 entity_name 时，source 字段代表数据源技术类型 (如 prometheus / syslog)
+		if src, ok := m["source"].(string); ok && strings.TrimSpace(src) != "" {
+			alert.Source = strings.TrimSpace(src)
+		} else {
+			alert.Source = "kafka"
+		}
+	} else {
+		alert.Source = "kafka"
 	}
 	if serialNo, ok := m["serialNo"].(string); ok && strings.TrimSpace(serialNo) != "" {
 		alert.Labels["serial_number"] = strings.TrimSpace(serialNo)
@@ -135,6 +150,14 @@ func convertMapToRawAlert(m map[string]any) (RawAlert, error) {
 		for k, v := range customLabels {
 			alert.Labels[k] = fmt.Sprintf("%v", v)
 		}
+	}
+
+	// 5.5 数据源识别 (ProviderID / ProviderName)
+	if pid, ok := m["provider_id"].(string); ok && strings.TrimSpace(pid) != "" {
+		alert.ProviderID = strings.TrimSpace(pid)
+	}
+	if pName, ok := m["provider_name"].(string); ok && strings.TrimSpace(pName) != "" {
+		alert.ProviderName = strings.TrimSpace(pName)
 	}
 
 	// 6. 发生时间 (StartedAt): 统一采用系统实时摄入时间，确保滑动窗口与去重基准绝对精准

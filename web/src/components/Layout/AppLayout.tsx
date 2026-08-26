@@ -46,6 +46,11 @@ const menuItems = [
     label: '告警治理',
     children: [
       {
+        key: '/alerts/feed',
+        icon: <SyncOutlined />,
+        label: '告警动态流 (Feed)',
+      },
+      {
         key: '/alerts/filter',
         icon: <FilterOutlined />,
         label: '告警过滤',

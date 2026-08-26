@@ -59,6 +59,42 @@ func (h *AlertHandler) IngestAlerts(c *gin.Context) {
 	response.OK(c, incidents)
 }
 
+// ListAlerts 查询所有已归一化告警流 (Alerts Feed)
+// @Summary 查询全量归一化告警流 (Feed)
+// @Description 实时查询来自所有 Provider 的归一化告警列表，支持多维过滤与检索
+// @Tags Alerts
+// @Produce json
+// @Param limit query int false "返回最大条数 (默认 100)"
+// @Param severity query string false "级别过滤 (critical/major/minor/warning/info)"
+// @Param provider_name query string false "来源 Provider 名称过滤"
+// @Param provider_id query string false "来源 Provider ID 过滤"
+// @Param keyword query string false "搜索关键词 (告警名称/URI/指纹/描述)"
+// @Success 200 {object} response.Response{data=[]alert.NormalizedAlert}
+// @Router /api/v1/alerts/feed [get]
+func (h *AlertHandler) ListAlerts(c *gin.Context) {
+	limit := 100
+	if l := c.Query("limit"); l != "" {
+		if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			limit = val
+		}
+	}
+	severity := c.Query("severity")
+	providerID := c.Query("provider_id")
+	providerName := c.Query("provider_name")
+	if providerName != "" && providerID == "" {
+		providerID = providerName
+	}
+	keyword := c.Query("keyword")
+
+	list, err := h.alertSvc.ListAlerts(c.Request.Context(), limit, severity, providerID, keyword)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, list)
+}
+
 // ListIncidents 查询聚合事件列表
 // @Summary 查询聚合事件 (Incidents) 列表
 // @Description 查询系统收敛产生的事件列表，支持按状态和条数过滤

@@ -66,8 +66,9 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 	incidentMap := make(map[string]*Incident)
 
 	for _, raw := range rawAlerts {
-		// 第 0 阶段：前置过滤与丢弃 (Filter & Drop)
-		if filtered, ruleName := shouldFilterOutWithDetail(raw, a.cfg.FilterRules); filtered {
+		// 第 0 阶段：前置过滤与动作判定 (Drop or Silence)
+		action, ruleName := matchFilterRule(raw, a.cfg.FilterRules)
+		if strings.EqualFold(action, "drop") {
 			slog.Info("alert filtered and dropped by rule",
 				"rule", ruleName,
 				"name", raw.Name,
@@ -75,6 +76,16 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 				"entity", raw.EntityName,
 			)
 			continue
+		}
+
+		isSilenced := strings.EqualFold(action, "silence")
+		if isSilenced {
+			slog.Info("alert matched silence rule, will be recorded in feed but excluded from incident grouping",
+				"rule", ruleName,
+				"name", raw.Name,
+				"severity", raw.Severity,
+				"entity", raw.EntityName,
+			)
 		}
 
 		// 确定当前告警的去重与指纹配置 (优先使用 Provider 专属定制策略，未配置时采用 3分钟/标准维度 兜底)
@@ -95,6 +106,14 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 		}
 
 		norm := a.normalizer.NormalizeWithDedupRule(raw, matchedDedupRule)
+		if isSilenced {
+			if norm.Labels == nil {
+				norm.Labels = make(map[string]string)
+			}
+			norm.Labels["silenced"] = "true"
+			norm.Labels["silence_rule"] = ruleName
+		}
+
 		now := norm.StartedAt
 		if now.IsZero() {
 			now = time.Now()
@@ -111,6 +130,13 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 				existing.FlapCount++
 				existing.Severity = norm.Severity
 			}
+			if isSilenced {
+				if existing.Labels == nil {
+					existing.Labels = make(map[string]string)
+				}
+				existing.Labels["silenced"] = "true"
+				existing.Labels["silence_rule"] = ruleName
+			}
 			norm = existing
 		} else {
 			// 新告警或已超出旧窗口：重置/加入 activeAlerts
@@ -121,9 +147,15 @@ func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*I
 		}
 		normalizedList = append(normalizedList, norm)
 
-		// 2. 聚合成 Incident
+		// 2. 聚合成 Incident（若命中了静默规则，则跳过事件聚合与报警，仅保留告警记录）
+		if isSilenced {
+			continue
+		}
+
 		inc := a.groupIntoIncidentLocked(norm, now)
-		incidentMap[inc.ID] = inc
+		if inc != nil {
+			incidentMap[inc.ID] = inc
+		}
 	}
 
 	// 转换为列表
@@ -355,6 +387,61 @@ func (a *AlertAggregator) ListIncidents(limit int, status string) []*Incident {
 	return result
 }
 
+// ListAlerts 查询所有已归一化告警流（Alerts Feed）。
+func (a *AlertAggregator) ListAlerts(limit int, severity, providerID, keyword string) []*NormalizedAlert {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	alertMap := make(map[string]*NormalizedAlert)
+	for fp, alt := range a.activeAlerts {
+		if alt != nil {
+			alertMap[fp] = alt
+		}
+	}
+	for _, inc := range a.incidents {
+		for _, alt := range inc.Alerts {
+			if alt != nil {
+				if existing, ok := alertMap[alt.Fingerprint]; !ok || alt.LastSeenAt.After(existing.LastSeenAt) {
+					alertMap[alt.Fingerprint] = alt
+				}
+			}
+		}
+	}
+
+	kw := strings.ToLower(strings.TrimSpace(keyword))
+	sev := strings.ToLower(strings.TrimSpace(severity))
+	pid := strings.ToLower(strings.TrimSpace(providerID))
+
+	var result []*NormalizedAlert
+	for _, alt := range alertMap {
+		if sev != "" && strings.ToLower(string(alt.Severity)) != sev {
+			continue
+		}
+		if pid != "" && strings.ToLower(alt.ProviderID) != pid && strings.ToLower(alt.ProviderName) != pid {
+			continue
+		}
+		if kw != "" {
+			matchName := strings.Contains(strings.ToLower(alt.Name), kw)
+			matchURI := strings.Contains(strings.ToLower(alt.EntityURI), kw)
+			matchFP := strings.Contains(strings.ToLower(alt.Fingerprint), kw)
+			matchDesc := strings.Contains(strings.ToLower(alt.Description), kw)
+			if !matchName && !matchURI && !matchFP && !matchDesc {
+				continue
+			}
+		}
+		result = append(result, alt)
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].LastSeenAt.After(result[j].LastSeenAt)
+	})
+
+	if limit > 0 && len(result) > limit {
+		result = result[:limit]
+	}
+	return result
+}
+
 // GetIncident 获取单个事件详情。
 func (a *AlertAggregator) GetIncident(id string) (*Incident, error) {
 	a.mu.RLock()
@@ -454,14 +541,20 @@ func generateUUID() string {
 	return hex.EncodeToString(b)
 }
 
-// shouldFilterOut 判断原始告警是否命中前置过滤/静默丢弃规则
+// shouldFilterOut 判断原始告警是否命中前置过滤/丢弃规则
 func shouldFilterOut(raw RawAlert, rules []FilterRule) bool {
-	filtered, _ := shouldFilterOutWithDetail(raw, rules)
-	return filtered
+	action, _ := matchFilterRule(raw, rules)
+	return strings.EqualFold(action, "drop")
 }
 
-// shouldFilterOutWithDetail 判断原始告警是否命中前置过滤/静默丢弃规则并返回规则名称
+// shouldFilterOutWithDetail 判断原始告警是否命中前置过滤/丢弃规则并返回规则名称
 func shouldFilterOutWithDetail(raw RawAlert, rules []FilterRule) (bool, string) {
+	action, ruleName := matchFilterRule(raw, rules)
+	return strings.EqualFold(action, "drop"), ruleName
+}
+
+// matchFilterRule 匹配第一条命中的前置过滤/静默规则，并返回拦截动作 (drop/silence) 及规则名称
+func matchFilterRule(raw RawAlert, rules []FilterRule) (action string, ruleName string) {
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
@@ -554,16 +647,18 @@ func shouldFilterOutWithDetail(raw RawAlert, rules []FilterRule) (bool, string) 
 			}
 		}
 
-		// 命中规则且动作为 drop (默认 drop)
-		if r.Action == "" || strings.EqualFold(r.Action, "drop") {
-			name := r.Name
-			if name == "" {
-				name = r.ID
-			}
-			return true, name
+		// 命中规则：获取动作与规则名称
+		act := strings.ToLower(strings.TrimSpace(r.Action))
+		if act == "" {
+			act = "drop"
 		}
+		name := r.Name
+		if name == "" {
+			name = r.ID
+		}
+		return act, name
 	}
-	return false, ""
+	return "", ""
 }
 
 // matchAlertName 智能匹配告警名称（支持忽略大小写精确匹配与通配符 * 匹配，如 "Link*"、"*Drop*"）

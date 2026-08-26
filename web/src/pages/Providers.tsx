@@ -24,8 +24,6 @@ import {
   ReloadOutlined,
   ApiOutlined,
   ThunderboltOutlined,
-  CheckCircleOutlined,
-  ExclamationCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   CloudServerOutlined,
@@ -41,8 +39,6 @@ import {
   testProvider,
   type DataProvider,
   type CreateProviderPayload,
-  type ProviderType,
-  type ProviderCategory,
 } from '../api/provider';
 
 const { Title, Text, Paragraph } = Typography;
@@ -233,7 +229,6 @@ export const Providers: React.FC = () => {
   };
 
   const activeWorkersCount = providers.filter((p) => p.enabled).length;
-  const healthyCount = providers.filter((p) => p.status === 'HEALTHY' && p.enabled).length;
 
   return (
     <div style={{ padding: '24px 32px', maxWidth: 1440, margin: '0 auto' }}>

@@ -309,7 +309,7 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 	// 批量查询所有匹配事件关联的 alerts
 	if len(incidentIDs) > 0 {
 		alertsSQL := `
-			SELECT incident_id, fingerprint, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at
+			SELECT incident_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at
 			FROM incident_alerts
 			WHERE incident_id = ANY($1)
 			ORDER BY last_seen_at DESC
@@ -325,10 +325,14 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 				var aSev string
 				var labelsJSON []byte
 				var desc *string
+				var provID *string
+				var provName *string
 
 				if err := aRows.Scan(
 					&incID,
 					&a.Fingerprint,
+					&provID,
+					&provName,
 					&a.EntityURI,
 					&a.EntityType,
 					&a.Source,
@@ -341,6 +345,12 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 					&a.StartedAt,
 					&a.LastSeenAt,
 				); err == nil {
+					if provID != nil {
+						a.ProviderID = *provID
+					}
+					if provName != nil {
+						a.ProviderName = *provName
+					}
 					a.Severity = alert.Severity(aSev)
 					if desc != nil {
 						a.Description = *desc

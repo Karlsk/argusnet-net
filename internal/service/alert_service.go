@@ -93,6 +93,11 @@ func (s *AlertService) ListIncidents(ctx context.Context, limit int, status stri
 	return s.aggregator.ListIncidents(limit, status), nil
 }
 
+// ListAlerts 查询所有已归一化告警流（Alerts Feed）。
+func (s *AlertService) ListAlerts(ctx context.Context, limit int, severity, providerID, keyword string) ([]*alert.NormalizedAlert, error) {
+	return s.aggregator.ListAlerts(limit, severity, providerID, keyword), nil
+}
+
 // GetIncident 获取单个事件详情。
 func (s *AlertService) GetIncident(ctx context.Context, id string) (*alert.Incident, error) {
 	inc, err := s.repo.GetIncident(ctx, id)

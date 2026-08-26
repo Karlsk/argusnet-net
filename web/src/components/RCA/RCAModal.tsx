@@ -22,12 +22,10 @@ import {
   CloseCircleOutlined,
   ThunderboltOutlined,
   SafetyCertificateOutlined,
-  SendOutlined,
   ClusterOutlined,
   ToolOutlined,
   CodeOutlined,
   FileTextOutlined,
-  RightOutlined,
   ReloadOutlined,
   HistoryOutlined,
 } from '@ant-design/icons';
@@ -36,12 +34,14 @@ import {
   fetchRCAReportsList,
   fetchRCAReportDetail,
   type Incident,
+  type NormalizedAlert,
   type RCASOPNode,
   type RCAResult,
   type RCAReportSummary,
+  type Severity,
 } from '../../api/alert';
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 function AnimatedDots() {
   const [count, setCount] = useState(1);
@@ -52,6 +52,20 @@ function AnimatedDots() {
     return () => clearInterval(timer);
   }, []);
   return <span style={{ display: 'inline-block', width: 14, textAlign: 'left' }}>{'.'.repeat(count)}</span>;
+}
+
+function formatDateTime(dateStr?: string): string {
+  if (!dateStr) return '-';
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const YYYY = d.getFullYear();
+  const MM = pad(d.getMonth() + 1);
+  const DD = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const mm = pad(d.getMinutes());
+  const ss = pad(d.getSeconds());
+  return `${YYYY}-${MM}-${DD} ${hh}:${mm}:${ss}`;
 }
 
 interface RCAModalProps {
@@ -65,7 +79,6 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   const [result, setResult] = useState<RCAResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [executingMitigation, setExecutingMitigation] = useState(false);
   const [historyReports, setHistoryReports] = useState<RCAReportSummary[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<number | 'live'>('live');
   const stepListRef = useRef<HTMLDivElement>(null);
@@ -143,20 +156,12 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
 
   if (!incident) return null;
 
-  const handleExecuteMitigation = () => {
-    setExecutingMitigation(true);
-    setTimeout(() => {
-      setExecutingMitigation(false);
-      message.success('SOP 自愈预案已成功执行并下发控制器！已完成流量无损旁路。');
-    }, 1200);
-  };
-
   const getNodeIcon = (status: RCASOPNode['status']) => {
     switch (status) {
       case 'running':
         return <LoadingOutlined style={{ color: '#1677ff', fontSize: 14 }} />;
       case 'success':
-      case 'completed': // treat completed as success
+      case 'completed':
         return <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 14 }} />;
       case 'failed':
         return <CloseCircleOutlined style={{ color: '#ff4d4f', fontSize: 14 }} />;
@@ -177,7 +182,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
       case 'failed':
         return '诊断异常或失败';
       case 'success':
-      case 'completed': // completed 与 success 同义
+      case 'completed':
         return '诊断执行完成';
       default:
         return '诊断执行完成';
@@ -189,7 +194,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
       case 'running':
         return '正在执行';
       case 'success':
-      case 'completed': // completed 与 success 同义
+      case 'completed':
         return '执行完成';
       case 'failed':
         return '执行失败';
@@ -212,6 +217,21 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         return 'green';
       default:
         return 'geekblue';
+    }
+  };
+
+  const severityColor = (sev: Severity) => {
+    switch (sev) {
+      case 'critical':
+        return 'error';
+      case 'major':
+        return 'volcano';
+      case 'minor':
+        return 'warning';
+      case 'warning':
+        return 'gold';
+      default:
+        return 'blue';
     }
   };
 
@@ -240,7 +260,6 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                   value={selectedReportId}
                   onChange={(val) => {
                     if (val === 'live') {
-                      // 直接加载最新一条历史报告，而非重新发起分析（避免数据不一致）
                       if (historyReports.length > 0) {
                         handleSelectHistoryReport(historyReports[0].id, true);
                       }
@@ -259,7 +278,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                         ? new Date(rep.completed_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
                         : new Date(rep.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
                       return {
-                        label: `第 ${historyReports.length - idx} 次排查 (${timeStr}) [${rep.confidence}%]`,
+                        label: `第 ${historyReports.length - idx} 次排查 (${timeStr})`,
                         value: rep.id,
                       };
                     }),
@@ -301,39 +320,11 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         </div>
       }
       onCancel={onClose}
-      width={1180}
+      width={1200}
       footer={[
-        // <Popconfirm
-        //   key="reanalyze"
-        //   title="确认重新排查"
-        //   description="将重新发起一次完整的 RCA 分析，当前进行中的排查过程将被放弃，是否继续？"
-        //   onConfirm={() => startAnalysis(true)}
-        //   okText="确认"
-        //   cancelText="取消"
-        //   okButtonProps={{ danger: true }}
-        // >
-        //   <Button icon={<ReloadOutlined />} loading={analyzing}>
-        //     重新排查
-        //   </Button>
-        // </Popconfirm>,
         <Button key="close" onClick={onClose}>
           关闭
         </Button>,
-        // result && (
-        //   <Button
-        //     key="mitigate"
-        //     type="primary"
-        //     icon={<SendOutlined />}
-        //     loading={executingMitigation}
-        //     onClick={handleExecuteMitigation}
-        //     style={{
-        //       background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)',
-        //       borderColor: '#1677ff',
-        //     }}
-        //   >
-        //     一键执行推荐自愈预案
-        //   </Button>
-        // ),
       ]}
       style={{ top: 20 }}
     >
@@ -359,14 +350,14 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
             </strong>
           </div>
           <Space size="small">
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>故障实体:</span>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>故障源实体:</span>
             <Text code style={{ fontSize: 12 }}>{incident.primary_uri}</Text>
           </Space>
         </div>
 
         {/* 主工作区：左侧垂直流水线列表 + 右侧节点详情面板 */}
-        <div style={{ display: 'flex', gap: 12, height: '58vh', minHeight: 460 }}>
-          {/* 左侧：垂直流水线列表（可容纳任意多个节点，不挤压变形） */}
+        <div style={{ display: 'flex', gap: 12, height: '56vh', minHeight: 440 }}>
+          {/* 左侧：垂直流水线列表 */}
           <div
             ref={stepListRef}
             style={{
@@ -401,253 +392,187 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                   key={node.id}
                   onClick={() => setSelectedNodeId(node.id)}
                   style={{
-                    padding: '10px 12px',
+                    padding: '8px 10px',
                     borderRadius: 6,
                     cursor: 'pointer',
                     background: isSelected
-                      ? 'rgba(22, 119, 255, 0.16)'
+                      ? 'linear-gradient(135deg, rgba(22, 119, 255, 0.18) 0%, rgba(22, 119, 255, 0.08) 100%)'
                       : 'rgba(255, 255, 255, 0.02)',
                     border: isSelected
-                      ? '1px solid #1677ff'
+                      ? '1px solid var(--color-primary, #1677ff)'
                       : '1px solid rgba(255, 255, 255, 0.06)',
-                    transition: 'all 0.2s ease',
+                    transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 6,
+                    gap: 4,
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Space size={6} style={{ overflow: 'hidden' }}>
+                    <Space size={6}>
                       {getNodeIcon(node.status)}
-                      <span style={{ fontSize: 12, fontWeight: 600, color: isSelected ? '#1677ff' : 'var(--text-primary)' }}>
-                        步骤 {idx + 1}
+                      <span style={{ fontWeight: 600, fontSize: 13, color: isSelected ? 'var(--color-primary, #1677ff)' : 'var(--text-primary)' }}>
+                        {idx + 1}. {node.name}
                       </span>
-                      <Tag color={getCategoryColor(node.category)} style={{ fontSize: 11, padding: '0 4px', margin: 0 }}>
-                        {node.name.length > 14 ? `${node.name.slice(0, 14)}...` : node.name}
-                      </Tag>
                     </Space>
-                    <RightOutlined style={{ fontSize: 10, color: isSelected ? '#1677ff' : 'var(--text-secondary)' }} />
-                  </div>
-
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--text-secondary)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      lineHeight: '1.4',
-                    }}
-                    title={node.summary || getNodeSummaryText(node)}
-                  >
-                    {node.summary && node.summary.trim() ? (
-                      node.summary
-                    ) : node.status === 'running' ? (
-                      null  // 状态行已有"正在执行..."动画，摘要行不重复
-                    ) : (
-                      getNodeSummaryText(node)
-                    )}
+                    <Tag color={getCategoryColor(node.category)} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                      {node.category?.toUpperCase() || 'SOP'}
+                    </Tag>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-secondary)' }}>
-                    <span>
-                      {node.status === 'running' ? (
-                        <span style={{ color: '#1677ff' }}>
-                          正在执行
-                          <AnimatedDots />
-                        </span>
-                      ) : (
-                        getNodeStatusLabel(node.status)
-                      )}
+                    <span style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', maxWidth: 260 }}>
+                      {getNodeSummaryText(node)}
                     </span>
-                    {node.duration_ms ? <span>{node.duration_ms} ms</span> : null}
+                    {node.duration_ms ? <span>{node.duration_ms}ms</span> : null}
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* 右侧：选中节点深度诊断详情透视面板 */}
+          {/* 右侧：当前节点执行日志与指标详情 */}
           <div
             style={{
               flex: 1,
-              background: 'rgba(0, 0, 0, 0.18)',
+              background: 'rgba(0, 0, 0, 0.2)',
               border: '1px solid var(--border-color)',
               borderRadius: 8,
-              padding: 16,
+              padding: 14,
               overflowY: 'auto',
               display: 'flex',
               flexDirection: 'column',
-              gap: 14,
+              gap: 12,
             }}
           >
             {activeNode ? (
               <>
-                {/* 节点标题栏 */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 12, transition: 'all 0.3s ease' }}>
-                  <div>
-                    <Space size="small">
-                      <Tag color={getCategoryColor(activeNode.category)} style={{ fontSize: 12 }}>
-                        {activeNode.category ? activeNode.category.toUpperCase() : 'SOP STEP'}
-                      </Tag>
-                      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 'bold', color: 'var(--text-primary)' }}>
-                        {activeNode.name}
-                      </h3>
-                    </Space>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-                      节点 ID: <Text code style={{ fontSize: 11 }}>{activeNode.id}</Text>
-                    </div>
-                  </div>
-
-                  <Space>
-                    {activeNode.status === 'running' && <Tag color="processing">正在执行</Tag>}
-                    {(activeNode.status === 'success' || activeNode.status === 'completed') && <Tag color="success">执行成功</Tag>}
-                    {activeNode.duration_ms && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: 10 }}>
+                  <Space size="middle">
+                    <span style={{ fontSize: 15, fontWeight: 'bold', color: 'var(--text-primary)' }}>
+                      {activeNode.name}
+                    </span>
+                    <Tag color={getCategoryColor(activeNode.category)}>
+                      {activeNode.category?.toUpperCase()}
+                    </Tag>
+                  </Space>
+                  <Space size="small">
+                    <Badge
+                      status={activeNode.status === 'running' ? 'processing' : activeNode.status === 'success' || activeNode.status === 'completed' ? 'success' : 'error'}
+                      text={<span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{getNodeStatusLabel(activeNode.status)}</span>}
+                    />
+                    {activeNode.duration_ms ? (
                       <Tag icon={<ClockCircleOutlined />} color="default">
-                        耗时 {activeNode.duration_ms} ms
+                        耗时 {activeNode.duration_ms}ms
                       </Tag>
-                    )}
+                    ) : null}
                   </Space>
                 </div>
 
-                {/* 执行推导结论卡片 */}
-                <Card
-                  size="small"
-                  bordered={false}
-                  style={{
-                    background: 'rgba(22, 119, 255, 0.05)',
-                    border: '1px solid rgba(22, 119, 255, 0.2)',
-                    borderRadius: 6,
-                  }}
-                  title={
-                    <Space size={6}>
-                      <FileTextOutlined style={{ color: '#1677ff' }} />
-                      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                        诊断输出与分析摘要 (Step Summary)
-                      </span>
-                    </Space>
-                  }
-                >
-                  <Paragraph style={{ margin: 0, fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.6 }}>
-                    {activeNode.summary || '暂无诊断摘要'}
-                  </Paragraph>
-                </Card>
-
-                {/* 结构化指标与提取字段 */}
-                {activeNode.details && Object.keys(activeNode.details).length > 0 && (
-                  <Card
-                    size="small"
-                    bordered={false}
-                    style={{
-                      background: 'rgba(255, 255, 255, 0.02)',
-                      border: '1px solid var(--border-color)',
-                      borderRadius: 6,
-                    }}
-                    title={
-                      <Space size={6}>
-                        <ToolOutlined style={{ color: '#52c41a' }} />
-                        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                          执行参数与结构化指标 (Extracted Attributes)
-                        </span>
-                      </Space>
-                    }
-                  >
-                    <Row gutter={[12, 8]}>
-                      {Object.entries(activeNode.details).map(([k, v]) => (
-                        <Col span={12} key={k}>
-                          <div
-                            style={{
-                              padding: '6px 10px',
-                              background: 'rgba(0, 0, 0, 0.25)',
-                              border: '1px solid rgba(255, 255, 255, 0.05)',
-                              borderRadius: 4,
-                              fontSize: 12,
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                            }}
-                          >
-                            <span style={{ color: 'var(--text-secondary)', fontFamily: 'monospace' }}>{k}</span>
-                            <span style={{ color: '#52c41a', fontFamily: 'monospace', fontWeight: 500 }}>
-                              {typeof v === 'object' ? JSON.stringify(v) : String(v)}
-                            </span>
-                          </div>
-                        </Col>
-                      ))}
-                    </Row>
-                  </Card>
-                )}
-
-                {/* 控制台排障日志 (终端视图) */}
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <CodeOutlined /> 节点排查控制台日志 ({activeNode.logs?.length || 0})
+                {/* 诊断结论/步骤摘要 */}
+                <div style={{ padding: '8px 12px', background: 'rgba(255, 255, 255, 0.03)', borderRadius: 6, border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    📌 步骤诊断摘要
                   </div>
-                  <div
-                    style={{
-                      background: '#0d1117',
-                      border: '1px solid #30363d',
-                      borderRadius: 6,
-                      padding: '10px 12px',
-                      fontSize: 12,
-                      color: '#58a6ff',
-                      fontFamily: 'SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace',
-                      minHeight: 110,
-                      maxHeight: 160,
-                      overflowY: 'auto',
-                    }}
-                  >
-                    {activeNode.logs && activeNode.logs.length > 0 ? (
-                      activeNode.logs.map((log, lIdx) => (
-                        <div key={lIdx} style={{ lineHeight: 1.5 }}>
-                          <span style={{ color: '#8b949e', marginRight: 8 }}>$</span>
-                          <span>{log}</span>
-                        </div>
-                      ))
-                    ) : (
-                      <span style={{ color: '#8b949e' }}>等待日志输出...</span>
-                    )}
+                  <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.6 }}>
+                    {getNodeSummaryText(activeNode)}
                   </div>
                 </div>
+
+                {/* 拓扑/遥测推导详情 */}
+                {activeNode.details && Object.keys(activeNode.details).length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      🔬 遥测指标与因果推导数据
+                    </div>
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        background: '#0d1117',
+                        border: '1px solid #30363d',
+                        borderRadius: 6,
+                        fontFamily: 'SFMono-Regular, Consolas, Menlo, monospace',
+                        fontSize: 12,
+                        color: '#c9d1d9',
+                        overflowX: 'auto',
+                      }}
+                    >
+                      <pre style={{ margin: 0 }}>{JSON.stringify(activeNode.details, null, 2)}</pre>
+                    </div>
+                  </div>
+                )}
+
+                {/* 执行日志 */}
+                {activeNode.logs && activeNode.logs.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      📜 实时执行日志
+                    </div>
+                    <div
+                      style={{
+                        flex: 1,
+                        padding: '10px 12px',
+                        background: '#0d1117',
+                        border: '1px solid #30363d',
+                        borderRadius: 6,
+                        fontFamily: 'SFMono-Regular, Consolas, Menlo, monospace',
+                        fontSize: 12,
+                        color: '#58a6ff',
+                        overflowY: 'auto',
+                        minHeight: 120,
+                      }}
+                    >
+                      {activeNode.logs.map((log, i) => (
+                        <div key={i} style={{ lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                          <span style={{ color: '#8b949e', marginRight: 8 }}>[{i + 1}]</span>
+                          {log}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
-              <div style={{ textAlign: 'center', margin: 'auto', color: 'var(--text-secondary)' }}>
-                请在左侧选择排障步骤查看详情
+              <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-secondary)' }}>
+                请选择左侧排障步骤以查看实时诊断日志
               </div>
             )}
           </div>
         </div>
 
-        {/* 底部最终根因裁决与自愈预案报告 */}
+        {/* 底部：排障推导结论与自愈预案卡片 */}
         {result && (
           <Card
             size="small"
-            bordered={false}
             style={{
-              background: 'linear-gradient(135deg, rgba(22, 119, 255, 0.1) 0%, rgba(82, 196, 26, 0.1) 100%)',
-              border: '1px solid rgba(22, 119, 255, 0.35)',
+              background: 'linear-gradient(135deg, rgba(22, 119, 255, 0.08) 0%, rgba(82, 196, 26, 0.06) 100%)',
+              border: '1px solid rgba(22, 119, 255, 0.3)',
               borderRadius: 8,
-              marginTop: 4,
             }}
+            title={
+              <Space>
+                <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
+                  AIOps 智能根因分析结论
+                </span>
+                {/* <Tag color={result.confidence >= 90 ? 'success' : result.confidence >= 70 ? 'warning' : 'default'}>
+                  置信度 {result.confidence}%
+                </Tag> */}
+              </Space>
+            }
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <SafetyCertificateOutlined style={{ color: '#52c41a', fontSize: 16 }} />
-                  <strong style={{ fontSize: 14, color: 'var(--text-primary)' }}>
-                    {result.title}
-                  </strong>
-                  <Tag color="success" style={{ marginLeft: 6 }}>
-                    置信度 {result.confidence}%
-                  </Tag>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
+              <div style={{ flex: 1, minWidth: 320 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  🎯 根因实体: <Text code style={{ fontSize: 13, color: '#1677ff' }}>{result.root_cause_uri || incident.primary_uri}</Text>
+                  <Tag color="volcano" style={{ marginLeft: 8 }}>{result.root_cause_type || 'Unknown'}</Tag>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, lineHeight: 1.5 }}>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
                   {result.description}
                 </div>
-                <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>受影响范围:</span>
-                  {result.impact_scope?.map((uri, uIdx) => (
-                    <Tag key={uIdx} color="blue" icon={<ClusterOutlined />} style={{ fontSize: 11 }}>
+                <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>影响实体范围:</span>
+                  {result.impact_scope?.map((uri) => (
+                    <Tag key={uri} color="default" style={{ fontSize: 11 }}>
                       {uri}
                     </Tag>
                   ))}

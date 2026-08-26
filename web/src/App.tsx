@@ -9,6 +9,7 @@ import AlertFilter from './pages/AlertFilter';
 import AlertDedup from './pages/AlertDedup';
 import AlertCorrelation from './pages/AlertCorrelation';
 import AlertSimulator from './pages/AlertSimulator';
+import AlertFeed from './pages/AlertFeed';
 import Providers from './pages/Providers';
 import Settings from './pages/Settings';
 
@@ -20,7 +21,8 @@ export default function App() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/topology" element={<Topology />} />
           <Route path="/incidents" element={<Incidents />} />
-          <Route path="/alerts" element={<Navigate to="/alerts/filter" replace />} />
+          <Route path="/alerts" element={<Navigate to="/alerts/feed" replace />} />
+          <Route path="/alerts/feed" element={<AlertFeed />} />
           <Route path="/alerts/filter" element={<AlertFilter />} />
           <Route path="/alerts/dedup" element={<AlertDedup />} />
           <Route path="/alerts/correlation" element={<AlertCorrelation />} />

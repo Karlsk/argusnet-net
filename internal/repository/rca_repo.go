@@ -371,7 +371,7 @@ func (r *PGRCARepository) ListReportsByIncident(ctx context.Context, incidentID 
 		       title, conclusion, confidence, impact_scope, mitigation_action,
 		       status, duration_ms, created_at, completed_at
 		FROM rca_reports
-		WHERE incident_id = $1 AND status = 'completed'
+		WHERE incident_id = $1
 		ORDER BY created_at DESC`
 
 	rows, err := r.pool.Query(ctx, query, incidentID)
@@ -507,7 +507,7 @@ func (m *MemRCARepository) ListReportsByIncident(_ context.Context, incidentID s
 
 	var list []*RCAReportRecord
 	for _, r := range m.reports {
-		if r.IncidentID == incidentID && r.Status == "completed" {
+		if r.IncidentID == incidentID {
 			list = append(list, r)
 		}
 	}

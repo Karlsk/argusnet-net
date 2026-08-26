@@ -27,7 +27,6 @@ import {
   ClockCircleOutlined,
   SearchOutlined,
   ClearOutlined,
-  FilterOutlined,
 } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {

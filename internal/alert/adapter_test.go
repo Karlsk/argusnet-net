@@ -44,7 +44,7 @@ func TestParseKafkaAlertMessage_RealWorldSample(t *testing.T) {
 	assert.Equal(t, "TCP连接MD5认证失败", a.Name)
 	assert.Equal(t, alert.SeverityWarning, a.Severity)
 	assert.Equal(t, "NJ-SCT-R01", a.EntityName)
-	assert.Equal(t, "NJ-SCT-R01", a.Source)
+	assert.Equal(t, "kafka", a.Source)
 	assert.Equal(t, "NJ-SCT-R01", a.Labels["device"])
 	assert.Equal(t, "192.168.169.1", a.Labels["component"])
 	assert.Equal(t, "DEV530415", a.Labels["serial_number"])
