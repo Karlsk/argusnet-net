@@ -26,9 +26,11 @@ import {
   ReloadOutlined,
   HistoryOutlined,
   CopyOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
+  cancelRCAAnalysis,
   fetchRCAReportsList,
   fetchRCAReportDetail,
   type Incident,
@@ -186,6 +188,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   const [nodes, setNodes] = useState<RCASOPNode[]>([]);
   const [result, setResult] = useState<RCAResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [historyReports, setHistoryReports] = useState<RCAReportSummary[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<number | 'live'>('live');
@@ -229,6 +232,22 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
       message.error(`RCA 分析发生异常：${err instanceof Error ? err.message : '未知错误'}`);
       setAnalyzing(false);
     });
+  };
+
+  // 中途取消正在运行中的排障分析
+  const handleCancelAnalysis = async () => {
+    if (!incident) return;
+    try {
+      setCanceling(true);
+      await cancelRCAAnalysis(incident.id);
+      message.warning('已成功中途中止当前排障分析');
+      setAnalyzing(false);
+      refreshHistoryList(incident.id);
+    } catch (err) {
+      message.error(`中止排障失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setCanceling(false);
+    }
   };
 
   // 切换到查看某个历史版本
@@ -412,23 +431,43 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                 </span>
               }
             />
-            <Tag color="default">已执行 {nodes.length} 个 SOP 节点</Tag>
-            <Popconfirm
-              title="确认重新排查"
-              description="将重新发起一次完整的 RCA 分析，当前进行中的排查过程将被放弃，是否继续？"
-              onConfirm={() => startAnalysis(true)}
-              okText="确认"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-            >
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                loading={analyzing}
+            <Tag color="default">已执行 {safeNodes.length} 个 SOP 节点</Tag>
+
+            {analyzing ? (
+              <Popconfirm
+                title="确认中止当前排障分析？"
+                description="中止后 SOP 引擎将立即停止诊断并释放连接，是否继续？"
+                onConfirm={handleCancelAnalysis}
+                okText="确认中止"
+                cancelText="继续排查"
+                okButtonProps={{ danger: true }}
               >
-                重新排查
-              </Button>
-            </Popconfirm>
+                <Button
+                  size="small"
+                  danger
+                  type="primary"
+                  icon={<StopOutlined />}
+                  loading={canceling}
+                >
+                  中止分析
+                </Button>
+              </Popconfirm>
+            ) : (
+              <Popconfirm
+                title="确认重新排查"
+                description="将重新发起一次完整的 RCA 分析，是否继续？"
+                onConfirm={() => startAnalysis(true)}
+                okText="确认"
+                cancelText="取消"
+              >
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                >
+                  重新排查
+                </Button>
+              </Popconfirm>
+            )}
           </Space>
         </div>
       }

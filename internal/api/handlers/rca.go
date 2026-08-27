@@ -126,3 +126,27 @@ func (h *RCAHandler) GetReportDetail(c *gin.Context) {
 	})
 }
 
+// CancelIncidentAnalysis 中途取消正在运行中的排障分析
+// @Summary 取消正在运行中的 Incident 排障任务
+// @Tags RCA
+// @Produce json
+// @Param incident_id query string true "待取消的 Incident ID"
+// @Router /api/v1/rca/analyze/cancel [post]
+func (h *RCAHandler) CancelIncidentAnalysis(c *gin.Context) {
+	incidentID := c.Query("incident_id")
+	if incidentID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400001, "message": "missing incident_id parameter"})
+		return
+	}
+
+	if err := h.rcaSvc.CancelIncidentAnalysis(c.Request.Context(), incidentID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400001, "message": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "排障任务已成功中止",
+	})
+}
+

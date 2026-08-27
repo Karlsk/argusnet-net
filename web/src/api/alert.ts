@@ -279,6 +279,19 @@ export async function fetchRCAReportDetail(reportId: number): Promise<{
 }
 
 /**
+ * 中途取消正在运行中的 Incident 排障分析 — POST /api/v1/rca/analyze/cancel
+ */
+export async function cancelRCAAnalysis(incidentId: string): Promise<void> {
+  const resp = await fetch(`/api/v1/rca/analyze/cancel?incident_id=${encodeURIComponent(incidentId)}`, {
+    method: 'POST',
+  });
+  if (!resp.ok) {
+    const json = await resp.json().catch(() => ({}));
+    throw new Error(json.message || `cancel RCA failed with status ${resp.status}`);
+  }
+}
+
+/**
  * 获取全量告警动态流 (Alerts Feed) — GET /api/v1/alerts/feed
  */
 export async function fetchAlertsFeed(params?: {

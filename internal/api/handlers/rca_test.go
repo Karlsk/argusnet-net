@@ -41,8 +41,11 @@ func (m *mockSOPClient) ExecuteAnalyzeStream(ctx context.Context, req sop.SOPAna
 			Nodes:         nodes,
 			CompletedAt:   time.Now(),
 		},
-		TimestampMs: time.Now().UnixMilli(),
 	})
+	return nil
+}
+
+func (m *mockSOPClient) CancelTask(ctx context.Context, taskID string) error {
 	return nil
 }
 
@@ -57,6 +60,7 @@ func setupRCARouter() (*gin.Engine, *repository.MemAlertRepository, *repository.
 	h := handlers.NewRCAHandler(rcaSvc)
 
 	r.GET("/api/v1/rca/analyze/stream", h.StreamAnalyzeIncident)
+	r.POST("/api/v1/rca/analyze/cancel", h.CancelIncidentAnalysis)
 
 	return r, alertRepo, rcaRepo
 }
@@ -101,4 +105,20 @@ func TestRCAHandler_StreamAnalyze(t *testing.T) {
 		}
 	}
 	assert.GreaterOrEqual(t, eventCount, 4) // 包含多个节点的推进事件与完成事件
+}
+
+func TestRCAHandler_CancelAnalyze(t *testing.T) {
+	r, _, _ := setupRCARouter()
+
+	// 1. 未提供 incident_id
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/rca/analyze/cancel", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	// 2. 针对不存在的 incident 取消
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/rca/analyze/cancel?incident_id=non-existent", nil)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	assert.Equal(t, http.StatusBadRequest, w2.Code)
 }

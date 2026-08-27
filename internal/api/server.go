@@ -106,6 +106,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 
 	// RCA & SOP Stream
 	s.router.GET("/rca/analyze/stream", rcaH.StreamAnalyzeIncident)
+	s.router.POST("/rca/analyze/cancel", rcaH.CancelIncidentAnalysis)
 	s.router.GET("/rca/reports", rcaH.ListReports)
 	s.router.GET("/rca/reports/:id", rcaH.GetReportDetail)
 

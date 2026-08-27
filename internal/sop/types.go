@@ -11,10 +11,11 @@ import (
 type SOPStreamEventType string
 
 const (
-	EventNodeStart    SOPStreamEventType = "node_start"
-	EventNodeComplete SOPStreamEventType = "node_complete"
-	EventRCAFinished  SOPStreamEventType = "rca_finished"
-	EventError        SOPStreamEventType = "error"
+	EventTaskSubmitted SOPStreamEventType = "task_submitted"
+	EventNodeStart     SOPStreamEventType = "node_start"
+	EventNodeComplete  SOPStreamEventType = "node_complete"
+	EventRCAFinished   SOPStreamEventType = "rca_finished"
+	EventError         SOPStreamEventType = "error"
 )
 
 // RCANodeStatus SOP 节点状态
@@ -69,6 +70,7 @@ type SOPAnalyzeRequest struct {
 // SOPStreamEvent 向前端 SSE 推送的增量事件消息
 type SOPStreamEvent struct {
 	Type        SOPStreamEventType `json:"event"`
+	TaskID      string             `json:"task_id,omitempty"`
 	Node        *RCASOPNode        `json:"node,omitempty"`
 	Result      *RCAResult         `json:"result,omitempty"`
 	Error       string             `json:"error,omitempty"`
@@ -137,4 +139,15 @@ type XWRCAStatusResponse struct {
 		Error      any                 `json:"error"`
 	} `json:"data"`
 	Msg any `json:"msg"`
+}
+
+// XWRCACancelResponse 取消 POST /api/v1/xw-rca/task/{task_id}/cancel 的响应
+type XWRCACancelResponse struct {
+	Code int `json:"code"`
+	Data struct {
+		TaskID string `json:"task_id"`
+		Status string `json:"status"` // "canceled"
+	} `json:"data"`
+	Msg    string `json:"msg"`
+	Detail string `json:"detail,omitempty"`
 }

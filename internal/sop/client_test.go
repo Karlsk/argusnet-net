@@ -125,9 +125,9 @@ func TestHTTPClient_RemoteXWRCA(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, events, 3)
 
-	// 1. 验证初始派发的 running 事件
-	assert.Equal(t, sop.EventNodeStart, events[0].Type)
-	assert.Equal(t, sop.NodeStatusRunning, events[0].Node.Status)
+	// 1. 验证提交后派发的 EventTaskSubmitted 事件
+	assert.Equal(t, sop.EventTaskSubmitted, events[0].Type)
+	assert.Equal(t, "rca_test_task_123", events[0].TaskID)
 
 	// 2. 验证完成的 step 事件
 	assert.Equal(t, sop.EventNodeComplete, events[1].Type)
@@ -138,4 +138,28 @@ func TestHTTPClient_RemoteXWRCA(t *testing.T) {
 	assert.Equal(t, sop.EventRCAFinished, events[2].Type)
 	assert.Equal(t, 98, events[2].Result.Confidence)
 	assert.Contains(t, events[2].Result.Description, "两端 BGP 会话处于 Established 状态")
+}
+
+func TestHTTPClient_CancelTask(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/xw-rca/task/rca_test_cancel_1/cancel", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code": 0, "data": {"task_id": "rca_test_cancel_1", "status": "canceled"}, "msg": "任务已成功中途取消"}`))
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	cfg := config.SOPConfig{
+		Enabled:        true,
+		BaseURL:        server.URL,
+		WorkflowID:     "nightgate_analysis",
+		TimeoutSeconds: 5,
+	}
+	client := sop.NewHTTPClient(cfg)
+
+	err := client.CancelTask(context.Background(), "rca_test_cancel_1")
+	require.NoError(t, err)
 }

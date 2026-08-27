@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -17,6 +18,8 @@ import (
 type rcaActiveTask struct {
 	incidentID string
 	reportID   int64
+	taskID     string // 外部 SOP 平台下发的真实 task_id
+	cancel     context.CancelFunc
 	mu         sync.RWMutex
 	nodes      []*sop.RCASOPNode
 	result     *sop.RCAResult
@@ -277,6 +280,10 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	task.mu.Lock()
+	task.cancel = cancel
+	task.mu.Unlock()
+
 	slog.Info("background RCA worker started",
 		"incident_id", inc.ID,
 		"primary_uri", inc.PrimaryURI,
@@ -302,11 +309,12 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 		defer task.mu.Unlock()
 
 		switch event.Type {
-		// case sop.EventNodeStart:
-		// 	// 将 running 态节点 upsert 进 task.nodes，使新连接客户端补发时能看到正在执行的步骤
-		// 	if event.Node != nil {
-		// 		upsertNode(task, event.Node)
-		// 	}
+		case sop.EventTaskSubmitted:
+			if event.TaskID != "" {
+				task.taskID = event.TaskID
+				slog.Info("attached sop task_id to active task", "incident_id", inc.ID, "task_id", event.TaskID)
+			}
+			return
 
 		case sop.EventNodeComplete:
 			if event.Node != nil {
@@ -511,4 +519,72 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 	}
 
 	return result, nodes, nil
+}
+
+// CancelIncidentAnalysis 中途取消正在运行中的排障分析任务
+func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID string) error {
+	s.tasksMu.Lock()
+	task, ok := s.tasks[incidentID]
+	s.tasksMu.Unlock()
+
+	if !ok {
+		return errors.New("当前事件没有正在运行的排障任务")
+	}
+
+	task.mu.Lock()
+	if task.isDone {
+		task.mu.Unlock()
+		return errors.New("排障任务已结束或已被中止")
+	}
+
+	// 1. 若外部 SOP 平台的 taskID 存在，向第三方平台发送取消请求
+	taskID := task.taskID
+	if taskID != "" && s.sopClient != nil {
+		go func() {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := s.sopClient.CancelTask(cancelCtx, taskID); err != nil {
+				slog.Warn("call sop cancel task failed", "task_id", taskID, "error", err)
+			}
+		}()
+	}
+
+	// 2. 本地触发 Context Cancel，中断 SSE 读写
+	if task.cancel != nil {
+		task.cancel()
+	}
+
+	task.isDone = true
+	task.err = errors.New("用户手动中止了排障分析流程")
+
+	// 3. 落库更新报告状态为 failed，并记录结论
+	if s.rcaRepo != nil && task.reportID > 0 {
+		_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+			ID:         task.reportID,
+			IncidentID: incidentID,
+			Status:     "failed",
+			Conclusion: "用户手动中止了排障分析流程",
+		})
+	}
+
+	// 4. 广播给当前所有监听客户端
+	cancelEvent := sop.SOPStreamEvent{
+		Type:        sop.EventError,
+		Error:       "排障任务已被用户手动中止",
+		TimestampMs: time.Now().UnixMilli(),
+	}
+	for ch := range task.listeners {
+		select {
+		case ch <- cancelEvent:
+		default:
+		}
+	}
+	task.mu.Unlock()
+
+	slog.Info("RCA task canceled successfully by user",
+		"incident_id", incidentID,
+		"report_id", task.reportID,
+		"sop_task_id", taskID,
+	)
+	return nil
 }

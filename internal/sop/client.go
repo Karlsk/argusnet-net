@@ -19,6 +19,7 @@ import (
 // Client SOP 诊断服务客户端接口。
 type Client interface {
 	ExecuteAnalyzeStream(ctx context.Context, req SOPAnalyzeRequest, onEvent func(SOPStreamEvent)) error
+	CancelTask(ctx context.Context, taskID string) error
 }
 
 // HTTPClient 实现了调用外部 AIOps / SOP 排障服务并支持本地 Fallback 引擎的客户端。
@@ -59,6 +60,57 @@ func (c *HTTPClient) ExecuteAnalyzeStream(
 
 	// 直接调用外部真实 SOP 排障服务并返回真实执行错误
 	return c.callRemoteXWRCA(ctx, req, onEvent)
+}
+
+// CancelTask 中途取消正在运行中的 SOP 排障任务 (POST /api/v1/xw-rca/task/{task_id}/cancel)
+func (c *HTTPClient) CancelTask(ctx context.Context, taskID string) error {
+	if !c.cfg.Enabled {
+		return nil
+	}
+	if taskID == "" {
+		return fmt.Errorf("task_id is empty")
+	}
+
+	baseURL := strings.TrimRight(c.cfg.BaseURL, "/")
+	if baseURL == "" && c.cfg.Endpoint != "" {
+		baseURL = strings.TrimRight(c.cfg.Endpoint, "/")
+	}
+	if baseURL == "" {
+		return fmt.Errorf("sop base_url is empty")
+	}
+
+	cancelURL := fmt.Sprintf("%s/api/v1/xw-rca/task/%s/cancel", baseURL, taskID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cancelURL, nil)
+	if err != nil {
+		return fmt.Errorf("create cancel request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("do cancel request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusOK {
+		slog.Info("xw-rca task canceled successfully", "task_id", taskID, "response", string(bodyBytes))
+		return nil
+	}
+
+	var cancelResp XWRCACancelResponse
+	_ = json.Unmarshal(bodyBytes, &cancelResp)
+	errMsg := cancelResp.Msg
+	if errMsg == "" {
+		errMsg = cancelResp.Detail
+	}
+	if errMsg == "" {
+		errMsg = string(bodyBytes)
+	}
+	return fmt.Errorf("cancel task failed (status %d): %s", resp.StatusCode, errMsg)
 }
 
 // callRemoteXWRCA 适配第三方 AIOps 排障平台 (xw-rca) 的两阶段任务架构：
@@ -157,6 +209,13 @@ func (c *HTTPClient) callRemoteXWRCA(
 		"task_id", taskID,
 		"stream_url", streamURLPath,
 	)
+
+	// 派发任务已提交事件，供上层捕获外部 task_id
+	onEvent(SOPStreamEvent{
+		Type:        EventTaskSubmitted,
+		TaskID:      taskID,
+		TimestampMs: time.Now().UnixMilli(),
+	})
 
 	// 2. 建立 SSE 长连接订阅实时步骤
 	streamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURLPath, nil)
@@ -280,9 +339,14 @@ func (c *HTTPClient) callRemoteXWRCA(
 				status = NodeStatusRunning
 			case "completed":
 				status = NodeStatusCompleted
+			case "failed", "error":
+				status = NodeStatusFailed
+			case "canceled", "cancelled":
+				status = NodeStatusFailed
 			default:
-				// 兼容旧字段，fallback 到原有判断逻辑
-				if step.ElapsedMs == 0 || step.StepResult == "" {
+				if strings.ToLower(step.NodeType) == "cancel" {
+					status = NodeStatusFailed
+				} else if step.ElapsedMs == 0 || step.StepResult == "" {
 					status = NodeStatusRunning
 				} else {
 					status = NodeStatusCompleted
