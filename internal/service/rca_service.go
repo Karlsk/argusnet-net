@@ -113,45 +113,33 @@ func (s *RCAService) AnalyzeIncidentStream(
 				})
 			}
 
-			// 如果上一次是完成态，回放最终根因结论
-			if cachedReport.Status == "completed" {
-				completedAt := time.Now()
-				if cachedReport.CompletedAt != nil {
-					completedAt = *cachedReport.CompletedAt
-				}
-				finalResult := &sop.RCAResult{
-					IncidentID:       cachedReport.IncidentID,
-					RootCauseURI:     cachedReport.RootCauseURI,
-					RootCauseType:    cachedReport.RootCauseType,
-					Title:            cachedReport.Title,
-					Description:      cachedReport.Conclusion,
-					Confidence:       cachedReport.Confidence,
-					ImpactScope:      cachedReport.ImpactScope,
-					MitigationAction: cachedReport.MitigationAction,
-					Nodes:            replayedNodes,
-					CompletedAt:      completedAt,
-				}
-				onEvent(sop.SOPStreamEvent{
-					Type:        sop.EventRCAFinished,
-					Result:      finalResult,
-					TimestampMs: completedAt.UnixMilli(),
-				})
-				return nil
+			// 无论是完成态还是中止/失败态，均回放最终诊断结论快照（便于前端完整展示结论与排障建议）
+			completedAt := time.Now()
+			if cachedReport.CompletedAt != nil {
+				completedAt = *cachedReport.CompletedAt
 			}
-
-			// 如果上一次是失败态，回放错误事件并退出，避免自动无休止发起新任务
-			if cachedReport.Status == "failed" {
-				errMsg := "上一次排障分析异常中断或超时（若需重试请点击「重新排查」按钮）"
-				if cachedReport.Conclusion != "" {
-					errMsg = cachedReport.Conclusion
-				}
-				onEvent(sop.SOPStreamEvent{
-					Type:        sop.EventError,
-					Error:       errMsg,
-					TimestampMs: time.Now().UnixMilli(),
-				})
-				return nil
+			conclusion := cachedReport.Conclusion
+			if conclusion == "" && cachedReport.Status == "failed" {
+				conclusion = "上一次排障分析异常中断或超时（若需重试请点击「重新排查」按钮）"
 			}
+			finalResult := &sop.RCAResult{
+				IncidentID:       cachedReport.IncidentID,
+				RootCauseURI:     cachedReport.RootCauseURI,
+				RootCauseType:    cachedReport.RootCauseType,
+				Title:            cachedReport.Title,
+				Description:      conclusion,
+				Confidence:       cachedReport.Confidence,
+				ImpactScope:      cachedReport.ImpactScope,
+				MitigationAction: cachedReport.MitigationAction,
+				Nodes:            replayedNodes,
+				CompletedAt:      completedAt,
+			}
+			onEvent(sop.SOPStreamEvent{
+				Type:        sop.EventRCAFinished,
+				Result:      finalResult,
+				TimestampMs: completedAt.UnixMilli(),
+			})
+			return nil
 		}
 	}
 
@@ -390,11 +378,16 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 		case sop.EventError:
 			task.err = fmt.Errorf("rca failed: %s", event.Error)
 			task.isDone = true
-			if s.rcaRepo != nil && task.reportID > 0 {
+			if s.rcaRepo != nil && task.reportID > 0 && task.result == nil {
 				_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
-					ID:         task.reportID,
-					IncidentID: inc.ID,
-					Status:     "failed",
+					ID:               task.reportID,
+					IncidentID:       inc.ID,
+					RootCauseURI:     inc.PrimaryURI,
+					RootCauseType:    "Error",
+					Title:            inc.Title + " (排查异常)",
+					Conclusion:       event.Error,
+					MitigationAction: "排障过程发生错误，建议检查告警与排障引擎日志。",
+					Status:           "failed",
 				})
 			}
 		}
@@ -422,23 +415,28 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 			default:
 			}
 		}
-		task.mu.Unlock()
 
 		// 无论是超时、网络断开还是其他错误，确保 DB 中的 report 状态从 running 收敛到 failed，
 		// 避免报告长期停留在 running 状态而无法被清理或重新触发。
-		// 注意：若 onEvent(EventError) 路径已先将状态更新为 failed，UpdateReport 是幂等的，不影响正确性。
-		if s.rcaRepo != nil && task.reportID > 0 {
+		// 注意：若任务已经被手动中止或已写入结论，不要用空字段覆盖已落库的结论！
+		if s.rcaRepo != nil && task.reportID > 0 && task.result == nil {
 			slog.Warn("background RCA task failed, marking report as failed in database",
 				"incident_id", inc.ID,
 				"report_id", task.reportID,
 				"error", err,
 			)
 			_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
-				ID:         task.reportID,
-				IncidentID: inc.ID,
-				Status:     "failed",
+				ID:               task.reportID,
+				IncidentID:       inc.ID,
+				RootCauseURI:     inc.PrimaryURI,
+				RootCauseType:    "Error",
+				Title:            inc.Title + " (排查异常中断)",
+				Conclusion:       fmt.Sprintf("排障执行异常中断: %v", err),
+				MitigationAction: "外部排障服务通信异常，建议检查服务状态后重试。",
+				Status:           "failed",
 			})
 		}
+		task.mu.Unlock()
 	}
 
 	// 任务完成后，保留 10 秒后从内存任务表清理（数据库已有完整持久化）
@@ -557,17 +555,84 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 	task.isDone = true
 	task.err = errors.New("用户手动中止了排障分析流程")
 
-	// 3. 落库更新报告状态为 failed，并记录结论
+	// 3. 将当前仍在 running / waiting 状态的节点标记为中止/失败并落库
+	for idx, n := range task.nodes {
+		if n.Status == sop.NodeStatusRunning || n.Status == sop.NodeStatusWaiting {
+			n.Status = sop.NodeStatusFailed
+			if n.Summary == "" || n.Summary == "正在执行诊断..." {
+				n.Summary = "排障步骤已被用户手动中止"
+			}
+			n.Logs = append(n.Logs, "[SOP] 当前排障流程已被用户手动取消")
+			if s.rcaRepo != nil && task.reportID > 0 {
+				_ = s.rcaRepo.SaveStep(context.Background(), &repository.RCAStepRecord{
+					ReportID:   task.reportID,
+					IncidentID: incidentID,
+					StepIndex:  idx + 1, // 正确关联当前节点的实际 step 序号（1-indexed）
+					NodeID:     n.ID,
+					NodeName:   n.Name,
+					NodeType:   n.Category,
+					Status:     string(n.Status),
+					Summary:    n.Summary,
+					Details:    n.Details,
+					Logs:       n.Logs,
+					ElapsedMs:  n.DurationMs,
+					CreatedAt:  time.Now(),
+				})
+			}
+		}
+	}
+
+	now := time.Now()
+	conclusion := "排障流程已被用户手动终止"
+	mitigation := "排障流程已被人工中止，建议检查告警源并按需重新发起排查。"
+
+	// 获取 incident 基础信息以补充报告元数据
+	var incTitle string
+	var primaryURI string
+	if s.alertRepo != nil {
+		if inc, err := s.alertRepo.GetIncident(ctx, incidentID); err == nil && inc != nil {
+			incTitle = inc.Title
+			primaryURI = inc.PrimaryURI
+		}
+	}
+	if incTitle == "" {
+		incTitle = fmt.Sprintf("事件 %s 排查报告 (已中止)", incidentID)
+	} else {
+		incTitle = incTitle + " (已人工终止)"
+	}
+
+	// 构造 task.result，保证内存与快照数据一致
+	task.result = &sop.RCAResult{
+		IncidentID:       incidentID,
+		RootCauseURI:     primaryURI,
+		RootCauseType:    "ManualCancelled",
+		Title:            incTitle,
+		Description:      conclusion,
+		Confidence:       0,
+		ImpactScope:      []string{primaryURI},
+		MitigationAction: mitigation,
+		Nodes:            task.nodes,
+		CompletedAt:      now,
+	}
+
+	// 4. 落库更新报告状态为 failed，并记录详细结论与终止时间
 	if s.rcaRepo != nil && task.reportID > 0 {
 		_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
-			ID:         task.reportID,
-			IncidentID: incidentID,
-			Status:     "failed",
-			Conclusion: "用户手动中止了排障分析流程",
+			ID:               task.reportID,
+			IncidentID:       incidentID,
+			RootCauseURI:     primaryURI,
+			RootCauseType:    "ManualCancelled",
+			Title:            incTitle,
+			Conclusion:       conclusion,
+			Confidence:       0,
+			ImpactScope:      []string{primaryURI},
+			MitigationAction: mitigation,
+			Status:           "failed",
+			CompletedAt:      &now,
 		})
 	}
 
-	// 4. 广播给当前所有监听客户端
+	// 5. 广播给当前所有监听客户端
 	cancelEvent := sop.SOPStreamEvent{
 		Type:        sop.EventError,
 		Error:       "排障任务已被用户手动中止",

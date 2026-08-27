@@ -229,8 +229,44 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
       },
       force
     ).catch((err) => {
-      message.error(`RCA 分析发生异常：${err instanceof Error ? err.message : '未知错误'}`);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isCancelled = errMsg.includes('中止') || errMsg.includes('取消') || errMsg.includes('cancel');
+
+      let updatedNodes: RCASOPNode[] = [];
+      setNodes((prevNodes) => {
+        updatedNodes = prevNodes.map((n) => {
+          if (n.status === 'running' || n.status === 'waiting') {
+            return {
+              ...n,
+              status: 'failed',
+              summary: n.status === 'running' ? (isCancelled ? '排障步骤已被用户手动中止' : '排障执行异常中断') : '已取消执行',
+              logs: [...(n.logs || []), `[SOP] 排障中断：${errMsg}`],
+            };
+          }
+          return n;
+        });
+        return updatedNodes;
+      });
+
+      if (isCancelled) {
+        setResult((prev) => prev || {
+          incident_id: incident.id,
+          root_cause_uri: incident.primary_uri,
+          root_cause_type: 'ManualCancelled',
+          title: `${incident.title} (已人工终止)`,
+          description: '排障流程已被用户手动终止',
+          confidence: 0,
+          impact_scope: [incident.primary_uri],
+          mitigation_action: '排障流程已人工中止，建议检查告警源并按需重新发起排查。',
+          nodes: updatedNodes,
+          completed_at: new Date().toISOString(),
+        });
+        message.warning('排障分析已中止');
+      } else {
+        message.error(`RCA 分析发生异常：${errMsg}`);
+      }
       setAnalyzing(false);
+      refreshHistoryList(incident.id);
     });
   };
 
@@ -239,10 +275,48 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     if (!incident) return;
     try {
       setCanceling(true);
+
+      // 1. 立即在前端将所有未完成的节点标记为已中止，清除 loading 状态
+      let updatedNodes: RCASOPNode[] = [];
+      setNodes((prevNodes) => {
+        updatedNodes = prevNodes.map((n) => {
+          if (n.status === 'running' || n.status === 'waiting') {
+            return {
+              ...n,
+              status: 'failed',
+              summary: n.status === 'running' ? '排障步骤已被用户手动中止' : '已取消执行',
+              logs: [...(n.logs || []), '[SOP] 当前排障流程已被用户手动取消'],
+            };
+          }
+          return n;
+        });
+        return updatedNodes;
+      });
+
+      // 2. 立即设置中断结论，确保底部预案与建议卡片即刻呈现
+      setResult({
+        incident_id: incident.id,
+        root_cause_uri: incident.primary_uri,
+        root_cause_type: 'ManualCancelled',
+        title: `${incident.title} (已人工终止)`,
+        description: '排障流程已被用户手动终止',
+        confidence: 0,
+        impact_scope: [incident.primary_uri],
+        mitigation_action: '排障流程已人工中止，建议检查告警源并按需重新发起排查。',
+        nodes: updatedNodes,
+        completed_at: new Date().toISOString(),
+      });
+      setAnalyzing(false);
+
+      // 3. 调用后端 cancel 接口
       await cancelRCAAnalysis(incident.id);
       message.warning('已成功中途中止当前排障分析');
-      setAnalyzing(false);
-      refreshHistoryList(incident.id);
+
+      // 4. 刷新历史列表并加载最新落库的报告
+      const list = await refreshHistoryList(incident.id);
+      if (list && list.length > 0) {
+        handleSelectHistoryReport(list[0].id, true);
+      }
     } catch (err) {
       message.error(`中止排障失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -698,58 +772,78 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         </div>
 
         {/* 底部：排障推导结论与自愈预案卡片 */}
-        {result && (
-          <Card
-            size="small"
-            style={{
-              background: 'linear-gradient(135deg, rgba(22, 119, 255, 0.08) 0%, rgba(82, 196, 26, 0.06) 100%)',
-              border: '1px solid rgba(22, 119, 255, 0.3)',
-              borderRadius: 8,
-            }}
-            title={
-              <Space>
-                <CheckCircleOutlined style={{ color: '#52c41a' }} />
-                <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
-                  AIOps 智能根因分析结论
-                </span>
-                {/* <Tag color={result.confidence >= 90 ? 'success' : result.confidence >= 70 ? 'warning' : 'default'}>
-                  置信度 {result.confidence}%
-                </Tag> */}
-              </Space>
-            }
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 320 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                  🎯 根因实体: <Text code style={{ fontSize: 13, color: '#1677ff' }}>{result.root_cause_uri || incident.primary_uri}</Text>
-                  <Tag color="volcano" style={{ marginLeft: 8 }}>{result.root_cause_type || 'Unknown'}</Tag>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-                  {result.description}
-                </div>
-                <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>影响实体范围:</span>
-                  {result.impact_scope?.map((uri) => (
-                    <Tag key={uri} color="default" style={{ fontSize: 11 }}>
-                      {uri}
+        {result && (() => {
+          const isCancelled = result.root_cause_type === 'ManualCancelled' || (result.description && result.description.includes('中止'));
+          return (
+            <Card
+              size="small"
+              style={{
+                background: isCancelled
+                  ? 'linear-gradient(135deg, rgba(250, 140, 22, 0.08) 0%, rgba(255, 77, 79, 0.05) 100%)'
+                  : 'linear-gradient(135deg, rgba(22, 119, 255, 0.08) 0%, rgba(82, 196, 26, 0.06) 100%)',
+                border: isCancelled
+                  ? '1px solid rgba(250, 140, 22, 0.35)'
+                  : '1px solid rgba(22, 119, 255, 0.3)',
+                borderRadius: 8,
+              }}
+              title={
+                <Space>
+                  {isCancelled ? (
+                    <StopOutlined style={{ color: '#fa8c16' }} />
+                  ) : (
+                    <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                  )}
+                  <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
+                    {isCancelled ? '排障分析已人工中止' : 'AIOps 智能根因分析结论'}
+                  </span>
+                  {isCancelled ? (
+                    <Tag color="warning">已手动终止</Tag>
+                  ) : null}
+                </Space>
+              }
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
+                <div style={{ flex: 1, minWidth: 320 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                    🎯 {isCancelled ? '关联实体:' : '根因实体:'}{' '}
+                    <Text code style={{ fontSize: 13, color: isCancelled ? '#fa8c16' : '#1677ff' }}>
+                      {result.root_cause_uri || incident.primary_uri}
+                    </Text>
+                    <Tag color={isCancelled ? 'default' : 'volcano'} style={{ marginLeft: 8 }}>
+                      {result.root_cause_type || 'Unknown'}
                     </Tag>
-                  ))}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                    {result.description}
+                  </div>
+                  <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>影响实体范围:</span>
+                    {result.impact_scope?.map((uri) => (
+                      <Tag key={uri} color="default" style={{ fontSize: 11 }}>
+                        {uri}
+                      </Tag>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ textAlign: 'right', minWidth: 260 }}>
+                  <AntdAlert
+                    type={isCancelled ? 'warning' : 'info'}
+                    showIcon
+                    icon={isCancelled ? <StopOutlined style={{ color: '#fa8c16' }} /> : <ThunderboltOutlined style={{ color: '#1677ff' }} />}
+                    message={<span style={{ fontSize: 12, fontWeight: 600 }}>{isCancelled ? '排障建议' : '推荐自愈预案'}</span>}
+                    description={<span style={{ fontSize: 11 }}>{result.mitigation_action || (isCancelled ? '流程已中止，建议检查告警源并按需重新发起排查。' : '暂无预案')}</span>}
+                    style={{
+                      background: isCancelled ? 'rgba(250, 140, 22, 0.08)' : 'rgba(22, 119, 255, 0.08)',
+                      border: isCancelled ? '1px solid rgba(250, 140, 22, 0.3)' : '1px solid rgba(22, 119, 255, 0.3)',
+                      padding: '6px 10px',
+                    }}
+                  />
                 </div>
               </div>
-
-              <div style={{ textAlign: 'right', minWidth: 260 }}>
-                <AntdAlert
-                  type="info"
-                  showIcon
-                  icon={<ThunderboltOutlined style={{ color: '#1677ff' }} />}
-                  message={<span style={{ fontSize: 12, fontWeight: 600 }}>推荐自愈预案</span>}
-                  description={<span style={{ fontSize: 11 }}>{result.mitigation_action}</span>}
-                  style={{ background: 'rgba(22, 119, 255, 0.08)', border: '1px solid rgba(22, 119, 255, 0.3)', padding: '6px 10px' }}
-                />
-              </div>
-            </div>
-          </Card>
-        )}
+            </Card>
+          );
+        })()}
       </div>
     </Modal>
   );

@@ -196,30 +196,33 @@ export async function runRCAAnalysisStream(
         const jsonStr = trimmed.replace(/^data:\s*/, '');
         if (!jsonStr) continue;
 
+        let payload: any;
         try {
-          const payload = JSON.parse(jsonStr);
-          if (payload.event === 'node_start' && payload.node) {
-            nodesMap.set(payload.node.id, payload.node);
-            onNodeUpdate(payload.node, getOrderedNodes());
-          } else if (payload.event === 'node_complete' && payload.node) {
-            nodesMap.set(payload.node.id, payload.node);
-            onNodeUpdate(payload.node, getOrderedNodes());
-          } else if (payload.event === 'rca_finished' && payload.result) {
-            finalResult = payload.result;
-            // 确保 nodes 包含所有节点
-            if (payload.result.nodes && payload.result.nodes.length > 0) {
-              payload.result.nodes.forEach((n: RCASOPNode) => nodesMap.set(n.id, n));
-            }
-            onNodeUpdate(
-              getOrderedNodes()[getOrderedNodes().length - 1] || ({} as RCASOPNode),
-              getOrderedNodes(),
-              finalResult
-            );
-          } else if (payload.event === 'error') {
-            throw new Error(payload.error || 'SOP 流式排障发生异常');
-          }
+          payload = JSON.parse(jsonStr);
         } catch {
           // ignore malformed line
+          continue;
+        }
+
+        if (payload.event === 'node_start' && payload.node) {
+          nodesMap.set(payload.node.id, payload.node);
+          onNodeUpdate(payload.node, getOrderedNodes());
+        } else if (payload.event === 'node_complete' && payload.node) {
+          nodesMap.set(payload.node.id, payload.node);
+          onNodeUpdate(payload.node, getOrderedNodes());
+        } else if (payload.event === 'rca_finished' && payload.result) {
+          finalResult = payload.result;
+          // 确保 nodes 包含所有节点
+          if (payload.result.nodes && payload.result.nodes.length > 0) {
+            payload.result.nodes.forEach((n: RCASOPNode) => nodesMap.set(n.id, n));
+          }
+          onNodeUpdate(
+            getOrderedNodes()[getOrderedNodes().length - 1] || ({} as RCASOPNode),
+            getOrderedNodes(),
+            finalResult
+          );
+        } else if (payload.event === 'error') {
+          throw new Error(payload.error || 'SOP 流式排障发生异常');
         }
       }
     }
