@@ -257,7 +257,14 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 			SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
 			FROM incidents
 			WHERE status = $1
-			ORDER BY updated_at DESC
+			ORDER BY 
+				CASE severity 
+					WHEN 'critical' THEN 1
+					WHEN 'warning'  THEN 2
+					WHEN 'info'     THEN 3
+					ELSE 4
+				END ASC,
+				updated_at DESC
 			LIMIT $2
 		`
 		rows, err = r.pool.Query(ctx, querySQL, status, limit)
@@ -265,7 +272,15 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 		querySQL = `
 			SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
 			FROM incidents
-			ORDER BY updated_at DESC
+			ORDER BY 
+				CASE WHEN status = 'resolved' THEN 1 ELSE 0 END ASC,
+				CASE severity 
+					WHEN 'critical' THEN 1
+					WHEN 'warning'  THEN 2
+					WHEN 'info'     THEN 3
+					ELSE 4
+				END ASC,
+				updated_at DESC
 			LIMIT $1
 		`
 		rows, err = r.pool.Query(ctx, querySQL, limit)
@@ -752,7 +767,28 @@ func (m *MemAlertRepository) ListIncidents(ctx context.Context, limit int, statu
 		result = append(result, inc)
 	}
 
+	severityWeight := func(s alert.Severity) int {
+		switch s {
+		case alert.SeverityCritical:
+			return 1
+		case alert.SeverityWarning:
+			return 2
+		case alert.SeverityInfo:
+			return 3
+		default:
+			return 4
+		}
+	}
+
 	sort.Slice(result, func(i, j int) bool {
+		iResolved := result[i].Status == alert.IncidentStatusResolved
+		jResolved := result[j].Status == alert.IncidentStatusResolved
+		if iResolved != jResolved {
+			return !iResolved // 未解决的排在前面
+		}
+		if result[i].Severity != result[j].Severity {
+			return severityWeight(result[i].Severity) < severityWeight(result[j].Severity)
+		}
 		return result[i].UpdatedAt.After(result[j].UpdatedAt)
 	})
 

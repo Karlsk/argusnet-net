@@ -142,6 +142,7 @@ export interface RCASOPNode {
 }
 
 export interface RCAResult {
+  report_id?: number;
   incident_id: string;
   root_cause_uri: string;
   root_cause_type: string;
@@ -150,6 +151,9 @@ export interface RCAResult {
   confidence: number; // 0 ~ 100
   impact_scope: string[];
   mitigation_action: string;
+  user_rating?: number;
+  user_feedback?: string;
+  rated_at?: string;
   nodes: RCASOPNode[];
   completed_at: string;
 }
@@ -250,6 +254,9 @@ export interface RCAReportSummary {
   mitigation_action: string;
   status: 'running' | 'completed' | 'failed';
   duration_ms: number;
+  user_rating?: number;
+  user_feedback?: string;
+  rated_at?: string;
   created_at: string;
   completed_at?: string;
 }
@@ -291,6 +298,25 @@ export async function cancelRCAAnalysis(incidentId: string): Promise<void> {
   if (!resp.ok) {
     const json = await resp.json().catch(() => ({}));
     throw new Error(json.message || `cancel RCA failed with status ${resp.status}`);
+  }
+}
+
+/**
+ * 提交针对指定 RCA 排障版本的运维专家评分与评价 — POST /api/v1/rca/reports/:id/feedback
+ */
+export async function submitRCAFeedback(
+  reportId: number,
+  rating: number,
+  feedback?: string
+): Promise<void> {
+  const resp = await fetch(`/api/v1/rca/reports/${reportId}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rating, feedback: feedback || '' }),
+  });
+  if (!resp.ok) {
+    const json = await resp.json().catch(() => ({}));
+    throw new Error(json.message || `提交评价失败 (HTTP ${resp.status})`);
   }
 }
 

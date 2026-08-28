@@ -109,6 +109,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.POST("/rca/analyze/cancel", rcaH.CancelIncidentAnalysis)
 	s.router.GET("/rca/reports", rcaH.ListReports)
 	s.router.GET("/rca/reports/:id", rcaH.GetReportDetail)
+	s.router.POST("/rca/reports/:id/feedback", rcaH.SubmitReportFeedback)
 
 	// Alerts & Incidents
 	s.router.POST("/alerts/ingest", alertH.IngestAlerts)

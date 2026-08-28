@@ -123,6 +123,7 @@ func (s *RCAService) AnalyzeIncidentStream(
 				conclusion = "上一次排障分析异常中断或超时（若需重试请点击「重新排查」按钮）"
 			}
 			finalResult := &sop.RCAResult{
+				ReportID:         cachedReport.ID,
 				IncidentID:       cachedReport.IncidentID,
 				RootCauseURI:     cachedReport.RootCauseURI,
 				RootCauseType:    cachedReport.RootCauseType,
@@ -131,6 +132,9 @@ func (s *RCAService) AnalyzeIncidentStream(
 				Confidence:       cachedReport.Confidence,
 				ImpactScope:      cachedReport.ImpactScope,
 				MitigationAction: cachedReport.MitigationAction,
+				UserRating:       cachedReport.UserRating,
+				UserFeedback:     cachedReport.UserFeedback,
+				RatedAt:          cachedReport.RatedAt,
 				Nodes:            replayedNodes,
 				CompletedAt:      completedAt,
 			}
@@ -338,11 +342,12 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 
 		case sop.EventRCAFinished:
 			if event.Result != nil {
+				event.Result.ReportID = task.reportID
 				task.result = event.Result
 				task.isDone = true
 
 				// Log the final RCA result for debugging
-				slog.Info("RCA finished", "incident_id", inc.ID, "result", event.Result)
+				slog.Info("RCA finished", "incident_id", inc.ID, "report_id", task.reportID, "result", event.Result)
 
 				// 最终完成：落库更新 rca_reports 为 completed
 				if s.rcaRepo != nil && task.reportID > 0 {
@@ -504,6 +509,7 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 	}
 
 	result := &sop.RCAResult{
+		ReportID:         rep.ID,
 		IncidentID:       rep.IncidentID,
 		RootCauseURI:     rep.RootCauseURI,
 		RootCauseType:    rep.RootCauseType,
@@ -512,6 +518,9 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 		Confidence:       rep.Confidence,
 		ImpactScope:      rep.ImpactScope,
 		MitigationAction: rep.MitigationAction,
+		UserRating:       rep.UserRating,
+		UserFeedback:     rep.UserFeedback,
+		RatedAt:          rep.RatedAt,
 		Nodes:            nodes,
 		CompletedAt:      completedAt,
 	}
@@ -603,6 +612,7 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 
 	// 构造 task.result，保证内存与快照数据一致
 	task.result = &sop.RCAResult{
+		ReportID:         task.reportID,
 		IncidentID:       incidentID,
 		RootCauseURI:     primaryURI,
 		RootCauseType:    "ManualCancelled",
@@ -650,6 +660,41 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 		"incident_id", incidentID,
 		"report_id", task.reportID,
 		"sop_task_id", taskID,
+	)
+	return nil
+}
+
+// SubmitReportFeedback 提交针对指定 RCA 诊断版本的运维专家评分与反馈
+func (s *RCAService) SubmitReportFeedback(ctx context.Context, reportID int64, rating int, feedback string) error {
+	if s.rcaRepo == nil {
+		return errors.New("rca repository is not initialized")
+	}
+	if rating < 1 || rating > 5 {
+		return errors.New("评分必须在 1 到 5 星之间")
+	}
+
+	if err := s.rcaRepo.SaveReportFeedback(ctx, reportID, rating, feedback); err != nil {
+		return fmt.Errorf("save rca report feedback: %w", err)
+	}
+
+	// 同步更新内存中若存在的活跃任务结果
+	s.tasksMu.Lock()
+	for _, task := range s.tasks {
+		task.mu.Lock()
+		if task.reportID == reportID && task.result != nil {
+			now := time.Now()
+			task.result.UserRating = rating
+			task.result.UserFeedback = feedback
+			task.result.RatedAt = &now
+		}
+		task.mu.Unlock()
+	}
+	s.tasksMu.Unlock()
+
+	slog.Info("RCA report feedback submitted successfully",
+		"report_id", reportID,
+		"rating", rating,
+		"feedback", feedback,
 	)
 	return nil
 }

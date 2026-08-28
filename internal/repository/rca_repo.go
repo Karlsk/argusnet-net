@@ -33,6 +33,9 @@ type RCAReportRecord struct {
 	MitigationAction string     `json:"mitigation_action"`
 	Status           string     `json:"status"` // running / completed / failed
 	DurationMs       int64      `json:"duration_ms"`
+	UserRating       int        `json:"user_rating"`   // 1 ~ 5 星评价
+	UserFeedback     string     `json:"user_feedback"` // 反馈原因与标签
+	RatedAt          *time.Time `json:"rated_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	CompletedAt      *time.Time `json:"completed_at,omitempty"`
 }
@@ -61,6 +64,7 @@ type RCAStepRecord struct {
 type RCARepository interface {
 	CreateReport(ctx context.Context, report *RCAReportRecord) (*RCAReportRecord, error)
 	UpdateReport(ctx context.Context, report *RCAReportRecord) error
+	SaveReportFeedback(ctx context.Context, reportID int64, rating int, feedback string) error
 	SaveStep(ctx context.Context, step *RCAStepRecord) error
 	GetReportByID(ctx context.Context, reportID int64) (*RCAReportRecord, []*RCAStepRecord, error)
 	GetLatestReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error)
@@ -92,8 +96,8 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 		INSERT INTO rca_reports (
 			incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
 			title, conclusion, confidence, impact_scope, mitigation_action,
-			status, duration_ms, created_at, completed_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			status, duration_ms, user_rating, user_feedback, rated_at, created_at, completed_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id, created_at`
 
 	now := time.Now()
@@ -114,6 +118,9 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 		report.MitigationAction,
 		report.Status,
 		report.DurationMs,
+		report.UserRating,
+		report.UserFeedback,
+		report.RatedAt,
 		report.CreatedAt,
 		report.CompletedAt,
 	).Scan(&report.ID, &report.CreatedAt)
@@ -166,6 +173,29 @@ func (r *PGRCARepository) UpdateReport(ctx context.Context, report *RCAReportRec
 	)
 	if err != nil {
 		return fmt.Errorf("update rca_reports: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrRCAReportNotFound
+	}
+	return nil
+}
+
+func (r *PGRCARepository) SaveReportFeedback(ctx context.Context, reportID int64, rating int, feedback string) error {
+	if r.pool == nil {
+		return errors.New("pg pool is nil")
+	}
+
+	query := `
+		UPDATE rca_reports SET
+			user_rating = $1,
+			user_feedback = $2,
+			rated_at = $3
+		WHERE id = $4`
+
+	now := time.Now()
+	cmdTag, err := r.pool.Exec(ctx, query, rating, feedback, now, reportID)
+	if err != nil {
+		return fmt.Errorf("update rca_reports feedback: %w", err)
 	}
 	if cmdTag.RowsAffected() == 0 {
 		return ErrRCAReportNotFound
@@ -230,9 +260,21 @@ func (r *PGRCARepository) GetLatestReport(ctx context.Context, incidentID string
 	}
 
 	reportQuery := `
-		SELECT id, incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
-		       title, conclusion, confidence, impact_scope, mitigation_action,
-		       status, duration_ms, created_at, completed_at
+		SELECT id, incident_id, 
+		       COALESCE(task_id, ''), 
+		       COALESCE(workflow_id, 'nightgate_analysis'), 
+		       COALESCE(root_cause_uri, ''), 
+		       COALESCE(root_cause_type, ''),
+		       COALESCE(title, ''), 
+		       COALESCE(conclusion, ''), 
+		       COALESCE(confidence, 0), 
+		       impact_scope, 
+		       COALESCE(mitigation_action, ''),
+		       COALESCE(status, 'running'), 
+		       COALESCE(duration_ms, 0), 
+		       COALESCE(user_rating, 0), 
+		       COALESCE(user_feedback, ''), 
+		       rated_at, created_at, completed_at
 		FROM rca_reports
 		WHERE incident_id = $1
 		ORDER BY created_at DESC
@@ -244,7 +286,7 @@ func (r *PGRCARepository) GetLatestReport(ctx context.Context, incidentID string
 	err := r.pool.QueryRow(ctx, reportQuery, incidentID).Scan(
 		&rep.ID, &rep.IncidentID, &rep.TaskID, &rep.WorkflowID, &rep.RootCauseURI, &rep.RootCauseType,
 		&rep.Title, &rep.Conclusion, &rep.Confidence, &impactRaw, &rep.MitigationAction,
-		&rep.Status, &rep.DurationMs, &rep.CreatedAt, &rep.CompletedAt,
+		&rep.Status, &rep.DurationMs, &rep.UserRating, &rep.UserFeedback, &rep.RatedAt, &rep.CreatedAt, &rep.CompletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -259,8 +301,14 @@ func (r *PGRCARepository) GetLatestReport(ctx context.Context, incidentID string
 	// 查询对应的 steps，过滤掉 running 态（服务中断导致的残留步骤）
 	stepsQuery := `
 		SELECT id, report_id, incident_id, step_index, node_id, node_name,
-		       node_type, exec_type, mcp_tool, llm_model, status,
-		       summary, details, logs, elapsed_ms, created_at
+		       COALESCE(node_type, 'general'), 
+		       COALESCE(exec_type, 'local'), 
+		       COALESCE(mcp_tool, ''), 
+		       COALESCE(llm_model, ''), 
+		       COALESCE(status, 'success'),
+		       COALESCE(summary, ''), 
+		       details, logs, 
+		       COALESCE(elapsed_ms, 0), created_at
 		FROM rca_steps
 		WHERE report_id = $1 AND status != 'running'
 		ORDER BY step_index ASC, id ASC`
@@ -280,6 +328,7 @@ func (r *PGRCARepository) GetLatestReport(ctx context.Context, incidentID string
 			&s.NodeType, &s.ExecType, &s.MCPTool, &s.LLMModel, &s.Status,
 			&s.Summary, &detailsRaw, &s.Logs, &s.ElapsedMs, &s.CreatedAt,
 		); err != nil {
+			slog.Warn("scan rca_step failed in GetLatestReport", "error", err)
 			continue
 		}
 		if len(detailsRaw) > 0 {
@@ -296,9 +345,21 @@ func (r *PGRCARepository) GetLatestCompletedReport(ctx context.Context, incident
 	}
 
 	reportQuery := `
-		SELECT id, incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
-		       title, conclusion, confidence, impact_scope, mitigation_action,
-		       status, duration_ms, created_at, completed_at
+		SELECT id, incident_id, 
+		       COALESCE(task_id, ''), 
+		       COALESCE(workflow_id, 'nightgate_analysis'), 
+		       COALESCE(root_cause_uri, ''), 
+		       COALESCE(root_cause_type, ''),
+		       COALESCE(title, ''), 
+		       COALESCE(conclusion, ''), 
+		       COALESCE(confidence, 0), 
+		       impact_scope, 
+		       COALESCE(mitigation_action, ''),
+		       COALESCE(status, 'completed'), 
+		       COALESCE(duration_ms, 0), 
+		       COALESCE(user_rating, 0), 
+		       COALESCE(user_feedback, ''), 
+		       rated_at, created_at, completed_at
 		FROM rca_reports
 		WHERE incident_id = $1 AND status = 'completed'
 		ORDER BY created_at DESC
@@ -310,7 +371,7 @@ func (r *PGRCARepository) GetLatestCompletedReport(ctx context.Context, incident
 	err := r.pool.QueryRow(ctx, reportQuery, incidentID).Scan(
 		&rep.ID, &rep.IncidentID, &rep.TaskID, &rep.WorkflowID, &rep.RootCauseURI, &rep.RootCauseType,
 		&rep.Title, &rep.Conclusion, &rep.Confidence, &impactRaw, &rep.MitigationAction,
-		&rep.Status, &rep.DurationMs, &rep.CreatedAt, &rep.CompletedAt,
+		&rep.Status, &rep.DurationMs, &rep.UserRating, &rep.UserFeedback, &rep.RatedAt, &rep.CreatedAt, &rep.CompletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -325,8 +386,14 @@ func (r *PGRCARepository) GetLatestCompletedReport(ctx context.Context, incident
 	// 查询对应的 steps，过滤掉 running 态（服务中断导致的残留步骤）
 	stepsQuery := `
 		SELECT id, report_id, incident_id, step_index, node_id, node_name,
-		       node_type, exec_type, mcp_tool, llm_model, status,
-		       summary, details, logs, elapsed_ms, created_at
+		       COALESCE(node_type, 'general'), 
+		       COALESCE(exec_type, 'local'), 
+		       COALESCE(mcp_tool, ''), 
+		       COALESCE(llm_model, ''), 
+		       COALESCE(status, 'success'),
+		       COALESCE(summary, ''), 
+		       details, logs, 
+		       COALESCE(elapsed_ms, 0), created_at
 		FROM rca_steps
 		WHERE report_id = $1 AND status != 'running'
 		ORDER BY step_index ASC, id ASC`
@@ -367,9 +434,21 @@ func (r *PGRCARepository) GetReportByID(ctx context.Context, reportID int64) (*R
 	}
 
 	reportQuery := `
-		SELECT id, incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
-		       title, conclusion, confidence, impact_scope, mitigation_action,
-		       status, duration_ms, created_at, completed_at
+		SELECT id, incident_id, 
+		       COALESCE(task_id, ''), 
+		       COALESCE(workflow_id, 'nightgate_analysis'), 
+		       COALESCE(root_cause_uri, ''), 
+		       COALESCE(root_cause_type, ''),
+		       COALESCE(title, ''), 
+		       COALESCE(conclusion, ''), 
+		       COALESCE(confidence, 0), 
+		       impact_scope, 
+		       COALESCE(mitigation_action, ''),
+		       COALESCE(status, 'running'), 
+		       COALESCE(duration_ms, 0), 
+		       COALESCE(user_rating, 0), 
+		       COALESCE(user_feedback, ''), 
+		       rated_at, created_at, completed_at
 		FROM rca_reports
 		WHERE id = $1`
 
@@ -379,7 +458,7 @@ func (r *PGRCARepository) GetReportByID(ctx context.Context, reportID int64) (*R
 	err := r.pool.QueryRow(ctx, reportQuery, reportID).Scan(
 		&rep.ID, &rep.IncidentID, &rep.TaskID, &rep.WorkflowID, &rep.RootCauseURI, &rep.RootCauseType,
 		&rep.Title, &rep.Conclusion, &rep.Confidence, &impactRaw, &rep.MitigationAction,
-		&rep.Status, &rep.DurationMs, &rep.CreatedAt, &rep.CompletedAt,
+		&rep.Status, &rep.DurationMs, &rep.UserRating, &rep.UserFeedback, &rep.RatedAt, &rep.CreatedAt, &rep.CompletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -394,8 +473,14 @@ func (r *PGRCARepository) GetReportByID(ctx context.Context, reportID int64) (*R
 	// 过滤掉 running 态（服务中断导致的残留步骤）
 	stepsQuery := `
 		SELECT id, report_id, incident_id, step_index, node_id, node_name,
-		       node_type, exec_type, mcp_tool, llm_model, status,
-		       summary, details, logs, elapsed_ms, created_at
+		       COALESCE(node_type, 'general'), 
+		       COALESCE(exec_type, 'local'), 
+		       COALESCE(mcp_tool, ''), 
+		       COALESCE(llm_model, ''), 
+		       COALESCE(status, 'success'),
+		       COALESCE(summary, ''), 
+		       details, logs, 
+		       COALESCE(elapsed_ms, 0), created_at
 		FROM rca_steps
 		WHERE report_id = $1 AND status != 'running'
 		ORDER BY step_index ASC, id ASC`
@@ -415,6 +500,7 @@ func (r *PGRCARepository) GetReportByID(ctx context.Context, reportID int64) (*R
 			&s.NodeType, &s.ExecType, &s.MCPTool, &s.LLMModel, &s.Status,
 			&s.Summary, &detRaw, &logsRaw, &s.ElapsedMs, &s.CreatedAt,
 		); err != nil {
+			slog.Warn("scan rca_step failed in GetReportByID", "error", err)
 			continue
 		}
 		if len(detRaw) > 0 {
@@ -434,9 +520,21 @@ func (r *PGRCARepository) ListReportsByIncident(ctx context.Context, incidentID 
 	}
 
 	query := `
-		SELECT id, incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
-		       title, conclusion, confidence, impact_scope, mitigation_action,
-		       status, duration_ms, created_at, completed_at
+		SELECT id, incident_id, 
+		       COALESCE(task_id, ''), 
+		       COALESCE(workflow_id, 'nightgate_analysis'), 
+		       COALESCE(root_cause_uri, ''), 
+		       COALESCE(root_cause_type, ''),
+		       COALESCE(title, ''), 
+		       COALESCE(conclusion, ''), 
+		       COALESCE(confidence, 0), 
+		       impact_scope, 
+		       COALESCE(mitigation_action, ''),
+		       COALESCE(status, 'running'), 
+		       COALESCE(duration_ms, 0), 
+		       COALESCE(user_rating, 0), 
+		       COALESCE(user_feedback, ''), 
+		       rated_at, created_at, completed_at
 		FROM rca_reports
 		WHERE incident_id = $1
 		ORDER BY created_at DESC`
@@ -447,15 +545,16 @@ func (r *PGRCARepository) ListReportsByIncident(ctx context.Context, incidentID 
 	}
 	defer rows.Close()
 
-	var list []*RCAReportRecord
+	list := make([]*RCAReportRecord, 0)
 	for rows.Next() {
 		var rep RCAReportRecord
 		var impactRaw []byte
 		if err := rows.Scan(
 			&rep.ID, &rep.IncidentID, &rep.TaskID, &rep.WorkflowID, &rep.RootCauseURI, &rep.RootCauseType,
 			&rep.Title, &rep.Conclusion, &rep.Confidence, &impactRaw, &rep.MitigationAction,
-			&rep.Status, &rep.DurationMs, &rep.CreatedAt, &rep.CompletedAt,
+			&rep.Status, &rep.DurationMs, &rep.UserRating, &rep.UserFeedback, &rep.RatedAt, &rep.CreatedAt, &rep.CompletedAt,
 		); err != nil {
+			slog.Warn("scan rca_report failed in ListReportsByIncident", "error", err)
 			continue
 		}
 		if len(impactRaw) > 0 {
@@ -508,6 +607,21 @@ func (m *MemRCARepository) UpdateReport(_ context.Context, report *RCAReportReco
 	}
 	cp := *report
 	m.reports[report.ID] = &cp
+	return nil
+}
+
+func (m *MemRCARepository) SaveReportFeedback(_ context.Context, reportID int64, rating int, feedback string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	r, ok := m.reports[reportID]
+	if !ok {
+		return ErrRCAReportNotFound
+	}
+	now := time.Now()
+	r.UserRating = rating
+	r.UserFeedback = feedback
+	r.RatedAt = &now
 	return nil
 }
 
@@ -605,3 +719,4 @@ func (m *MemRCARepository) ListReportsByIncident(_ context.Context, incidentID s
 	}
 	return list, nil
 }
+

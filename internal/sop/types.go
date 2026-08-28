@@ -43,6 +43,7 @@ type RCASOPNode struct {
 
 // RCAResult 最终根因判定报告
 type RCAResult struct {
+	ReportID         int64         `json:"report_id,omitempty"`
 	IncidentID       string        `json:"incident_id"`
 	RootCauseURI     string        `json:"root_cause_uri"`
 	RootCauseType    string        `json:"root_cause_type"`
@@ -51,6 +52,9 @@ type RCAResult struct {
 	Confidence       int           `json:"confidence"` // 0 ~ 100
 	ImpactScope      []string      `json:"impact_scope"`
 	MitigationAction string        `json:"mitigation_action"`
+	UserRating       int           `json:"user_rating,omitempty"`
+	UserFeedback     string        `json:"user_feedback,omitempty"`
+	RatedAt          *time.Time    `json:"rated_at,omitempty"`
 	Nodes            []*RCASOPNode `json:"nodes"`
 	CompletedAt      time.Time     `json:"completed_at"`
 }

@@ -162,6 +162,9 @@ func (m *mockSnapshotRepo) Delete(ctx context.Context, name string) error { retu
 func (m *mockSnapshotRepo) UpdateStatus(ctx context.Context, name, status string) error {
 	return nil
 }
+func (m *mockSnapshotRepo) UpdateDescription(ctx context.Context, name, description string) error {
+	return nil
+}
 
 // TestMigrateSnapshots_NonDryRun_Success 验证非 dry-run 模式下成功写入 PG。
 func TestMigrateSnapshots_NonDryRun_Success(t *testing.T) {

@@ -143,9 +143,24 @@ export default function Incidents() {
     setTimeRange(null);
   };
 
-  // 前端多维联合过滤
+  const severityWeight = (sev?: string) => {
+    switch (sev?.toLowerCase()) {
+      case 'critical':
+        return 1;
+      case 'major':
+        return 2;
+      case 'minor':
+        return 3;
+      case 'warning':
+        return 4;
+      default:
+        return 5;
+    }
+  };
+
+  // 前端多维联合过滤与智能排序（未解决优先，严重度优先，最新时间优先）
   const filteredIncidents = useMemo(() => {
-    return incidents.filter((inc) => {
+    const list = incidents.filter((inc) => {
       // 1. 状态过滤
       if (statusFilter && inc.status !== statusFilter) {
         return false;
@@ -181,6 +196,26 @@ export default function Incidents() {
       }
       return true;
     });
+
+    // 智能排序：
+    // 1. 未解决事件 (open / in_progress) 优先排在已解决 (resolved) 之前；
+    // 2. 严重级别高者优先 (critical > major > minor > warning > info)；
+    // 3. 最新更新/发生时间倒序。
+    return list.sort((a, b) => {
+      const aResolved = a.status === 'resolved';
+      const bResolved = b.status === 'resolved';
+      if (aResolved !== bResolved) {
+        return aResolved ? 1 : -1;
+      }
+      const weightA = severityWeight(a.severity);
+      const weightB = severityWeight(b.severity);
+      if (weightA !== weightB) {
+        return weightA - weightB;
+      }
+      const timeA = new Date(a.updated_at || a.created_at).getTime();
+      const timeB = new Date(b.updated_at || b.created_at).getTime();
+      return timeB - timeA;
+    });
   }, [incidents, statusFilter, severityFilter, searchKeyword, timeRange]);
 
   const hasActiveFilters = Boolean(searchKeyword || severityFilter || statusFilter || timeRange);
@@ -214,14 +249,19 @@ export default function Incidents() {
       title: '事件摘要 / 故障描述',
       dataIndex: 'title',
       key: 'title',
-      render: (title: string, r: Incident) => (
-        <div>
-          <strong style={{ color: 'var(--text-primary)', fontSize: 14 }}>{title}</strong>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            ID: <Text code>{r.id.substring(0, 8)}...</Text>
+      render: (title: string, r: Incident) => {
+        const isResolved = r.status === 'resolved';
+        return (
+          <div style={{ opacity: isResolved ? 0.75 : 1 }}>
+            <strong style={{ color: isResolved ? 'var(--text-secondary)' : 'var(--text-primary)', fontSize: 14 }}>
+              {title}
+            </strong>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              ID: <Text copyable={{ text: r.id }} style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.id.substring(0, 12)}...</Text>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: '最高严重级',

@@ -36,7 +36,7 @@ import {
 } from '../api/alert';
 import { fetchProviders, type DataProvider } from '../api/provider';
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 function formatDateTime(dateStr?: string): string {
   if (!dateStr) return '-';

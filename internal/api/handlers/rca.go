@@ -150,3 +150,50 @@ func (h *RCAHandler) CancelIncidentAnalysis(c *gin.Context) {
 	})
 }
 
+// SubmitReportFeedback 提交针对指定 RCA 诊断报告的运维专家评分与评价
+// @Summary 提交 RCA 报告运维评价与评分 (1~5星)
+// @Tags RCA
+// @Accept json
+// @Produce json
+// @Param id path int true "排障报告 ID"
+// @Param body body object true "评分与反馈内容"
+// @Router /api/v1/rca/reports/{id}/feedback [post]
+func (h *RCAHandler) SubmitReportFeedback(c *gin.Context) {
+	var uri struct {
+		ID int64 `uri:"id" binding:"required"`
+	}
+	if err := c.ShouldBindUri(&uri); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400001, "message": "invalid report id"})
+		return
+	}
+
+	var req struct {
+		Rating   int    `json:"rating" binding:"required"`
+		Feedback string `json:"feedback"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400001, "message": "invalid request body: rating is required"})
+		return
+	}
+
+	if req.Rating < 1 || req.Rating > 5 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400001, "message": "rating must be between 1 and 5"})
+		return
+	}
+
+	if err := h.rcaSvc.SubmitReportFeedback(c.Request.Context(), uri.ID, req.Rating, req.Feedback); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500001, "message": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data": gin.H{
+			"report_id": uri.ID,
+			"rating":    req.Rating,
+			"feedback":  req.Feedback,
+		},
+	})
+}
+
