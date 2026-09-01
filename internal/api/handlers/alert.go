@@ -178,6 +178,34 @@ func (h *AlertHandler) ResolveIncident(c *gin.Context) {
 	response.OK(c, gin.H{"status": "resolved", "id": id})
 }
 
+// DeleteIncident 物理删除事件
+// @Summary 删除 Incident 聚合事件
+// @Description 物理删除指定的 Incident 及其关联的告警绑定和 RCA 报告
+// @Tags Alerts
+// @Produce json
+// @Param id path string true "Incident ID"
+// @Success 200 {object} response.Response
+// @Router /api/v1/incidents/{id} [delete]
+func (h *AlertHandler) DeleteIncident(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing incident id")
+		return
+	}
+
+	err := h.alertSvc.DeleteIncident(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, alert.ErrIncidentNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "incident not found")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "deleted", "id": id})
+}
+
 // GetConfig 获取当前告警治理与去重配置
 // @Summary 获取告警治理与去重规则配置
 // @Description 获取指纹关键字段、忽略标签、去重窗口和聚合窗口配置

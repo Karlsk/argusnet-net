@@ -203,6 +203,10 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [customText, setCustomText] = useState('');
   const [tempRating, setTempRating] = useState(5);
+  // 秒表：分析期间实时计时，完成后持久显示总耗时
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startTimeRef = useRef<number>(0);
   const stepListRef = useRef<HTMLDivElement>(null);
 
   // 同步当前报告已保存的评价数据
@@ -227,14 +231,42 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     }
   };
 
-  // 发起/重新执行实时排障
+  // 将 ms 转为人可读的耗时字符串，如 "1m 23s" 或 "850ms"
+  const formatDuration = (ms: number): string => {
+    if (ms <= 0) return '-';
+    if (ms < 1000) return `${ms}ms`;
+    const s = Math.floor(ms / 1000);
+    const m = Math.floor(s / 60);
+    if (m === 0) return `${s}s`;
+    return `${m}m ${s % 60}s`;
+  };
+
+  // 展示耗时：实时分析时用秒表，完成/历史报告用 DB 存储值
+  const displayDurationMs = (): number => {
+    if (analyzing) return elapsedMs;
+    if (selectedReportId !== 'live') {
+      const rep = historyReports.find((r) => r.id === selectedReportId);
+      return rep?.duration_ms ?? elapsedMs;
+    }
+    // live 已完成：用最新一条历史记录（就是刚完成的）
+    return historyReports[0]?.duration_ms ?? elapsedMs;
+  };
+
+  // 展示分析
   const startAnalysis = (force = false) => {
     if (!incident) return;
     setSelectedReportId('live');
     setNodes([]);
     setResult(null);
     setSelectedNodeId(null);
+    setElapsedMs(0);
     setAnalyzing(true);
+    // 启动秒表
+    startTimeRef.current = Date.now();
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = setInterval(() => {
+      setElapsedMs(Date.now() - startTimeRef.current);
+    }, 500);
 
     runRCAAnalysisStream(
       incident,
@@ -246,6 +278,8 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         if (finalRes) {
           setResult(finalRes);
           setAnalyzing(false);
+          // 停止秒表
+          if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
           refreshHistoryList(incident.id);
         }
       },
@@ -288,6 +322,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         message.error(`RCA 分析发生异常：${errMsg}`);
       }
       setAnalyzing(false);
+      if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
       refreshHistoryList(incident.id);
     });
   };
@@ -329,8 +364,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         completed_at: new Date().toISOString(),
       });
       setAnalyzing(false);
-
-      // 3. 调用后端 cancel 接口
+      if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
       await cancelRCAAnalysis(incident.id);
       message.warning('已成功中途中止当前排障分析');
 
@@ -594,6 +628,15 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
               }
             />
             <Tag color="default">已执行 {safeNodes.length} 个 SOP 节点</Tag>
+            {(analyzing || result || selectedReportId !== 'live') && (
+              <Tag
+                icon={<span style={{ marginRight: 4 }}>⏱</span>}
+                color={analyzing ? 'processing' : 'default'}
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {analyzing ? `计时中 ${formatDuration(elapsedMs)}` : `总耗时 ${formatDuration(displayDurationMs())}`}
+              </Tag>
+            )}
 
             {analyzing ? (
               <Popconfirm

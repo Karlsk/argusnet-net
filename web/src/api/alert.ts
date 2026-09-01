@@ -119,6 +119,11 @@ export async function resolveIncident(id: string): Promise<void> {
   await client.post(`/api/v1/incidents/${id}/resolve`);
 }
 
+/** 物理删除事件 — DELETE /api/v1/incidents/:id */
+export async function deleteIncident(id: string): Promise<void> {
+  await client.delete(`/api/v1/incidents/${id}`);
+}
+
 /** 模拟投递告警 Webhook — POST /api/v1/alerts/ingest */
 export async function ingestAlerts(alerts: RawAlert[]): Promise<Incident[]> {
   const { data } = await client.post<Incident[]>('/api/v1/alerts/ingest', alerts);

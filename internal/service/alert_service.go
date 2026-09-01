@@ -113,6 +113,12 @@ func (s *AlertService) ResolveIncident(ctx context.Context, id string) error {
 	return s.repo.ResolveIncident(ctx, id)
 }
 
+// DeleteIncident 物理删除事件（从内存和持久化存储中清除）。
+func (s *AlertService) DeleteIncident(ctx context.Context, id string) error {
+	_ = s.aggregator.DeleteIncident(id)
+	return s.repo.DeleteIncident(ctx, id)
+}
+
 // GetConfig 获取当前告警治理与去重配置。
 func (s *AlertService) GetConfig(ctx context.Context) alert.AggregatorConfig {
 	return s.aggregator.GetConfig()

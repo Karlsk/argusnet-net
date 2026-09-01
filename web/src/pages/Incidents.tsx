@@ -27,11 +27,13 @@ import {
   ClockCircleOutlined,
   SearchOutlined,
   ClearOutlined,
+  DeleteOutlined,
 } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {
   fetchIncidents,
   resolveIncident,
+  deleteIncident,
   fetchRCAReportsList,
   type Incident,
   type NormalizedAlert,
@@ -133,6 +135,16 @@ export default function Incidents() {
       loadIncidents();
     } catch (err: unknown) {
       message.error(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  };
+
+  const handleDeleteIncident = async (id: string) => {
+    try {
+      await deleteIncident(id);
+      message.success('聚合事件已删除');
+      loadIncidents();
+    } catch (err: unknown) {
+      message.error(`删除失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
   };
 
@@ -343,6 +355,18 @@ export default function Incidents() {
               </Button>
             </Popconfirm>
           )}
+          <Popconfirm
+            title="确定物理删除此聚合事件？"
+            description="删除后将一并清理关联的 RCA 排障报告与告警收敛关系，且不可恢复。"
+            onConfirm={() => handleDeleteIncident(r.id)}
+            okText="删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+          >
+            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
         </Space>
       ),
     },

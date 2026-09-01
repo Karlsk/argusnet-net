@@ -22,6 +22,7 @@ type AlertRepository interface {
 	GetIncident(ctx context.Context, id string) (*alert.Incident, error)
 	ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error)
 	ResolveIncident(ctx context.Context, id string) error
+	DeleteIncident(ctx context.Context, id string) error
 
 	// 规则专表接口
 	ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error)
@@ -398,6 +399,19 @@ func (r *PGAlertRepository) ResolveIncident(ctx context.Context, id string) erro
 	cmdTag, err := r.pool.Exec(ctx, updateSQL, id)
 	if err != nil {
 		return fmt.Errorf("resolve incident in pg: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return alert.ErrIncidentNotFound
+	}
+	return nil
+}
+
+// DeleteIncident 物理删除事件（PG 级联删除关联的 incident_alerts, rca_reports）。
+func (r *PGAlertRepository) DeleteIncident(ctx context.Context, id string) error {
+	deleteSQL := `DELETE FROM incidents WHERE id = $1`
+	cmdTag, err := r.pool.Exec(ctx, deleteSQL, id)
+	if err != nil {
+		return fmt.Errorf("delete incident in pg: %w", err)
 	}
 	if cmdTag.RowsAffected() == 0 {
 		return alert.ErrIncidentNotFound
@@ -807,6 +821,16 @@ func (m *MemAlertRepository) ResolveIncident(ctx context.Context, id string) err
 	}
 	inc.Status = alert.IncidentStatusResolved
 	inc.UpdatedAt = time.Now()
+	return nil
+}
+
+func (m *MemAlertRepository) DeleteIncident(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.incidents[id]; !ok {
+		return alert.ErrIncidentNotFound
+	}
+	delete(m.incidents, id)
 	return nil
 }
 

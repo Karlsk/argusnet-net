@@ -487,6 +487,18 @@ func (a *AlertAggregator) ResolveIncident(id string) error {
 	return nil
 }
 
+// DeleteIncident 从内存缓存中删除指定 Incident。
+func (a *AlertAggregator) DeleteIncident(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if _, ok := a.incidents[id]; !ok {
+		return ErrIncidentNotFound
+	}
+	delete(a.incidents, id)
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // 辅助函数
 // ---------------------------------------------------------------------------
