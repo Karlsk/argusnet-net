@@ -92,12 +92,14 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 		impactJSON = []byte("[]")
 	}
 
+	// 创建时不插入 user_rating / user_feedback / rated_at，
+	// 由 DB DEFAULT 控制（避免触发 rca_reports_user_rating_check 等约束）
 	query := `
 		INSERT INTO rca_reports (
 			incident_id, task_id, workflow_id, root_cause_uri, root_cause_type,
 			title, conclusion, confidence, impact_scope, mitigation_action,
-			status, duration_ms, user_rating, user_feedback, rated_at, created_at, completed_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			status, duration_ms, created_at, completed_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, created_at`
 
 	now := time.Now()
@@ -118,9 +120,6 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 		report.MitigationAction,
 		report.Status,
 		report.DurationMs,
-		report.UserRating,
-		report.UserFeedback,
-		report.RatedAt,
 		report.CreatedAt,
 		report.CompletedAt,
 	).Scan(&report.ID, &report.CreatedAt)
@@ -131,6 +130,7 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 
 	return report, nil
 }
+
 
 func (r *PGRCARepository) UpdateReport(ctx context.Context, report *RCAReportRecord) error {
 	if r.pool == nil {

@@ -314,7 +314,7 @@ func (c *HTTPClient) callRemoteXWRCA(
 			dataPayload = rawMap // 顶层即 payload
 		}
 
-		slog.Debug("sse event received", "event_type", eventType)
+		//slog.Debug("sse event received", "event_type", eventType)
 
 		switch eventType {
 		case "step":

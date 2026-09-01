@@ -48,12 +48,16 @@ import (
 )
 
 func main() {
+	// 0. 初始化彩色日志（DEBUG=灰, INFO=青, WARN=黄, ERROR=红）
+	slog.SetDefault(slog.New(observability.NewColorHandler(os.Stderr, slog.LevelDebug)))
+
 	// 1. 加载配置
 	cfg, err := config.Load("configs/config.yaml")
 	if err != nil {
 		slog.Error("failed to load config", "error", err)
 		os.Exit(1)
 	}
+
 
 	// 1.1 初始化 OpenTelemetry TracerProvider（V2-16）
 	tp, err := observability.InitTracer(context.Background(), cfg.Observability.ServiceName, cfg.Observability.OTelEndpoint)
