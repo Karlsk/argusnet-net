@@ -179,6 +179,200 @@ body {
   border: 1px solid var(--border-color);
 }
 
+/* ---------- 拓扑图 Tooltip ---------- */
+.topo-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: rgba(17, 24, 39, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px 14px;
+  min-width: 180px;
+  max-width: 280px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(22, 119, 255, 0.15);
+  transition: opacity 0.15s ease;
+}
+
+.topo-tooltip-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8eaed;
+  margin-bottom: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-tooltip-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-bottom: 8px;
+  letter-spacing: 0.3px;
+}
+
+.topo-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  padding: 2px 0;
+}
+
+.topo-tooltip-key {
+  color: #9ca3af;
+  flex-shrink: 0;
+}
+
+.topo-tooltip-val {
+  color: #e8eaed;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  text-align: right;
+  word-break: break-all;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 拓扑图 Legend ---------- */
+.topo-legend {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  z-index: 100;
+  background: rgba(17, 24, 39, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  min-width: 130px;
+}
+
+.topo-legend-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: #6b7280;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.topo-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+  user-select: none;
+}
+
+.topo-legend-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.topo-legend-item.hidden {
+  opacity: 0.35;
+}
+
+.topo-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.topo-legend-label {
+  font-size: 11px;
+  color: #d1d5db;
+  font-weight: 500;
+}
+
+/* ---------- 告警节点脉冲动画 ---------- */
+@keyframes pulse-alarm {
+  0%   { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+  70%  { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+/* 搜索栏容器 */
+.topo-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.topo-search-wrap .topo-search-icon {
+  position: absolute;
+  left: 10px;
+  color: #6b7280;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.topo-search-input {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  border-radius: 6px !important;
+  color: var(--text-primary) !important;
+  -webkit-text-fill-color: var(--text-primary) !important;
+  caret-color: var(--text-primary) !important;
+  padding-left: 30px !important;
+  padding-right: 10px !important;
+  height: 32px !important;
+  width: 180px !important;
+  font-size: 13px !important;
+  font-family: 'Inter', -apple-system, sans-serif !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.topo-search-input:focus {
+  border-color: rgba(22, 119, 255, 0.6) !important;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.15) !important;
+  outline: none !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+}
+
+.topo-search-input::placeholder {
+  color: var(--text-tertiary) !important;
+  -webkit-text-fill-color: var(--text-tertiary) !important;
+  opacity: 1 !important;
+}
+
+/* 浅色主题：搜索框适配 */
+[data-theme='light'] .topo-search-input {
+  background: rgba(0, 0, 0, 0.05) !important;
+  border-color: rgba(0, 0, 0, 0.15) !important;
+  color: #1f2937 !important;
+  -webkit-text-fill-color: #1f2937 !important;
+  caret-color: #1f2937 !important;
+}
+
+[data-theme='light'] .topo-search-input:focus {
+  background: rgba(0, 0, 0, 0.08) !important;
+  border-color: rgba(22, 119, 255, 0.5) !important;
+}
+
+[data-theme='light'] .topo-search-input::placeholder {
+  color: #9ca3af !important;
+  -webkit-text-fill-color: #9ca3af !important;
+}
+
+[data-theme='light'] .topo-search-wrap .topo-search-icon {
+  color: #6b7280 !important;
+}
+
 /* ---------- 页面内容区域 ---------- */
 .page-content {
   padding: 24px;

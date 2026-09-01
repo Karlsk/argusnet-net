@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, Divider, message } from 'antd';
-import { ReloadOutlined, FullscreenOutlined, FullscreenExitOutlined, ExpandOutlined } from '@ant-design/icons';
+import { useLocalStorage } from '../hooks/useLocalStorage';
+import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, Divider, message, Popover, Tooltip } from 'antd';
+import { ReloadOutlined, FullscreenOutlined, FullscreenExitOutlined, ExpandOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
 import type { TopoMode, TopologyGraphHandle } from '../components/TopologyGraph/TopologyGraph';
 import { fetchAllTopology } from '../api/topology';
@@ -28,14 +29,16 @@ function drawerTitle(node: TopologyNode, mode: string): string {
 
 export default function Topology() {
   const [selectedType, setSelectedType] = useState<'physical' | 'logical'>('physical');
-  const [limit, setLimit] = useState(200);
+  const [limit, setLimit] = useLocalStorage<number>('topo:limit', 200);
   const [data, setData] = useState<TopologyData>({ nodes: [], count: 0 });
   const [loading, setLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
-  const [showEdgeLabels, setShowEdgeLabels] = useState(true);
+  const [showEdgeLabels, setShowEdgeLabels] = useLocalStorage<boolean>('topo:showEdgeLabels', true);
   /** key = tunnel_id, value = SegmentList 节点数组 */
   const [segmentListMap, setSegmentListMap] = useState<Map<string, TopologyNode[]>>(new Map());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [advOpen, setAdvOpen] = useState(false);
 
   /** Cytoscape 实例句柄，用于适应画布 */
   const graphRef = useRef<TopologyGraphHandle>(null);
@@ -104,21 +107,65 @@ export default function Topology() {
           style={{ width: 180 }}
           size="middle"
         />
-        <InputNumber
-          value={limit}
-          onChange={(v) => setLimit(v || 200)}
-          min={1}
-          max={1000}
-          addonBefore="Limit"
-          style={{ width: 140 }}
-          size="middle"
-        />
+        {/* 高级设置 Popover */}
+        <Popover
+          open={advOpen}
+          onOpenChange={setAdvOpen}
+          trigger="click"
+          placement="bottomLeft"
+          title={
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+              高级设置
+            </span>
+          }
+          content={
+            <div style={{ minWidth: 220 }}>
+              <div style={{ marginBottom: 4, fontSize: '12px', color: 'var(--text-secondary)' }}>
+                最大节点数
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginBottom: 8 }}>
+                控制单次查询返回的最大节点数量，数值越大加载越慢。
+              </div>
+              <InputNumber
+                value={limit}
+                onChange={(v) => setLimit(v || 200)}
+                min={1}
+                max={2000}
+                step={50}
+                style={{ width: '100%' }}
+                addonAfter="个节点"
+              />
+              <Divider style={{ margin: '12px 0', borderColor: 'var(--border-color)' }} />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: 2 }}>显示连线文本</div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>在连线上显示接口/关系名称</div>
+                </div>
+                <Switch checked={showEdgeLabels} onChange={setShowEdgeLabels} size="small" />
+              </div>
+            </div>
+          }
+        >
+          <Tooltip title="高级设置">
+            <Button
+              icon={<SettingOutlined />}
+              size="middle"
+              type={advOpen ? 'primary' : 'default'}
+            />
+          </Tooltip>
+        </Popover>
         <Button type="primary" icon={<ReloadOutlined />} onClick={doQuery} loading={loading}>
           查询
         </Button>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px' }}>
-          <span style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>显示连线文本</span>
-          <Switch checked={showEdgeLabels} onChange={setShowEdgeLabels} size="small" />
+        {/* 搜索框 */}
+        <div className="topo-search-wrap" style={{ marginLeft: '8px' }}>
+          <SearchOutlined className="topo-search-icon" />
+          <input
+            className="topo-search-input"
+            placeholder="搜索节点…"
+            value={searchKeyword}
+            onChange={(e) => setSearchKeyword(e.target.value)}
+          />
         </div>
         <div style={{ flex: 1 }} />
         <Tag color="blue">{data.count} 节点</Tag>
@@ -143,6 +190,7 @@ export default function Topology() {
           showEdgeLabels={showEdgeLabels}
           topoMode={selectedType as TopoMode}
           onSegmentLists={handleSegmentLists}
+          searchKeyword={searchKeyword}
         />
       </div>
 
