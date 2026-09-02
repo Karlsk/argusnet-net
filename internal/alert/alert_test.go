@@ -434,6 +434,62 @@ func TestAlertAggregator_FilterSilenceAction(t *testing.T) {
 	assert.Empty(t, incidents, "silenced alert should not generate incident")
 }
 
+func TestAlertAggregator_StrictFingerprintFieldsDeduplication(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 配置仅按 source + name 进行指纹计算
+	cfg.ProviderDedupRules = []alert.ProviderDedupRule{
+		{
+			ID:                 "pdedup-custom",
+			ProviderID:         "prov-kafka-alert",
+			Enabled:            true,
+			DedupWindowMinutes: 3,
+			FingerprintFields:  []string{"source", "name"},
+		},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	// 告警1: 携带 trace_id 1, sub_id 1, port 2343
+	raw1 := alert.RawAlert{
+		ProviderID: "prov-kafka-alert",
+		Source:     "NJ-SCT-R02",
+		Name:       "PE端口Down",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		Labels: map[string]string{
+			"trace_id":  "5870622",
+			"serial_no": "DEV540320",
+			"component": "GigabitEthernet0/9/1.2343",
+		},
+	}
+
+	// 告警2: 5秒后到来，携带不同的 trace_id 2, sub_id 2, port 2345，但 source 和 name 相同
+	raw2 := alert.RawAlert{
+		ProviderID: "prov-kafka-alert",
+		Source:     "NJ-SCT-R02",
+		Name:       "PE端口Down",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(5 * time.Second),
+		Labels: map[string]string{
+			"trace_id":  "5870626",
+			"serial_no": "DEV540321",
+			"component": "GigabitEthernet0/9/1.2345",
+		},
+	}
+
+	norm1, _, err := agg.Ingest([]alert.RawAlert{raw1})
+	require.NoError(t, err)
+	assert.Len(t, norm1, 1)
+	assert.Equal(t, 1, norm1[0].Count)
+
+	norm2, _, err := agg.Ingest([]alert.RawAlert{raw2})
+	require.NoError(t, err)
+	assert.Len(t, norm2, 1)
+	assert.Equal(t, 2, norm2[0].Count, "应命中 source+name 白名单指纹去重，Count 累加为 2")
+	assert.Equal(t, norm1[0].Fingerprint, norm2[0].Fingerprint, "两条告警指纹应完全相同")
+}
+
+
 
 
 

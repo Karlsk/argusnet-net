@@ -3,62 +3,47 @@ package alert
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"sort"
 	"strings"
 )
 
-// CalculateFingerprintWithConfig 根据自定义配置规则计算确定性 SHA256 指纹。
+// CalculateFingerprintWithConfig 严格根据白名单 fields 维度计算确定性 SHA256 指纹。
+// 支持核心字段 (source, name, entity_uri, severity) 及任意自定义 Label 键 (如 component, device, region 等)。
 func CalculateFingerprintWithConfig(
 	source, name, entityURI, severity string,
 	labels map[string]string,
 	fields []string,
-	ignoredLabels []string,
+	_ []string,
 ) string {
 	if len(fields) == 0 {
 		fields = []string{"source", "name", "entity_uri"}
 	}
 
-	// 构建忽略标签 set
-	ignoredSet := make(map[string]bool)
-	for _, ign := range ignoredLabels {
-		ignoredSet[strings.ToLower(strings.TrimSpace(ign))] = true
+	// 统一字段取值器：优先匹配核心结构体属性，其次匹配自定义扩展 Label
+	getVal := func(key string) string {
+		switch key {
+		case "source":
+			return source
+		case "name":
+			return name
+		case "entity_uri", "uri":
+			return entityURI
+		case "severity", "level":
+			return severity
+		default:
+			if labels != nil {
+				if val, ok := labels[key]; ok {
+					return val
+				}
+			}
+			return ""
+		}
 	}
-	// 默认排除高频易变字段
-	ignoredSet["timestamp"] = true
-	ignoredSet["time"] = true
-	ignoredSet["count"] = true
 
 	h := sha256.New()
-
-	// 1. 写入指定的核心基础字段
 	for _, field := range fields {
-		switch strings.ToLower(strings.TrimSpace(field)) {
-		case "source":
-			h.Write([]byte("source=" + strings.ToLower(source) + "|"))
-		case "name":
-			h.Write([]byte("name=" + strings.ToLower(name) + "|"))
-		case "entity_uri":
-			h.Write([]byte("uri=" + entityURI + "|"))
-		case "severity":
-			h.Write([]byte("severity=" + strings.ToLower(severity) + "|"))
-		}
-	}
-
-	// 2. 写入过滤后的标签键值对
-	if len(labels) > 0 {
-		keys := make([]string, 0, len(labels))
-		for k := range labels {
-			lowerK := strings.ToLower(strings.TrimSpace(k))
-			if ignoredSet[lowerK] {
-				continue
-			}
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			h.Write([]byte(fmt.Sprintf("|%s=%s", k, labels[k])))
-		}
+		k := strings.ToLower(strings.TrimSpace(field))
+		val := strings.ToLower(strings.TrimSpace(getVal(k)))
+		h.Write([]byte(k + "=" + val + "|"))
 	}
 
 	return hex.EncodeToString(h.Sum(nil))
