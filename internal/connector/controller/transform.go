@@ -490,6 +490,7 @@ func extractSegmentLists(rawList []map[string]any) []connector.Resource {
 			continue
 		}
 
+		pathIndex := 0
 		for _, t := range tuples {
 			tuple, ok := t.(map[string]any)
 			if !ok {
@@ -504,7 +505,8 @@ func extractSegmentLists(rawList []map[string]any) []connector.Resource {
 				if !ok {
 					continue
 				}
-				props := transformSegmentList(tunnelID, tunnel)
+				props := transformSegmentList(tunnelID, pathIndex, tunnel)
+				pathIndex++
 				id, _ := props["segment_list_id"].(string)
 				resources = append(resources, connector.Resource{
 					Kind:       "SegmentList",
@@ -519,13 +521,19 @@ func extractSegmentLists(rawList []map[string]any) []connector.Resource {
 }
 
 // transformSegmentList 将单个 explicit-tunnel 条目转换为 SegmentList 属性。
-// tunnelID 为所属 tunnel policy 的 instance-id。
-func transformSegmentList(tunnelID string, raw map[string]any) map[string]any {
+// tunnelID 为所属 tunnel policy 的 instance-id，pathIndex 为该 tunnel 下的路径序号（确保主备多路径 URI 唯一）。
+func transformSegmentList(tunnelID string, pathIndex int, raw map[string]any) map[string]any {
 	props := make(map[string]any)
 
 	listName, _ := raw["tunnel-name"].(string)
-	// 生成稳定键: tunnel_{tunnelID}_{listName}
-	props["segment_list_id"] = fmt.Sprintf("%s_%s", tunnelID, listName)
+
+	// 生成稳定唯一键 segment_list_id:
+	// 同一 tunnel policy 下的多条路径使用 pathIndex 严格区分，确保主备多路径 URI 全局唯一且确定
+	if pathIndex > 0 {
+		props["segment_list_id"] = fmt.Sprintf("%s_%s_path%d", tunnelID, listName, pathIndex)
+	} else {
+		props["segment_list_id"] = fmt.Sprintf("%s_%s", tunnelID, listName)
+	}
 	props["tunnel_id"] = tunnelID
 	props["name"] = listName
 

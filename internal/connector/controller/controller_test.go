@@ -834,3 +834,49 @@ func TestTokenAutoRefresh(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, tokenCount) // Token 被刷新了
 }
+
+// TestExtractSegmentLists_MultiPathUnique: 验证同一 Tunnel 下多条路径具有不同的 segment_list_id，避免 URI 冲突。
+func TestExtractSegmentLists_MultiPathUnique(t *testing.T) {
+	rawList := []map[string]any{
+		{
+			"instance-id": "tunnel-100",
+			"te-tuples": []any{
+				map[string]any{
+					"explicit-tunnel": []any{
+						map[string]any{
+							"tunnel-name": "Tunnel5002",
+							"te-path": []any{
+								map[string]any{
+									"explicit-path": []any{
+										map[string]any{"hop-type": "NODE_SID", "node-id": "R1"},
+										map[string]any{"hop-type": "NODE_SID", "node-id": "R2"},
+									},
+								},
+							},
+						},
+						map[string]any{
+							"tunnel-name": "Tunnel5002",
+							"te-path": []any{
+								map[string]any{
+									"explicit-path": []any{
+										map[string]any{"hop-type": "NODE_SID", "node-id": "R3"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	resources := extractSegmentLists(rawList)
+	require.Len(t, resources, 2)
+
+	assert.Equal(t, "tunnel-100_Tunnel5002", resources[0].ID)
+	assert.Equal(t, 2, resources[0].Properties["hop_count"])
+
+	assert.Equal(t, "tunnel-100_Tunnel5002_path1", resources[1].ID)
+	assert.Equal(t, 1, resources[1].Properties["hop_count"])
+	assert.NotEqual(t, resources[0].ID, resources[1].ID, "主备路径必须具有不同 ID 以免 URI 冲突")
+}

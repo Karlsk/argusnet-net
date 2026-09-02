@@ -36,6 +36,41 @@ export interface SnapshotItem {
   is_active?: boolean;
 }
 
+export interface FieldChange {
+  old_value: unknown;
+  new_value: unknown;
+}
+
+export interface NodeChange {
+  uri: string;
+  label: string;
+  added_fields?: Record<string, unknown>;
+  removed_fields?: Record<string, unknown>;
+  modified_fields?: Record<string, FieldChange>;
+}
+
+export interface RelChange {
+  type: string;
+  from: string;
+  to: string;
+  added_fields?: Record<string, unknown>;
+  removed_fields?: Record<string, unknown>;
+  modified_fields?: Record<string, FieldChange>;
+}
+
+export interface DiffNode {
+  labels: string[];
+  uri: string;
+  props?: Record<string, unknown>;
+}
+
+export interface DiffRelation {
+  type: string;
+  from: string;
+  to: string;
+  props?: Record<string, unknown>;
+}
+
 /** 快照 Diff 响应 */
 export interface SnapshotDiffData {
   added_nodes: number;
@@ -44,6 +79,12 @@ export interface SnapshotDiffData {
   removed_rels: number;
   changed_nodes: number;
   changed_rels: number;
+  added_nodes_detail?: DiffNode[];
+  removed_nodes_detail?: DiffNode[];
+  added_rels_detail?: DiffRelation[];
+  removed_rels_detail?: DiffRelation[];
+  changed_nodes_detail?: NodeChange[];
+  changed_rels_detail?: RelChange[];
 }
 
 /** 同步结果响应 */

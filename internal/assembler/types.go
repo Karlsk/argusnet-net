@@ -9,9 +9,9 @@ package assembler
 // Labels 对应 EntityType 继承链（如 ["Resource", "Device"]），从基类到具体类，
 // URI 由 uriTemplate + stableKeys 生成，是节点在逻辑 DB 内的唯一标识。
 type Node struct {
-	Labels []string       // 节点标签列表，如 ["Resource", "Device"]
-	URI    string         // 唯一资源标识符
-	Props  map[string]any // 节点属性
+	Labels []string       `json:"labels"`
+	URI    string         `json:"uri"`
+	Props  map[string]any `json:"props,omitempty"`
 }
 
 // NewNode 创建单标签节点的便捷构造函数，保持向后兼容。
@@ -33,10 +33,10 @@ func (n Node) MostSpecificLabel() string {
 // 由 GraphAssembler 根据 EntityType.relationFields 推导产出，
 // 被 GraphDB 消费。
 type Relation struct {
-	Type  string         // 关系类型，如 "HAS_INTERFACE"
-	From  string         // 源节点 URI
-	To    string         // 目标节点 URI
-	Props map[string]any // 关系属性（通常为空）
+	Type  string         `json:"type"`
+	From  string         `json:"from"`
+	To    string         `json:"to"`
+	Props map[string]any `json:"props,omitempty"`
 }
 
 // GraphModel 纯图元素的中间表示，与数据源和 Schema 完全解耦。

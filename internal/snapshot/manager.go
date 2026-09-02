@@ -36,37 +36,37 @@ type SnapshotMeta struct {
 // SnapshotDiff 快照对比结果。
 // 由 SnapshotManager.Diff 产出，用于两个快照之间的差异分析。
 type SnapshotDiff struct {
-	AddedNodes   []assembler.Node     // 新增节点
-	RemovedNodes []assembler.Node     // 删除节点
-	AddedRels    []assembler.Relation // 新增关系
-	RemovedRels  []assembler.Relation // 删除关系
-	ChangedNodes []NodeChange         // 属性变更节点
-	ChangedRels  []RelChange          // 属性变更关系
+	AddedNodes   []assembler.Node     `json:"added_nodes_detail,omitempty"`   // 新增节点
+	RemovedNodes []assembler.Node     `json:"removed_nodes_detail,omitempty"` // 删除节点
+	AddedRels    []assembler.Relation `json:"added_rels_detail,omitempty"`    // 新增关系
+	RemovedRels  []assembler.Relation `json:"removed_rels_detail,omitempty"`  // 删除关系
+	ChangedNodes []NodeChange         `json:"changed_nodes_detail,omitempty"` // 属性变更节点
+	ChangedRels  []RelChange          `json:"changed_rels_detail,omitempty"`  // 属性变更关系
 }
 
 // NodeChange 节点属性级变更。
 type NodeChange struct {
-	URI            string                 // 节点 URI
-	Label          string                 // 节点标签（MostSpecificLabel）
-	AddedFields    map[string]any         // 新增的属性 (b 有 a 无)
-	RemovedFields  map[string]any         // 删除的属性 (a 有 b 无)
-	ModifiedFields map[string]FieldChange // 修改的属性 (a 和 b 都有但值不同)
+	URI            string                 `json:"uri"`                       // 节点 URI
+	Label          string                 `json:"label"`                     // 节点标签（MostSpecificLabel）
+	AddedFields    map[string]any         `json:"added_fields,omitempty"`    // 新增的属性 (b 有 a 无)
+	RemovedFields  map[string]any         `json:"removed_fields,omitempty"`  // 删除的属性 (a 有 b 无)
+	ModifiedFields map[string]FieldChange `json:"modified_fields,omitempty"` // 修改的属性 (a 和 b 都有但值不同)
 }
 
 // FieldChange 单个字段的变更详情。
 type FieldChange struct {
-	OldValue any // 旧值 (快照 a)
-	NewValue any // 新值 (快照 b)
+	OldValue any `json:"old_value"` // 旧值 (快照 a)
+	NewValue any `json:"new_value"` // 新值 (快照 b)
 }
 
 // RelChange 关系属性级变更。
 type RelChange struct {
-	Type           string                 // 关系类型
-	From           string                 // 源节点 URI
-	To             string                 // 目标节点 URI
-	AddedFields    map[string]any         // 新增的属性
-	RemovedFields  map[string]any         // 删除的属性
-	ModifiedFields map[string]FieldChange // 修改的属性
+	Type           string                 `json:"type"`                      // 关系类型
+	From           string                 `json:"from"`                      // 源节点 URI
+	To             string                 `json:"to"`                        // 目标节点 URI
+	AddedFields    map[string]any         `json:"added_fields,omitempty"`    // 新增的属性
+	RemovedFields  map[string]any         `json:"removed_fields,omitempty"`  // 删除的属性
+	ModifiedFields map[string]FieldChange `json:"modified_fields,omitempty"` // 修改的属性
 }
 
 // SnapshotManager 管理快照的创建、存储、恢复和清理。
@@ -1036,22 +1036,31 @@ func compareProps(a, b map[string]any) (added, removed map[string]any, modified 
 	removed = make(map[string]any)
 	modified = make(map[string]FieldChange)
 
-	// b 有 a 无 → added
+	// b 有 a 无 → added (排除底层逻辑 DB 内部标记 _db)
 	for k, v := range b {
+		if k == "_db" {
+			continue
+		}
 		if _, ok := a[k]; !ok {
 			added[k] = v
 		}
 	}
 
-	// a 有 b 无 → removed
+	// a 有 b 无 → removed (排除底层逻辑 DB 内部标记 _db)
 	for k, v := range a {
+		if k == "_db" {
+			continue
+		}
 		if _, ok := b[k]; !ok {
 			removed[k] = v
 		}
 	}
 
-	// 两边都有但值不同 → modified
+	// 两边都有但值不同 → modified (排除底层逻辑 DB 内部标记 _db)
 	for k, aVal := range a {
+		if k == "_db" {
+			continue
+		}
 		if bVal, ok := b[k]; ok {
 			if !valuesEqual(aVal, bVal) {
 				modified[k] = FieldChange{OldValue: aVal, NewValue: bVal}

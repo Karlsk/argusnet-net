@@ -244,12 +244,18 @@ func (h *SnapshotHandler) DiffSnapshots(c *gin.Context) {
 	}
 
 	response.OK(c, gin.H{
-		"added_nodes":   len(diff.AddedNodes),
-		"removed_nodes": len(diff.RemovedNodes),
-		"added_rels":    len(diff.AddedRels),
-		"removed_rels":  len(diff.RemovedRels),
-		"changed_nodes": len(diff.ChangedNodes),
-		"changed_rels":  len(diff.ChangedRels),
+		"added_nodes":          len(diff.AddedNodes),
+		"removed_nodes":        len(diff.RemovedNodes),
+		"added_rels":           len(diff.AddedRels),
+		"removed_rels":         len(diff.RemovedRels),
+		"changed_nodes":        len(diff.ChangedNodes),
+		"changed_rels":         len(diff.ChangedRels),
+		"added_nodes_detail":   diff.AddedNodes,
+		"removed_nodes_detail": diff.RemovedNodes,
+		"added_rels_detail":    diff.AddedRels,
+		"removed_rels_detail":  diff.RemovedRels,
+		"changed_nodes_detail": diff.ChangedNodes,
+		"changed_rels_detail":  diff.ChangedRels,
 	})
 }
 

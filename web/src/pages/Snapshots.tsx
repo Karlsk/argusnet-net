@@ -13,6 +13,11 @@ import {
   Col,
   Statistic,
   Alert,
+  Tabs,
+  Collapse,
+  Badge,
+  Empty,
+  Card,
 } from 'antd';
 import {
   PlusOutlined,
@@ -22,6 +27,8 @@ import {
   ReloadOutlined,
   EditOutlined,
   CheckCircleOutlined,
+  SearchOutlined,
+  SwapRightOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -33,7 +40,70 @@ import {
   diffSnapshots,
   updateSnapshotDescription,
 } from '../api/snapshot';
-import type { SnapshotItem, SnapshotDiffData } from '../api/types';
+import type {
+  SnapshotItem,
+  SnapshotDiffData,
+  NodeChange,
+  RelChange,
+} from '../api/types';
+
+function formatDiffValue(val: unknown): string {
+  if (val === undefined || val === null) return '-';
+  if (typeof val === 'object') {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+  return String(val);
+}
+
+interface PropertyDiffRow {
+  key: string;
+  field: string;
+  oldValue?: unknown;
+  newValue?: unknown;
+  type: 'modified' | 'added' | 'removed';
+}
+
+function getNodePropertyDiffRows(node: NodeChange): PropertyDiffRow[] {
+  const rows: PropertyDiffRow[] = [];
+  if (node.modified_fields) {
+    for (const [field, change] of Object.entries(node.modified_fields)) {
+      rows.push({
+        key: `mod-${field}`,
+        field,
+        oldValue: change.old_value,
+        newValue: change.new_value,
+        type: 'modified',
+      });
+    }
+  }
+  if (node.added_fields) {
+    for (const [field, val] of Object.entries(node.added_fields)) {
+      rows.push({
+        key: `add-${field}`,
+        field,
+        oldValue: undefined,
+        newValue: val,
+        type: 'added',
+      });
+    }
+  }
+  if (node.removed_fields) {
+    for (const [field, val] of Object.entries(node.removed_fields)) {
+      rows.push({
+        key: `rem-${field}`,
+        field,
+        oldValue: val,
+        newValue: undefined,
+        type: 'removed',
+      });
+    }
+  }
+  return rows;
+}
 
 export default function Snapshots() {
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
@@ -48,6 +118,7 @@ export default function Snapshots() {
   const [diffB, setDiffB] = useState('');
   const [diffResult, setDiffResult] = useState<SnapshotDiffData | null>(null);
   const [diffing, setDiffing] = useState(false);
+  const [diffKeyword, setDiffKeyword] = useState('');
 
   // 编辑描述 Modal
   const [editOpen, setEditOpen] = useState(false);
@@ -405,117 +476,750 @@ export default function Snapshots() {
 
       {/* 快照对比 Modal */}
       <Modal
-        title="快照对比"
+        title={
+          <Space>
+            <DiffOutlined style={{ color: '#1677ff' }} />
+            <span>拓扑快照多维对比 (Snapshot Diff)</span>
+          </Space>
+        }
         open={diffOpen}
         onCancel={() => {
           setDiffOpen(false);
           setDiffResult(null);
+          setDiffKeyword('');
         }}
         footer={null}
-        width={680}
+        width={940}
+        style={{ top: 20 }}
       >
         <Space
           direction="vertical"
           size="middle"
-          style={{ width: '100%', marginTop: 16 }}
+          style={{ width: '100%', marginTop: 12 }}
         >
-          <Space align="center" wrap>
-            <Select
-              placeholder="基准（A）"
-              options={diffOptions}
-              value={diffA || undefined}
-              onChange={setDiffA}
-              style={{ width: 220 }}
-              optionRender={(opt) =>
-                opt.value === 'default' ? (
-                  <span>
-                    <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
-                    {opt.label}
-                  </span>
-                ) : (
-                  <span>{opt.label as string}</span>
-                )
-              }
-            />
-            <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>vs</span>
-            <Select
-              placeholder="对比（B）"
-              options={diffOptions}
-              value={diffB || undefined}
-              onChange={setDiffB}
-              style={{ width: 220 }}
-              optionRender={(opt) =>
-                opt.value === 'default' ? (
-                  <span>
-                    <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
-                    {opt.label}
-                  </span>
-                ) : (
-                  <span>{opt.label as string}</span>
-                )
-              }
-            />
-            <Button
-              type="primary"
-              onClick={handleDiff}
-              loading={diffing}
-              disabled={!diffA || !diffB || diffA === diffB}
-            >
-              对比
-            </Button>
-          </Space>
-          {diffA === diffB && diffA && (
-            <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>请选择不同的两个版本进行对比</span>
-          )}
+          {/* 版本选择器 */}
+          <div
+            style={{
+              padding: '12px 16px',
+              background: 'rgba(255, 255, 255, 0.02)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 8,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 12,
+            }}
+          >
+            <Space align="center" wrap>
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>基准快照 (A):</span>
+              <Select
+                placeholder="基准（A）"
+                options={diffOptions}
+                value={diffA || undefined}
+                onChange={(val) => {
+                  setDiffA(val);
+                  setDiffResult(null);
+                }}
+                style={{ width: 220 }}
+                optionRender={(opt) =>
+                  opt.value === 'default' ? (
+                    <span>
+                      <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
+                      {opt.label}
+                    </span>
+                  ) : (
+                    <span>{opt.label as string}</span>
+                  )
+                }
+              />
+              <span style={{ color: 'var(--text-secondary)', fontWeight: 600, margin: '0 4px' }}>
+                <SwapRightOutlined style={{ fontSize: 16 }} />
+              </span>
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>对比快照 (B):</span>
+              <Select
+                placeholder="对比（B）"
+                options={diffOptions}
+                value={diffB || undefined}
+                onChange={(val) => {
+                  setDiffB(val);
+                  setDiffResult(null);
+                }}
+                style={{ width: 220 }}
+                optionRender={(opt) =>
+                  opt.value === 'default' ? (
+                    <span>
+                      <Tag color="blue" style={{ marginRight: 6 }}>实时</Tag>
+                      {opt.label}
+                    </span>
+                  ) : (
+                    <span>{opt.label as string}</span>
+                  )
+                }
+              />
+              <Button
+                type="primary"
+                icon={<DiffOutlined />}
+                onClick={handleDiff}
+                loading={diffing}
+                disabled={!diffA || !diffB || diffA === diffB}
+              >
+                开始对比
+              </Button>
+            </Space>
 
+            {diffA === diffB && diffA && (
+              <span style={{ color: '#ff4d4f', fontSize: 12 }}>请选择不同的两个版本进行对比</span>
+            )}
+          </div>
+
+          {/* 对比结果展示 */}
           {diffResult && (
-            <Row gutter={[16, 16]}>
-              <Col span={8}>
-                <Statistic
-                  title="新增节点"
-                  value={diffResult.added_nodes}
-                  valueStyle={{ color: '#10b981' }}
-                />
-              </Col>
-              <Col span={8}>
-                <Statistic
-                  title="删除节点"
-                  value={diffResult.removed_nodes}
-                  valueStyle={{ color: '#ef4444' }}
-                />
-              </Col>
-              <Col span={8}>
-                <Statistic
-                  title="变更节点"
-                  value={diffResult.changed_nodes}
-                  valueStyle={{ color: '#f59e0b' }}
-                />
-              </Col>
-              <Col span={8}>
-                <Statistic
-                  title="新增关系"
-                  value={diffResult.added_rels}
-                  valueStyle={{ color: '#10b981' }}
-                />
-              </Col>
-              <Col span={8}>
-                <Statistic
-                  title="删除关系"
-                  value={diffResult.removed_rels}
-                  valueStyle={{ color: '#ef4444' }}
-                />
-              </Col>
-              <Col span={8}>
-                <Statistic
-                  title="变更关系"
-                  value={diffResult.changed_rels}
-                  valueStyle={{ color: '#f59e0b' }}
-                />
-              </Col>
-            </Row>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {/* 统计指标卡片 */}
+              <Row gutter={[12, 12]}>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>🔄 变更节点</span>}
+                      value={diffResult.changed_nodes}
+                      valueStyle={{ color: '#f59e0b', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>➕ 新增节点</span>}
+                      value={diffResult.added_nodes}
+                      valueStyle={{ color: '#10b981', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>➖ 删除节点</span>}
+                      value={diffResult.removed_nodes}
+                      valueStyle={{ color: '#ef4444', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>🔄 变更关系</span>}
+                      value={diffResult.changed_rels}
+                      valueStyle={{ color: '#f59e0b', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>➕ 新增关系</span>}
+                      value={diffResult.added_rels}
+                      valueStyle={{ color: '#10b981', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col span={4}>
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>➖ 删除关系</span>}
+                      value={diffResult.removed_rels}
+                      valueStyle={{ color: '#ef4444', fontSize: 20, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+              </Row>
+
+              {/* 搜索过滤框 */}
+              <Input
+                placeholder="搜索对比明细（输入 URI、Label 类型或字段名过滤）..."
+                prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
+                value={diffKeyword}
+                onChange={(e) => setDiffKeyword(e.target.value)}
+                allowClear
+                size="small"
+                style={{ width: 360 }}
+              />
+
+              {/* 明细分类 Tabs */}
+              <Tabs
+                defaultActiveKey="changed_nodes"
+                items={[
+                  {
+                    key: 'changed_nodes',
+                    label: (
+                      <span>
+                        🔄 属性变更节点{' '}
+                        <Badge
+                          count={diffResult.changed_nodes}
+                          style={{
+                            backgroundColor: diffResult.changed_nodes > 0 ? '#f59e0b' : '#d9d9d9',
+                            marginLeft: 4,
+                          }}
+                        />
+                      </span>
+                    ),
+                    children: (
+                      <div style={{ maxHeight: '52vh', overflowY: 'auto', paddingRight: 4 }}>
+                        {(() => {
+                          const kw = diffKeyword.trim().toLowerCase();
+                          const list = (diffResult.changed_nodes_detail || []).filter((n) => {
+                            if (!kw) return true;
+                            const matchURI = n.uri?.toLowerCase().includes(kw);
+                            const matchLabel = n.label?.toLowerCase().includes(kw);
+                            const matchMod = n.modified_fields && Object.keys(n.modified_fields).some((k) => k.toLowerCase().includes(kw));
+                            const matchAdd = n.added_fields && Object.keys(n.added_fields).some((k) => k.toLowerCase().includes(kw));
+                            const matchRem = n.removed_fields && Object.keys(n.removed_fields).some((k) => k.toLowerCase().includes(kw));
+                            return matchURI || matchLabel || matchMod || matchAdd || matchRem;
+                          });
+
+                          if (list.length === 0) {
+                            return <Empty description="暂无变更节点数据" style={{ margin: '32px 0' }} />;
+                          }
+
+                          return (
+                            <Collapse
+                              defaultActiveKey={list.slice(0, 5).map((_, idx) => String(idx))}
+                              items={list.map((node, idx) => {
+                                const rows = getNodePropertyDiffRows(node);
+                                const modCount = node.modified_fields ? Object.keys(node.modified_fields).length : 0;
+                                const addCount = node.added_fields ? Object.keys(node.added_fields).length : 0;
+                                const remCount = node.removed_fields ? Object.keys(node.removed_fields).length : 0;
+
+                                return {
+                                  key: String(idx),
+                                  label: (
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        width: '100%',
+                                        paddingRight: 8,
+                                      }}
+                                    >
+                                      <Space size="small">
+                                        <Tag color="cyan" style={{ fontWeight: 600 }}>
+                                          {node.label || 'Node'}
+                                        </Tag>
+                                        <span
+                                          style={{
+                                            fontFamily: 'monospace',
+                                            fontWeight: 600,
+                                            color: 'var(--text-primary)',
+                                            fontSize: 13,
+                                          }}
+                                        >
+                                          {node.uri}
+                                        </span>
+                                      </Space>
+                                      <Space size={4}>
+                                        {modCount > 0 && <Tag color="gold">{modCount} 项修改</Tag>}
+                                        {addCount > 0 && <Tag color="green">+{addCount} 项新增</Tag>}
+                                        {remCount > 0 && <Tag color="red">-{remCount} 项删除</Tag>}
+                                      </Space>
+                                    </div>
+                                  ),
+                                  children: (
+                                    <Table
+                                      dataSource={rows}
+                                      pagination={false}
+                                      size="small"
+                                      bordered
+                                      rowKey="key"
+                                      columns={[
+                                        {
+                                          title: '属性名 (Property)',
+                                          dataIndex: 'field',
+                                          key: 'field',
+                                          width: 180,
+                                          render: (field: string) => (
+                                            <span
+                                              style={{
+                                                fontWeight: 600,
+                                                fontFamily: 'monospace',
+                                                color: 'var(--text-primary)',
+                                              }}
+                                            >
+                                              {field}
+                                            </span>
+                                          ),
+                                        },
+                                        {
+                                          title: `快照 A 原值 (${diffA === 'default' ? '实时' : diffA})`,
+                                          dataIndex: 'oldValue',
+                                          key: 'oldValue',
+                                          render: (val: unknown, r: PropertyDiffRow) => {
+                                            if (r.type === 'added') {
+                                              return (
+                                                <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                                                  - (未配置)
+                                                </span>
+                                              );
+                                            }
+                                            return (
+                                              <span
+                                                style={{
+                                                  color: '#ff4d4f',
+                                                  textDecoration: r.type === 'removed' ? 'line-through' : 'none',
+                                                  background: 'rgba(255, 77, 79, 0.08)',
+                                                  padding: '2px 8px',
+                                                  borderRadius: 4,
+                                                  fontFamily: 'monospace',
+                                                  display: 'inline-block',
+                                                  maxWidth: '100%',
+                                                  wordBreak: 'break-all',
+                                                }}
+                                              >
+                                                {formatDiffValue(val)}
+                                              </span>
+                                            );
+                                          },
+                                        },
+                                        {
+                                          title: `快照 B 新值 (${diffB === 'default' ? '实时' : diffB})`,
+                                          dataIndex: 'newValue',
+                                          key: 'newValue',
+                                          render: (val: unknown, r: PropertyDiffRow) => {
+                                            if (r.type === 'removed') {
+                                              return (
+                                                <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                                                  - (已移除)
+                                                </span>
+                                              );
+                                            }
+                                            return (
+                                              <span
+                                                style={{
+                                                  color: '#52c41a',
+                                                  background: 'rgba(82, 196, 26, 0.08)',
+                                                  padding: '2px 8px',
+                                                  borderRadius: 4,
+                                                  fontFamily: 'monospace',
+                                                  fontWeight: 600,
+                                                  display: 'inline-block',
+                                                  maxWidth: '100%',
+                                                  wordBreak: 'break-all',
+                                                }}
+                                              >
+                                                {r.type === 'added' ? `+ ${formatDiffValue(val)}` : formatDiffValue(val)}
+                                              </span>
+                                            );
+                                          },
+                                        },
+                                        {
+                                          title: '变更类型',
+                                          dataIndex: 'type',
+                                          key: 'type',
+                                          width: 110,
+                                          render: (t: 'modified' | 'added' | 'removed') => {
+                                            if (t === 'modified') return <Tag color="gold">属性修改</Tag>;
+                                            if (t === 'added') return <Tag color="green">+ 属性新增</Tag>;
+                                            return <Tag color="red">- 属性删除</Tag>;
+                                          },
+                                        },
+                                      ]}
+                                    />
+                                  ),
+                                };
+                              })}
+                            />
+                          );
+                        })()}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'added_nodes',
+                    label: (
+                      <span>
+                        ➕ 新增节点{' '}
+                        <Badge
+                          count={diffResult.added_nodes}
+                          style={{
+                            backgroundColor: diffResult.added_nodes > 0 ? '#10b981' : '#d9d9d9',
+                            marginLeft: 4,
+                          }}
+                        />
+                      </span>
+                    ),
+                    children: (
+                      <div style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                        {(() => {
+                          const kw = diffKeyword.trim().toLowerCase();
+                          const list = (diffResult.added_nodes_detail || []).filter((n) => {
+                            if (!kw) return true;
+                            return (
+                              n.uri?.toLowerCase().includes(kw) ||
+                              (n.labels && n.labels.some((l) => l.toLowerCase().includes(kw)))
+                            );
+                          });
+
+                          if (list.length === 0) {
+                            return <Empty description="无新增节点" style={{ margin: '32px 0' }} />;
+                          }
+
+                          return (
+                            <Table
+                              dataSource={list}
+                              rowKey="uri"
+                              size="small"
+                              pagination={{ pageSize: 10, size: 'small' }}
+                              columns={[
+                                {
+                                  title: '类型 (Label)',
+                                  dataIndex: 'labels',
+                                  key: 'labels',
+                                  width: 140,
+                                  render: (labels: string[]) => (
+                                    <Tag color="green">
+                                      {labels && labels.length > 0 ? labels[labels.length - 1] : 'Node'}
+                                    </Tag>
+                                  ),
+                                },
+                                {
+                                  title: '实体 URI',
+                                  dataIndex: 'uri',
+                                  key: 'uri',
+                                  width: 260,
+                                  render: (uri: string) => (
+                                    <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#10b981' }}>
+                                      {uri}
+                                    </span>
+                                  ),
+                                },
+                                {
+                                  title: '初始属性 (Props)',
+                                  dataIndex: 'props',
+                                  key: 'props',
+                                  render: (props: Record<string, unknown>) => {
+                                    if (!props || Object.keys(props).length === 0) {
+                                      return <span style={{ color: 'var(--text-secondary)' }}>-</span>;
+                                    }
+                                    return (
+                                      <Space wrap size={[4, 4]}>
+                                        {Object.entries(props)
+                                          .filter(([k]) => k !== '_db' && k !== 'uri')
+                                          .map(([k, v]) => (
+                                            <Tag key={k} style={{ fontFamily: 'monospace', fontSize: 11 }}>
+                                              <strong style={{ color: 'var(--text-secondary)' }}>{k}:</strong>{' '}
+                                              {formatDiffValue(v)}
+                                            </Tag>
+                                          ))}
+                                      </Space>
+                                    );
+                                  },
+                                },
+                              ]}
+                            />
+                          );
+                        })()}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'removed_nodes',
+                    label: (
+                      <span>
+                        ➖ 删除节点{' '}
+                        <Badge
+                          count={diffResult.removed_nodes}
+                          style={{
+                            backgroundColor: diffResult.removed_nodes > 0 ? '#ef4444' : '#d9d9d9',
+                            marginLeft: 4,
+                          }}
+                        />
+                      </span>
+                    ),
+                    children: (
+                      <div style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                        {(() => {
+                          const kw = diffKeyword.trim().toLowerCase();
+                          const list = (diffResult.removed_nodes_detail || []).filter((n) => {
+                            if (!kw) return true;
+                            return (
+                              n.uri?.toLowerCase().includes(kw) ||
+                              (n.labels && n.labels.some((l) => l.toLowerCase().includes(kw)))
+                            );
+                          });
+
+                          if (list.length === 0) {
+                            return <Empty description="无删除节点" style={{ margin: '32px 0' }} />;
+                          }
+
+                          return (
+                            <Table
+                              dataSource={list}
+                              rowKey="uri"
+                              size="small"
+                              pagination={{ pageSize: 10, size: 'small' }}
+                              columns={[
+                                {
+                                  title: '类型 (Label)',
+                                  dataIndex: 'labels',
+                                  key: 'labels',
+                                  width: 140,
+                                  render: (labels: string[]) => (
+                                    <Tag color="red">
+                                      {labels && labels.length > 0 ? labels[labels.length - 1] : 'Node'}
+                                    </Tag>
+                                  ),
+                                },
+                                {
+                                  title: '实体 URI',
+                                  dataIndex: 'uri',
+                                  key: 'uri',
+                                  width: 260,
+                                  render: (uri: string) => (
+                                    <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#ef4444' }}>
+                                      {uri}
+                                    </span>
+                                  ),
+                                },
+                                {
+                                  title: '原属性 (Props)',
+                                  dataIndex: 'props',
+                                  key: 'props',
+                                  render: (props: Record<string, unknown>) => {
+                                    if (!props || Object.keys(props).length === 0) {
+                                      return <span style={{ color: 'var(--text-secondary)' }}>-</span>;
+                                    }
+                                    return (
+                                      <Space wrap size={[4, 4]}>
+                                        {Object.entries(props)
+                                          .filter(([k]) => k !== '_db' && k !== 'uri')
+                                          .map(([k, v]) => (
+                                            <Tag key={k} style={{ fontFamily: 'monospace', fontSize: 11 }}>
+                                              <strong style={{ color: 'var(--text-secondary)' }}>{k}:</strong>{' '}
+                                              {formatDiffValue(v)}
+                                            </Tag>
+                                          ))}
+                                      </Space>
+                                    );
+                                  },
+                                },
+                              ]}
+                            />
+                          );
+                        })()}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'relationships',
+                    label: (
+                      <span>
+                        🔗 关系变更{' '}
+                        <Badge
+                          count={
+                            (diffResult.added_rels || 0) +
+                            (diffResult.removed_rels || 0) +
+                            (diffResult.changed_rels || 0)
+                          }
+                          style={{
+                            backgroundColor:
+                              (diffResult.added_rels || 0) +
+                                (diffResult.removed_rels || 0) +
+                                (diffResult.changed_rels || 0) >
+                              0
+                                ? '#1677ff'
+                                : '#d9d9d9',
+                            marginLeft: 4,
+                          }}
+                        />
+                      </span>
+                    ),
+                    children: (
+                      <div style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                        {(() => {
+                          const combinedRels: Array<{
+                            key: string;
+                            action: 'added' | 'removed' | 'changed';
+                            type: string;
+                            from: string;
+                            to: string;
+                            relChange?: RelChange;
+                            props?: Record<string, unknown>;
+                          }> = [];
+
+                          (diffResult.changed_rels_detail || []).forEach((r, i) => {
+                            combinedRels.push({
+                              key: `chg-${i}-${r.type}-${r.from}-${r.to}`,
+                              action: 'changed',
+                              type: r.type,
+                              from: r.from,
+                              to: r.to,
+                              relChange: r,
+                            });
+                          });
+
+                          (diffResult.added_rels_detail || []).forEach((r, i) => {
+                            combinedRels.push({
+                              key: `add-${i}-${r.type}-${r.from}-${r.to}`,
+                              action: 'added',
+                              type: r.type,
+                              from: r.from,
+                              to: r.to,
+                              props: r.props,
+                            });
+                          });
+
+                          (diffResult.removed_rels_detail || []).forEach((r, i) => {
+                            combinedRels.push({
+                              key: `rem-${i}-${r.type}-${r.from}-${r.to}`,
+                              action: 'removed',
+                              type: r.type,
+                              from: r.from,
+                              to: r.to,
+                              props: r.props,
+                            });
+                          });
+
+                          const kw = diffKeyword.trim().toLowerCase();
+                          const list = combinedRels.filter((r) => {
+                            if (!kw) return true;
+                            return (
+                              r.type?.toLowerCase().includes(kw) ||
+                              r.from?.toLowerCase().includes(kw) ||
+                              r.to?.toLowerCase().includes(kw)
+                            );
+                          });
+
+                          if (list.length === 0) {
+                            return <Empty description="无关系变更数据" style={{ margin: '32px 0' }} />;
+                          }
+
+                          return (
+                            <Table
+                              dataSource={list}
+                              rowKey="key"
+                              size="small"
+                              pagination={{ pageSize: 10, size: 'small' }}
+                              columns={[
+                                {
+                                  title: '变更操作',
+                                  dataIndex: 'action',
+                                  key: 'action',
+                                  width: 110,
+                                  render: (action: 'added' | 'removed' | 'changed') => {
+                                    if (action === 'added') return <Tag color="green">+ 新增关系</Tag>;
+                                    if (action === 'removed') return <Tag color="red">- 关系断开</Tag>;
+                                    return <Tag color="gold">属性修改</Tag>;
+                                  },
+                                },
+                                {
+                                  title: '关系类型 (Type)',
+                                  dataIndex: 'type',
+                                  key: 'type',
+                                  width: 160,
+                                  render: (type: string) => (
+                                    <Tag color="purple" style={{ fontFamily: 'monospace' }}>
+                                      {type}
+                                    </Tag>
+                                  ),
+                                },
+                                {
+                                  title: '源节点 (From)',
+                                  dataIndex: 'from',
+                                  key: 'from',
+                                  render: (from: string) => (
+                                    <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{from}</span>
+                                  ),
+                                },
+                                {
+                                  title: '目标节点 (To)',
+                                  dataIndex: 'to',
+                                  key: 'to',
+                                  render: (to: string) => (
+                                    <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{to}</span>
+                                  ),
+                                },
+                                {
+                                  title: '属性变更明细',
+                                  key: 'props_diff',
+                                  render: (_, item) => {
+                                    if (item.action === 'changed' && item.relChange) {
+                                      const modFields = item.relChange.modified_fields;
+                                      if (!modFields) return <span style={{ color: 'var(--text-secondary)' }}>-</span>;
+                                      return (
+                                        <Space wrap size={[2, 2]}>
+                                          {Object.entries(modFields).map(([k, c]) => (
+                                            <Tag key={k} color="gold" style={{ fontSize: 11 }}>
+                                              {k}: {formatDiffValue(c.old_value)} ➔ {formatDiffValue(c.new_value)}
+                                            </Tag>
+                                          ))}
+                                        </Space>
+                                      );
+                                    }
+                                    return <span style={{ color: 'var(--text-secondary)' }}>-</span>;
+                                  },
+                                },
+                              ]}
+                            />
+                          );
+                        })()}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </div>
           )}
         </Space>
       </Modal>
     </div>
   );
 }
+
