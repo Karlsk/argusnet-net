@@ -41,6 +41,11 @@ type Connector interface {
 	Ping(ctx context.Context) error
 }
 
+// DeviceConfigFetcher 可选扩展接口：支持获取设备当前全量运行配置 (Running-Config) 的连接器。
+type DeviceConfigFetcher interface {
+	FetchCurrentConfig(ctx context.Context, peName string) (string, error)
+}
+
 // ConnectorRegistry 连接器注册中心。
 // 以 Connector 的 Metadata().Name 为 key 存储连接器。
 type ConnectorRegistry struct {

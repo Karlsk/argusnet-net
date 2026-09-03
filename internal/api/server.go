@@ -67,16 +67,17 @@ func (s *Server) V1() *gin.RouterGroup { return s.router }
 
 // HandlerDeps 注入 Service 层依赖。
 type HandlerDeps struct {
-	SyncSvc      *service.SyncService
-	SnapshotSvc  *service.SnapshotService
-	AnalysisSvc  *service.AnalysisService
-	DeviceSvc    *service.DeviceService
-	ConfigMgr    *service.ConfigManager
-	ConnectorSvc *service.ConnectorService
-	AlertSvc     *service.AlertService
-	RCASvc       *service.RCAService
-	ProviderRepo repository.ProviderRepository
-	ProviderMgr  *service.ProviderManager
+	SyncSvc          *service.SyncService
+	SnapshotSvc      *service.SnapshotService
+	AnalysisSvc      *service.AnalysisService
+	DeviceSvc        *service.DeviceService
+	ConfigMgr        *service.ConfigManager
+	ConnectorSvc     *service.ConnectorService
+	AlertSvc         *service.AlertService
+	RCASvc           *service.RCAService
+	ProviderRepo     repository.ProviderRepository
+	ProviderMgr      *service.ProviderManager
+	DeviceConfigRepo repository.DeviceConfigRepository
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -140,6 +141,15 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.PUT("/providers/:id", provH.UpdateProvider)
 		s.router.DELETE("/providers/:id", provH.DeleteProvider)
 		s.router.POST("/providers/:id/test", provH.TestProvider)
+	}
+
+	// Device Config
+	if deps.DeviceConfigRepo != nil {
+		devCfgH := handlers.NewDeviceConfigHandler(deps.DeviceConfigRepo)
+		s.router.GET("/devices/config/latest", devCfgH.GetLatestConfig)
+		s.router.GET("/devices/config/history", devCfgH.GetConfigHistory)
+		s.router.GET("/devices/config/blob/:hash", devCfgH.GetConfigByHash)
+		s.router.GET("/devices/config/diff", devCfgH.DiffConfigs)
 	}
 
 	// Sync

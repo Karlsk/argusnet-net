@@ -53,6 +53,11 @@ func (c *ControllerConnector) Ping(ctx context.Context) error {
 	return nil
 }
 
+// FetchCurrentConfig 获取设备当前运行配置（委托给 ControllerClient，实现 DeviceConfigFetcher）。
+func (c *ControllerConnector) FetchCurrentConfig(ctx context.Context, peName string) (string, error) {
+	return c.client.FetchCurrentConfig(ctx, peName)
+}
+
 // Collect 全量拉取指定实体类型的数据。
 // 支持 9 种实体类型：Device, Interface, Link, Alarm, VPN, Tunnel, SegmentList, ISIS, BGP。
 func (c *ControllerConnector) Collect(ctx context.Context, entityType string) ([]connector.Resource, error) {

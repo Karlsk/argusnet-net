@@ -313,14 +313,19 @@ func main() {
 
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
+	var deviceConfigRepo repository.DeviceConfigRepository
 	if pgPool != nil {
 		syncOpts = append(syncOpts, service.WithSyncLogRepository(
 			repository.NewPGSyncLogRepository(pgPool),
 		))
+		deviceConfigRepo = repository.NewPGDeviceConfigRepository(pgPool)
+		slog.Info("postgresql device config repository enabled")
 	} else {
 		syncOpts = append(syncOpts, service.WithSyncLogRepository(
 			repository.NewMemSyncLogRepository(),
 		))
+		deviceConfigRepo = repository.NewMemDeviceConfigRepository()
+		slog.Info("memory device config repository enabled (fallback)")
 	}
 	syncOpts = append(syncOpts, service.WithSnapshotManager(snapMgr))
 	syncOpts = append(syncOpts, service.WithAutoCheckpointFunc(func() bool {
@@ -328,6 +333,13 @@ func main() {
 			return configMgr.Get().AutoCheckpoint
 		}
 		return true // 默认值
+	}))
+	syncOpts = append(syncOpts, service.WithDeviceConfigRepository(deviceConfigRepo))
+	syncOpts = append(syncOpts, service.WithDeviceConfigSyncFunc(func() bool {
+		if configMgr != nil {
+			return configMgr.Get().DeviceConfigSyncEnabled
+		}
+		return false
 	}))
 
 	syncSvc := service.NewSyncService(
@@ -417,16 +429,17 @@ func main() {
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
 	apiServer.RegisterRoutes(&api.HandlerDeps{
-		SyncSvc:      syncSvc,
-		SnapshotSvc:  snapshotSvc,
-		AnalysisSvc:  analysisSvc,
-		DeviceSvc:    deviceSvc,
-		ConfigMgr:    configMgr,
-		ConnectorSvc: connectorSvc,
-		AlertSvc:     alertSvc,
-		RCASvc:       rcaSvc,
-		ProviderRepo: providerRepo,
-		ProviderMgr:  providerMgr,
+		SyncSvc:          syncSvc,
+		SnapshotSvc:      snapshotSvc,
+		AnalysisSvc:      analysisSvc,
+		DeviceSvc:        deviceSvc,
+		ConfigMgr:        configMgr,
+		ConnectorSvc:     connectorSvc,
+		AlertSvc:         alertSvc,
+		RCASvc:           rcaSvc,
+		ProviderRepo:     providerRepo,
+		ProviderMgr:      providerMgr,
+		DeviceConfigRepo: deviceConfigRepo,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

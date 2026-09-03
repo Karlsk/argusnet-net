@@ -460,6 +460,14 @@ export default function Settings() {
             <Switch />
           </Form.Item>
           <Form.Item
+            name="device_config_sync_enabled"
+            label="同步设备全量配置"
+            valuePropName="checked"
+            extra="开启后，在全量同步时将异步拉取设备运行配置文件，并基于 SHA-256 哈希去重后存入 PostgreSQL 配置版本库，用于快照回溯与配置 Diff"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
             name="sync_interval_mins"
             label="同步周期 (分钟)"
             rules={[{ required: true, message: '请输入同步周期' }]}

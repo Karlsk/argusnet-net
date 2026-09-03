@@ -3,11 +3,15 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
@@ -50,16 +54,18 @@ type SyncEvent struct {
 // 编排 Connector → Normalizer → GraphAssembler → GraphDB 的完整数据流。
 // 通过 GraphLock 与 SnapshotManager 共享并发保护。
 type SyncService struct {
-	registry           *connector.ConnectorRegistry
-	normalizer         *normalizer.Normalizer
-	assembler          *assembler.GraphAssembler
-	graph              graph.GraphDB
-	lock               *snapshot.GraphLock
-	publisher          events.EventPublisher        // 事件写入端（Channel 或 Kafka 实现）
-	consumer           events.EventConsumer         // 事件消费端（与 publisher 共享底层通道）
-	syncLogRepo        repository.SyncLogRepository // V2-07: 同步日志（可为 nil）
-	snapshotMgr        *snapshot.SnapshotManager    // V2-21: FullSync 后自动导出快照（可为 nil）
-	autoCheckpointFunc func() bool                  // 动态判定是否开启自动快照备份
+	registry             *connector.ConnectorRegistry
+	normalizer           *normalizer.Normalizer
+	assembler            *assembler.GraphAssembler
+	graph                graph.GraphDB
+	lock                 *snapshot.GraphLock
+	publisher            events.EventPublisher             // 事件写入端（Channel 或 Kafka 实现）
+	consumer             events.EventConsumer              // 事件消费端（与 publisher 共享底层通道）
+	syncLogRepo          repository.SyncLogRepository      // V2-07: 同步日志（可为 nil）
+	snapshotMgr          *snapshot.SnapshotManager         // V2-21: FullSync 后自动导出快照（可为 nil）
+	autoCheckpointFunc   func() bool                       // 动态判定是否开启自动快照备份
+	deviceConfigRepo     repository.DeviceConfigRepository // 设备配置版本库（可为 nil）
+	deviceConfigSyncFunc func() bool                       // 动态判定是否开启全量同步设备配置备份
 }
 
 // SyncOption SyncService 选项函数。
@@ -87,6 +93,20 @@ func WithAutoCheckpointFunc(fn func() bool) SyncOption {
 	}
 }
 
+// WithDeviceConfigRepository 注入 DeviceConfigRepository，用于存储设备运行配置。
+func WithDeviceConfigRepository(repo repository.DeviceConfigRepository) SyncOption {
+	return func(s *SyncService) {
+		s.deviceConfigRepo = repo
+	}
+}
+
+// WithDeviceConfigSyncFunc 注入一个用于获取是否开启设备配置同步的函数。
+func WithDeviceConfigSyncFunc(fn func() bool) SyncOption {
+	return func(s *SyncService) {
+		s.deviceConfigSyncFunc = fn
+	}
+}
+
 // NewSyncService 创建 SyncService 实例。
 // publisher: 事件写入端（Channel 或 Kafka 实现）。
 // consumer: 事件消费端（与 publisher 共享底层通道，StartConsumer 通过此接口消费事件）。
@@ -102,14 +122,15 @@ func NewSyncService(
 	opts ...SyncOption,
 ) *SyncService {
 	s := &SyncService{
-		registry:           registry,
-		normalizer:         norm,
-		assembler:          asm,
-		graph:              gdb,
-		lock:               lock,
-		publisher:          publisher,
-		consumer:           consumer,
-		autoCheckpointFunc: func() bool { return true }, // 默认开启
+		registry:             registry,
+		normalizer:           norm,
+		assembler:            asm,
+		graph:                gdb,
+		lock:                 lock,
+		publisher:            publisher,
+		consumer:             consumer,
+		autoCheckpointFunc:   func() bool { return true },  // 默认开启
+		deviceConfigSyncFunc: func() bool { return false }, // 默认关闭
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -217,16 +238,23 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// V2-07: 记录同步日志
 	s.recordSyncLog(ctx, "full", "success", result, start, nil)
 
+	var snapshotName string
 	if s.snapshotMgr != nil {
 		s.snapshotMgr.SetActiveSnapshot("")
 		if s.autoCheckpointFunc() {
-			snapshotName := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
+			snapshotName = fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
 			if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations, "全量同步自动快照"); snapErr != nil {
 				slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
 			} else {
 				slog.Info("snapshot created after fullsync", "snapshot", snapshotName)
 			}
 		}
+	}
+
+	// 异步拉取设备运行配置 (Running-Config) 备份
+	if s.deviceConfigRepo != nil && s.deviceConfigSyncFunc != nil && s.deviceConfigSyncFunc() {
+		syncID := fmt.Sprintf("fullsync-%d", start.Unix())
+		go s.syncDeviceConfigsAsync(model.Nodes, snapshotName, syncID)
 	}
 
 	return result, nil
@@ -449,3 +477,124 @@ func (s *SyncService) HandleWebhook(ctx context.Context, event events.SyncEvent)
 	}
 	return nil
 }
+
+// syncDeviceConfigsAsync 异步并发读取设备配置，基于 SHA-256 内容哈希去重保存到版本库。
+func (s *SyncService) syncDeviceConfigsAsync(nodes []assembler.Node, snapshotName, syncID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	// 1. 查找所有支持配置读取的 Connector
+	var fetchers []connector.DeviceConfigFetcher
+	for _, meta := range s.registry.List() {
+		conn, err := s.registry.Get(meta.Name)
+		if err != nil {
+			continue
+		}
+		if fetcher, ok := conn.(connector.DeviceConfigFetcher); ok {
+			fetchers = append(fetchers, fetcher)
+		}
+	}
+	if len(fetchers) == 0 {
+		slog.Debug("no connector implements DeviceConfigFetcher, skip device configs sync")
+		return
+	}
+
+	// 2. 提取所有 Device 目标节点
+	type devTarget struct {
+		uri  string
+		name string
+	}
+	var targets []devTarget
+	for _, n := range nodes {
+		isDevice := false
+		for _, l := range n.Labels {
+			if l == "Device" {
+				isDevice = true
+				break
+			}
+		}
+		if isDevice || strings.HasPrefix(n.URI, "device:") {
+			name, _ := n.Props["name"].(string)
+			if name == "" {
+				name, _ = n.Props["hostname"].(string)
+			}
+			if name == "" {
+				name = strings.TrimPrefix(n.URI, "device:")
+			}
+			if name != "" {
+				targets = append(targets, devTarget{uri: n.URI, name: name})
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		return
+	}
+
+	slog.Info("start syncing device running configs", "target_devices", len(targets))
+	start := time.Now()
+
+	// 3. 并发 Worker 池（限制并发度为 5，避免冲击控制器）
+	sem := make(chan struct{}, 5)
+	var wg sync.WaitGroup
+	var successCount int64
+
+	for _, t := range targets {
+		wg.Add(1)
+		go func(target devTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			var cfgContent string
+			var err error
+			for _, f := range fetchers {
+				cfgContent, err = f.FetchCurrentConfig(ctx, target.name)
+				if err == nil && cfgContent != "" {
+					break
+				}
+			}
+
+			if err != nil || cfgContent == "" {
+				slog.Warn("fetch device running config failed", "device", target.name, "error", err)
+				return
+			}
+
+			// 计算 SHA-256 哈希
+			h := sha256.Sum256([]byte(cfgContent))
+			cfgHash := hex.EncodeToString(h[:])
+
+			blob := &repository.DeviceConfigBlob{
+				ConfigHash:  cfgHash,
+				Content:     cfgContent,
+				ContentSize: len(cfgContent),
+				LineCount:   strings.Count(cfgContent, "\n"),
+				CreatedAt:   time.Now(),
+			}
+
+			hist := &repository.DeviceConfigHistory{
+				DeviceURI:    target.uri,
+				DeviceName:   target.name,
+				SnapshotName: snapshotName,
+				SyncID:       syncID,
+				ConfigHash:   cfgHash,
+				CollectedAt:  time.Now(),
+			}
+
+			if saveErr := s.deviceConfigRepo.SaveConfig(ctx, blob, hist); saveErr != nil {
+				slog.Warn("save device config failed", "device", target.name, "hash", cfgHash, "error", saveErr)
+				return
+			}
+
+			atomic.AddInt64(&successCount, 1)
+		}(t)
+	}
+
+	wg.Wait()
+	slog.Info("device running configs sync completed",
+		"total", len(targets),
+		"success", atomic.LoadInt64(&successCount),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+}
+

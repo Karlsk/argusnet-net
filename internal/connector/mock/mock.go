@@ -96,3 +96,8 @@ func (m *MockConnector) Stream(ctx context.Context, entityType string) (<-chan c
 func (m *MockConnector) Ping(_ context.Context) error {
 	return nil
 }
+
+// FetchCurrentConfig 为 Mock Connector 返回模拟的设备配置
+func (m *MockConnector) FetchCurrentConfig(_ context.Context, peName string) (string, error) {
+	return fmt.Sprintf("! Mock Running Configuration for %s\nsysname %s\n#\ninterface GigabitEthernet0/1\n ip address 10.1.1.1 24\n#\nreturn\n", peName, peName), nil
+}

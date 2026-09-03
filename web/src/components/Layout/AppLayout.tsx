@@ -146,7 +146,7 @@ export default function AppLayout() {
                 whiteSpace: 'nowrap',
               }}
             >
-              Network Twin
+              网络智能运维平台
             </Text>
           )}
         </div>

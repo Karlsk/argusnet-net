@@ -19,10 +19,11 @@ import (
 // DynamicConfig 前端和 API 使用的统一动态系统配置结构体。
 type DynamicConfig struct {
 	// 同步调度 (Sync)
-	SyncEnabled   bool          `json:"sync_enabled"`
-	SyncInterval  time.Duration `json:"sync_interval"` // 支持 "1h", "30m" 等 Duration 字符串解析
-	EventBusMode  string        `json:"event_bus_mode"`
-	ChannelBuffer int           `json:"channel_buffer"`
+	SyncEnabled             bool          `json:"sync_enabled"`
+	SyncInterval            time.Duration `json:"sync_interval"` // 支持 "1h", "30m" 等 Duration 字符串解析
+	EventBusMode            string        `json:"event_bus_mode"`
+	ChannelBuffer           int           `json:"channel_buffer"`
+	DeviceConfigSyncEnabled bool          `json:"device_config_sync_enabled"` // 全量同步时是否采集并保存设备运行配置 (Running-Config)
 
 	// Kafka 数据源 (DataSource Layer) —— 从外部系统接收变更事件，修改后需重启生效
 	KafkaEnabled bool   `json:"kafka_enabled"`

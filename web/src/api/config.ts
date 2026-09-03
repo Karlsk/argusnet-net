@@ -5,6 +5,7 @@ export interface SystemConfig {
   sync_interval: string;
   event_bus_mode: string;
   channel_buffer: number;
+  device_config_sync_enabled?: boolean;
   // Kafka 拓扑数据源 (DataSource Layer) — 修改后需重启生效
   kafka_enabled: boolean;
   kafka_brokers: string;
