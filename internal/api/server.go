@@ -150,6 +150,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.GET("/devices/config/history", devCfgH.GetConfigHistory)
 		s.router.GET("/devices/config/blob/:hash", devCfgH.GetConfigByHash)
 		s.router.GET("/devices/config/diff", devCfgH.DiffConfigs)
+		s.router.GET("/devices/config/snapshot-diff", devCfgH.SnapshotDiffConfigs)
 	}
 
 	// Sync

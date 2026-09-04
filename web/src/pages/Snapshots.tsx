@@ -40,12 +40,17 @@ import {
   diffSnapshots,
   updateSnapshotDescription,
 } from '../api/snapshot';
+import {
+  fetchSnapshotConfigDiff,
+  type SnapshotDeviceConfigDiffResponse,
+} from '../api/deviceConfig';
 import type {
   SnapshotItem,
   SnapshotDiffData,
   NodeChange,
   RelChange,
 } from '../api/types';
+import { DeviceConfigDiffModal } from '../components/DeviceConfig/DeviceConfigDiffModal';
 
 function formatDiffValue(val: unknown): string {
   if (val === undefined || val === null) return '-';
@@ -117,6 +122,7 @@ export default function Snapshots() {
   const [diffA, setDiffA] = useState('');
   const [diffB, setDiffB] = useState('');
   const [diffResult, setDiffResult] = useState<SnapshotDiffData | null>(null);
+  const [configDiffResult, setConfigDiffResult] = useState<SnapshotDeviceConfigDiffResponse | null>(null);
   const [diffing, setDiffing] = useState(false);
   const [diffKeyword, setDiffKeyword] = useState('');
 
@@ -125,8 +131,33 @@ export default function Snapshots() {
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [updating, setUpdating] = useState(false);
-
   const [activeSnapshot, setActiveSnapshot] = useState<string>('');
+
+  // 设备配置差异比对 Modal
+  const [configDiffOpen, setConfigDiffOpen] = useState(false);
+  const [configDiffDeviceURI, setConfigDiffDeviceURI] = useState('');
+  const [configDiffDeviceName, setConfigDiffDeviceName] = useState('');
+  const [configDiffSnapA, setConfigDiffSnapA] = useState('');
+  const [configDiffSnapB, setConfigDiffSnapB] = useState('');
+  const [configDiffHashA, setConfigDiffHashA] = useState('');
+  const [configDiffHashB, setConfigDiffHashB] = useState('');
+
+  const handleOpenConfigDiff = (
+    deviceURI: string,
+    snapA: string,
+    snapB: string,
+    devName?: string,
+    hashA?: string,
+    hashB?: string
+  ) => {
+    setConfigDiffDeviceURI(deviceURI);
+    setConfigDiffDeviceName(devName || deviceURI);
+    setConfigDiffSnapA(snapA);
+    setConfigDiffSnapB(snapB);
+    setConfigDiffHashA(hashA || '');
+    setConfigDiffHashB(hashB || '');
+    setConfigDiffOpen(true);
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -215,8 +246,15 @@ export default function Snapshots() {
     }
     setDiffing(true);
     try {
-      const result = await diffSnapshots(diffA, diffB);
-      setDiffResult(result);
+      const [graphResult, configResult] = await Promise.all([
+        diffSnapshots(diffA, diffB),
+        fetchSnapshotConfigDiff(diffA, diffB).catch((err) => {
+          console.warn('获取快照设备配置比对失败:', err);
+          return null;
+        }),
+      ]);
+      setDiffResult(graphResult);
+      setConfigDiffResult(configResult);
     } catch (err: unknown) {
       message.error(`对比失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -577,8 +615,8 @@ export default function Snapshots() {
           {diffResult && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               {/* 统计指标卡片 */}
-              <Row gutter={[12, 12]}>
-                <Col span={4}>
+              <Row gutter={[8, 8]}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -591,11 +629,11 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>🔄 变更节点</span>}
                       value={diffResult.changed_nodes}
-                      valueStyle={{ color: '#f59e0b', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#f59e0b', fontSize: 18, fontWeight: 'bold' }}
                     />
                   </Card>
                 </Col>
-                <Col span={4}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -608,11 +646,11 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>➕ 新增节点</span>}
                       value={diffResult.added_nodes}
-                      valueStyle={{ color: '#10b981', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#10b981', fontSize: 18, fontWeight: 'bold' }}
                     />
                   </Card>
                 </Col>
-                <Col span={4}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -625,11 +663,11 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>➖ 删除节点</span>}
                       value={diffResult.removed_nodes}
-                      valueStyle={{ color: '#ef4444', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#ef4444', fontSize: 18, fontWeight: 'bold' }}
                     />
                   </Card>
                 </Col>
-                <Col span={4}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -642,11 +680,11 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>🔄 变更关系</span>}
                       value={diffResult.changed_rels}
-                      valueStyle={{ color: '#f59e0b', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#f59e0b', fontSize: 18, fontWeight: 'bold' }}
                     />
                   </Card>
                 </Col>
-                <Col span={4}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -659,11 +697,11 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>➕ 新增关系</span>}
                       value={diffResult.added_rels}
-                      valueStyle={{ color: '#10b981', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#10b981', fontSize: 18, fontWeight: 'bold' }}
                     />
                   </Card>
                 </Col>
-                <Col span={4}>
+                <Col flex="1">
                   <Card
                     size="small"
                     bordered={false}
@@ -676,7 +714,31 @@ export default function Snapshots() {
                     <Statistic
                       title={<span style={{ fontSize: 12 }}>➖ 删除关系</span>}
                       value={diffResult.removed_rels}
-                      valueStyle={{ color: '#ef4444', fontSize: 20, fontWeight: 'bold' }}
+                      valueStyle={{ color: '#ef4444', fontSize: 18, fontWeight: 'bold' }}
+                    />
+                  </Card>
+                </Col>
+                <Col flex="1">
+                  <Card
+                    size="small"
+                    bordered={false}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.02)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Statistic
+                      title={<span style={{ fontSize: 12 }}>📜 配置变动</span>}
+                      value={configDiffResult ? configDiffResult.changed_count : '-'}
+                      valueStyle={{
+                        color:
+                          (configDiffResult?.changed_count || 0) > 0
+                            ? '#10b981'
+                            : 'var(--text-secondary)',
+                        fontSize: 18,
+                        fontWeight: 'bold',
+                      }}
                     />
                   </Card>
                 </Col>
@@ -765,7 +827,21 @@ export default function Snapshots() {
                                           {node.uri}
                                         </span>
                                       </Space>
-                                      <Space size={4}>
+                                      <Space size={6}>
+                                        {(node.label === 'Device' || node.uri?.startsWith('device:')) && (
+                                          <Button
+                                            size="small"
+                                            type="link"
+                                            icon={<DiffOutlined />}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenConfigDiff(node.uri, diffA, diffB);
+                                            }}
+                                            style={{ color: '#10b981', fontWeight: 600, padding: '0 4px', height: 'auto', fontSize: 12 }}
+                                          >
+                                            配置差异
+                                          </Button>
+                                        )}
                                         {modCount > 0 && <Tag color="gold">{modCount} 项修改</Tag>}
                                         {addCount > 0 && <Tag color="green">+{addCount} 项新增</Tag>}
                                         {remCount > 0 && <Tag color="red">-{remCount} 项删除</Tag>}
@@ -1213,12 +1289,171 @@ export default function Snapshots() {
                       </div>
                     ),
                   },
+                  {
+                    key: 'device_configs',
+                    label: (
+                      <span>
+                        📜 设备配置变动{' '}
+                        <Badge
+                          count={configDiffResult?.changed_count || 0}
+                          style={{
+                            backgroundColor:
+                              (configDiffResult?.changed_count || 0) > 0 ? '#10b981' : '#d9d9d9',
+                            marginLeft: 4,
+                          }}
+                        />
+                      </span>
+                    ),
+                    children: (
+                      <div style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                        {(() => {
+                          if (!configDiffResult) {
+                            return <Empty description="未查询到快照关联的设备配置历史" style={{ margin: '32px 0' }} />;
+                          }
+                          const kw = diffKeyword.trim().toLowerCase();
+                          const list = (configDiffResult.devices || []).filter((dev) => {
+                            if (!kw) return true;
+                            return (
+                              dev.device_uri.toLowerCase().includes(kw) ||
+                              dev.device_name.toLowerCase().includes(kw) ||
+                              dev.status.toLowerCase().includes(kw)
+                            );
+                          });
+
+                          if (list.length === 0) {
+                            return <Empty description="无匹配的设备配置记录" style={{ margin: '32px 0' }} />;
+                          }
+
+                          return (
+                            <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                              <Alert
+                                type={configDiffResult.changed_count > 0 ? 'warning' : 'info'}
+                                showIcon
+                                message={
+                                  <span>
+                                    共比对 <strong>{configDiffResult.total_devices}</strong> 台设备配置备份，其中{' '}
+                                    <strong
+                                      style={{
+                                        color: configDiffResult.changed_count > 0 ? '#ef4444' : '#10b981',
+                                      }}
+                                    >
+                                      {configDiffResult.changed_count}
+                                    </strong>{' '}
+                                    台检测到配置内容差异（基于 PostgreSQL SHA-256 哈希比对）。
+                                  </span>
+                                }
+                              />
+                              <Table
+                                dataSource={list}
+                                rowKey="device_uri"
+                                size="small"
+                                pagination={{ pageSize: 10, size: 'small' }}
+                                columns={[
+                                  {
+                                    title: '设备信息',
+                                    key: 'device',
+                                    render: (_, item) => (
+                                      <Space direction="vertical" size={2}>
+                                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                          {item.device_name || item.device_uri}
+                                        </span>
+                                        <span
+                                          style={{
+                                            fontFamily: 'monospace',
+                                            fontSize: 11,
+                                            color: 'var(--text-secondary)',
+                                          }}
+                                        >
+                                          {item.device_uri}
+                                        </span>
+                                      </Space>
+                                    ),
+                                  },
+                                  {
+                                    title: '配置变动状态',
+                                    dataIndex: 'status',
+                                    key: 'status',
+                                    width: 130,
+                                    render: (status: string) => {
+                                      if (status === 'modified') return <Tag color="gold">📝 配置已变更</Tag>;
+                                      if (status === 'added') return <Tag color="green">+ 新增配置</Tag>;
+                                      if (status === 'removed') return <Tag color="red">- 缺失配置</Tag>;
+                                      return <Tag color="default">✅ 内容一致</Tag>;
+                                    },
+                                  },
+                                  {
+                                    title: `快照 A (${diffA === 'default' ? '实时' : diffA}) Hash`,
+                                    dataIndex: 'hash_a',
+                                    key: 'hash_a',
+                                    render: (h?: string) =>
+                                      h ? (
+                                        <Tag style={{ fontFamily: 'monospace', fontSize: 11 }}>{h.slice(0, 8)}</Tag>
+                                      ) : (
+                                        <span style={{ color: 'var(--text-secondary)' }}>-</span>
+                                      ),
+                                  },
+                                  {
+                                    title: `快照 B (${diffB === 'default' ? '实时' : diffB}) Hash`,
+                                    dataIndex: 'hash_b',
+                                    key: 'hash_b',
+                                    render: (h?: string) =>
+                                      h ? (
+                                        <Tag style={{ fontFamily: 'monospace', fontSize: 11 }}>{h.slice(0, 8)}</Tag>
+                                      ) : (
+                                        <span style={{ color: 'var(--text-secondary)' }}>-</span>
+                                      ),
+                                  },
+                                  {
+                                    title: '操作',
+                                    key: 'action',
+                                    width: 140,
+                                    render: (_, item) => (
+                                      <Button
+                                        type="link"
+                                        size="small"
+                                        icon={<DiffOutlined />}
+                                        style={{ color: '#10b981', fontWeight: 600, padding: 0 }}
+                                        onClick={() =>
+                                          handleOpenConfigDiff(
+                                            item.device_uri,
+                                            diffA,
+                                            diffB,
+                                            item.device_name,
+                                            item.hash_a,
+                                            item.hash_b
+                                          )
+                                        }
+                                      >
+                                        {item.status === 'unchanged' ? '查看配置' : '对比配置差异'}
+                                      </Button>
+                                    ),
+                                  },
+                                ]}
+                              />
+                            </Space>
+                          );
+                        })()}
+                      </div>
+                    ),
+                  },
                 ]}
               />
             </div>
           )}
         </Space>
       </Modal>
+
+      {/* 设备配置比对 Modal */}
+      <DeviceConfigDiffModal
+        open={configDiffOpen}
+        onClose={() => setConfigDiffOpen(false)}
+        deviceURI={configDiffDeviceURI}
+        deviceName={configDiffDeviceName}
+        snapshotA={configDiffSnapA}
+        snapshotB={configDiffSnapB}
+        hashA={configDiffHashA}
+        hashB={configDiffHashB}
+      />
     </div>
   );
 }

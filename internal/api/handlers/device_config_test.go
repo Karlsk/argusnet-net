@@ -26,6 +26,7 @@ func setupTestRouter(repo repository.DeviceConfigRepository) *gin.Engine {
 		v1.GET("/devices/config/history", h.GetConfigHistory)
 		v1.GET("/devices/config/blob/:hash", h.GetConfigByHash)
 		v1.GET("/devices/config/diff", h.DiffConfigs)
+		v1.GET("/devices/config/snapshot-diff", h.SnapshotDiffConfigs)
 	}
 	return r
 }
@@ -110,4 +111,63 @@ func TestDeviceConfigHandler_Endpoints(t *testing.T) {
 	assert.False(t, diffResp.Data.IsEqual)
 	assert.Contains(t, diffResp.Data.DiffText, "10.1.1.1")
 	assert.Contains(t, diffResp.Data.DiffText, "10.1.1.2")
+
+	// 5. GET /api/v1/devices/config/diff?device_uri=device:R1&snapshot_a=snap-1&snapshot_b=snap-2 (按快照自动检索)
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest("GET", "/api/v1/devices/config/diff?device_uri=device:R1&snapshot_a=snap-1&snapshot_b=snap-2", nil)
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &diffResp))
+	assert.False(t, diffResp.Data.IsEqual)
+	assert.Contains(t, diffResp.Data.DiffText, "10.1.1.1")
+	assert.Contains(t, diffResp.Data.DiffText, "10.1.1.2")
+
+	// 6. GET /api/v1/devices/config/snapshot-diff?snapshot_a=snap-1&snapshot_b=snap-2
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest("GET", "/api/v1/devices/config/snapshot-diff?snapshot_a=snap-1&snapshot_b=snap-2", nil)
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+	var snapDiffResp struct {
+		Code int `json:"code"`
+		Data struct {
+			SnapshotA    string                         `json:"snapshot_a"`
+			SnapshotB    string                         `json:"snapshot_b"`
+			TotalDevices int                            `json:"total_devices"`
+			ChangedCount int                            `json:"changed_count"`
+			Devices      []SnapshotDeviceConfigDiffItem `json:"devices"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &snapDiffResp))
+	assert.Equal(t, 1, snapDiffResp.Data.TotalDevices)
+	assert.Equal(t, 1, snapDiffResp.Data.ChangedCount)
+	assert.Equal(t, "modified", snapDiffResp.Data.Devices[0].Status)
+	assert.Equal(t, "device:R1", snapDiffResp.Data.Devices[0].DeviceURI)
+
+	// 7. 单边快照比对（新增设备配置场景：snap-1 有 R1，snap-empty 无 R1）
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest("GET", "/api/v1/devices/config/diff?device_uri=device:R1&snapshot_a=snap-empty&snapshot_b=snap-1", nil)
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+	var singleSideDiffResp struct {
+		Code int `json:"code"`
+		Data struct {
+			IsEqual  bool   `json:"is_equal"`
+			DiffText string `json:"diff_text"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &singleSideDiffResp))
+	assert.False(t, singleSideDiffResp.Data.IsEqual)
+	assert.Contains(t, singleSideDiffResp.Data.DiffText, "10.1.1.1")
+
+	// 8. 参数未传齐判断（400 错误）
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest("GET", "/api/v1/devices/config/diff?device_uri=device:R1", nil)
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	// 9. 两个快照中均无该设备（404 错误）
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest("GET", "/api/v1/devices/config/diff?device_uri=device:NonExistent&snapshot_a=snap-1&snapshot_b=snap-2", nil)
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusNotFound, w.Code)
 }
