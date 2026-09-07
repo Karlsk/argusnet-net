@@ -29,6 +29,7 @@ import {
   CheckCircleOutlined,
   SearchOutlined,
   SwapRightOutlined,
+  HistoryOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -272,6 +273,8 @@ export default function Snapshots() {
     );
   });
 
+  const latestSnapshotName = snapshots.length > 0 ? snapshots[0].name : '';
+
   const columns: ColumnsType<SnapshotItem> = [
     {
       title: '名称',
@@ -280,6 +283,7 @@ export default function Snapshots() {
       width: 280,
       render: (name: string, record: SnapshotItem) => {
         const isActive = record.is_active || record.name === activeSnapshot;
+        const isLatest = !activeSnapshot && record.name === latestSnapshotName;
         return (
           <Space size={6} align="center">
             <Tag color="blue" style={{ fontSize: 13 }}>
@@ -288,6 +292,11 @@ export default function Snapshots() {
             {isActive && (
               <Tag color="success" icon={<CheckCircleOutlined />} style={{ fontSize: 12 }}>
                 当前应用中
+              </Tag>
+            )}
+            {isLatest && (
+              <Tag color="cyan" style={{ fontSize: 12 }}>
+                最新同步基线
               </Tag>
             )}
           </Space>
@@ -416,11 +425,28 @@ export default function Snapshots() {
         </Space>
       </div>
 
-      {activeSnapshot && (
+      {activeSnapshot ? (
         <Alert
           message={
             <span>
               当前图数据库（default）正运行在快照 <strong>{activeSnapshot}</strong> 的恢复基线上。
+            </span>
+          }
+          type="warning"
+          showIcon
+          icon={<HistoryOutlined style={{ color: '#fa8c16' }} />}
+          style={{ marginBottom: 16 }}
+        />
+      ) : (
+        <Alert
+          message={
+            <span>
+              当前图数据库（default）运行在 <strong>🟢 实时运行态 (Live Mode)</strong>
+              {latestSnapshotName && (
+                <span style={{ marginLeft: 8, color: 'var(--text-secondary)' }}>
+                  （最新全量同步生成的快照基线为 <strong>{latestSnapshotName}</strong>）
+                </span>
+              )}
             </span>
           }
           type="info"

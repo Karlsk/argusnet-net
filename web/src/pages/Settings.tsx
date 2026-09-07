@@ -38,7 +38,7 @@ import {
   ApiOutlined,
 } from '@ant-design/icons';
 import { fetchSystemConfig, saveSystemConfig, type SystemConfig } from '../api/config';
-import { fetchConnectors, updateConnector, testConnector, type ConnectorItem } from '../api/connector';
+import { fetchConnectors, updateConnector, testConnector, toggleConnectorStatus, type ConnectorItem } from '../api/connector';
 import { fetchMCPTools, type MCPToolsResponse, type MCPToolItem } from '../api/mcp';
 import { fetchAudit } from '../api/audit';
 import type { AuditEntry } from '../api/types';
@@ -275,6 +275,16 @@ export default function Settings() {
     }
   };
 
+  const handleToggleConnector = async (record: ConnectorItem, checked: boolean) => {
+    try {
+      await toggleConnectorStatus(record.name, checked);
+      message.success(`连接器 "${record.name}" 已${checked ? '启用' : '禁用'}`);
+      loadConnectors();
+    } catch (err: unknown) {
+      message.error(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  };
+
   // ---------------------------------------------------------------------------
   // 表格与 UI 定义
   // ---------------------------------------------------------------------------
@@ -296,7 +306,7 @@ export default function Settings() {
       },
     },
     {
-      title: '状态',
+      title: '运行状态',
       dataIndex: 'status',
       key: 'status',
       width: 120,
@@ -304,8 +314,24 @@ export default function Settings() {
         if (status === 'active') {
           return <Tag color="success">ACTIVE</Tag>;
         }
+        if (status === 'disabled') {
+          return <Tag color="default">DISABLED</Tag>;
+        }
         return <Tag color="error">ERROR</Tag>;
       },
+    },
+    {
+      title: '启停开关',
+      key: 'enable_switch',
+      width: 110,
+      render: (_: any, record: ConnectorItem) => (
+        <Switch
+          checked={record.status === 'active'}
+          checkedChildren="启用"
+          unCheckedChildren="禁用"
+          onChange={(checked) => handleToggleConnector(record, checked)}
+        />
+      ),
     },
     {
       title: '上次连接测试',
@@ -316,7 +342,7 @@ export default function Settings() {
     {
       title: '操作',
       key: 'action',
-      width: 120,
+      width: 100,
       render: (_: any, record: ConnectorItem) => (
         <Button
           type="link"

@@ -25,6 +25,7 @@ import {
   FireOutlined,
   SyncOutlined,
   RightOutlined,
+  InfoCircleOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -264,17 +265,28 @@ export default function AlertFeed() {
       ),
     },
     {
-      title: '震荡状态',
+      title: (
+        <Space size={4}>
+          <span>震荡状态</span>
+          <Tooltip title="【告警震荡 Flapping 说明】当同一监控对象在短时间内频繁发生状态翻转（如端口频繁 Up/Down 抖动、BGP/ISIS 邻居反复断连振荡、或告警在窗口期内反复触发与自愈/严重级别升降）时，系统会自动累计翻转频次并标记为震荡，防止告警风暴与误判。">
+            <InfoCircleOutlined style={{ color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 13 }} />
+          </Tooltip>
+        </Space>
+      ),
       dataIndex: 'flap_count',
       key: 'flap_count',
-      width: 110,
+      width: 125,
       render: (f: number) =>
         f > 0 ? (
-          <Tag color="volcano" icon={<ThunderboltOutlined />}>
-            {f} 次翻转
-          </Tag>
+          <Tooltip title={`该告警在聚合窗口期内已连续发生 ${f} 次状态翻转/复发`}>
+            <Tag color="volcano" icon={<ThunderboltOutlined />} style={{ cursor: 'pointer' }}>
+              {f} 次翻转
+            </Tag>
+          </Tooltip>
         ) : (
-          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>稳定</span>
+          <Tooltip title="状态持续平稳，未检测到短时间内的频繁状态翻转">
+            <span style={{ color: 'var(--text-secondary)', fontSize: 12, cursor: 'default' }}>稳定</span>
+          </Tooltip>
         ),
     },
     {

@@ -89,3 +89,11 @@ func (r *ConnectorRegistry) List() []ConnectorMetadata {
 	}
 	return result
 }
+
+// Unregister 从注册中心注销连接器。
+func (r *ConnectorRegistry) Unregister(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.connectors, name)
+}
+

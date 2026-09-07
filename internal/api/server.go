@@ -130,6 +130,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	// Connector
 	s.router.GET("/connectors", connectorH.ListConnectors)
 	s.router.PUT("/connectors/:name", connectorH.UpdateConnector)
+	s.router.PATCH("/connectors/:name/status", connectorH.ToggleStatus)
 	s.router.POST("/connectors/:name/test", connectorH.TestConnector)
 
 	// Providers (Data Sources)

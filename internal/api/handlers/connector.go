@@ -16,6 +16,7 @@ type connectorService interface {
 	List(ctx context.Context) ([]repository.ConnectorConfigRecord, error)
 	UpdateConfig(ctx context.Context, name string, configJSON []byte, entityTypesJSON []byte, priority int) error
 	TestConnection(ctx context.Context, name string, connType string, configJSON []byte, entityTypesJSON []byte) error
+	ToggleStatus(ctx context.Context, name string, enabled bool) error
 }
 
 // ConnectorHandler 连接器 API 控制器。
@@ -148,3 +149,42 @@ func (h *ConnectorHandler) TestConnector(c *gin.Context) {
 
 	response.OK(c, gin.H{"message": "connection test successful"})
 }
+
+// ToggleStatusRequest 启用/禁用连接器的请求体。
+type ToggleStatusRequest struct {
+	Enabled *bool `json:"enabled" binding:"required"`
+}
+
+// ToggleStatus 启用或停用指定的连接器。
+//
+// @Summary 启用/停用连接器
+// @Description 动态启用或停用指定连接器，停用时从运行注册表中注销并停止采集
+// @Tags connector
+// @Accept json
+// @Produce json
+// @Param name path string true "连接器名称"
+// @Param body body ToggleStatusRequest true "启停参数"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/connectors/{name}/status [patch]
+func (h *ConnectorHandler) ToggleStatus(c *gin.Context) {
+	name := c.Param("name")
+	var req ToggleStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		return
+	}
+
+	if err := h.svc.ToggleStatus(c.Request.Context(), name, *req.Enabled); err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	statusStr := "disabled"
+	if *req.Enabled {
+		statusStr = "active"
+	}
+	response.OK(c, gin.H{"message": "connector status updated successfully", "status": statusStr})
+}
+

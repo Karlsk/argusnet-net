@@ -10,7 +10,6 @@ import {
   SunOutlined,
   MoonOutlined,
   SettingOutlined,
-  ClusterOutlined,
   SlidersOutlined,
   BranchesOutlined,
   PlayCircleOutlined,
@@ -20,6 +19,7 @@ import {
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
 import { useTheme } from '../../hooks/useTheme';
+import { TwinLogo } from '../Common/TwinLogo';
 
 const { Sider, Header, Content } = Layout;
 const { Text } = Typography;
@@ -75,7 +75,7 @@ const menuItems = [
   {
     key: '/providers',
     icon: <ApiOutlined />,
-    label: '数据源 (Providers)',
+    label: '数据源',
   },
   {
     key: '/snapshots',
@@ -134,9 +134,7 @@ export default function AppLayout() {
             gap: 10,
           }}
         >
-          <ClusterOutlined
-            style={{ fontSize: 24, color: 'var(--color-primary)' }}
-          />
+          <TwinLogo size={26} />
           {!collapsed && (
             <Text
               strong

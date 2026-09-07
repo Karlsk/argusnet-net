@@ -140,3 +140,50 @@ func (s *ConnectorService) TestConnection(
 
 	return nil
 }
+
+// ToggleStatus 启用或禁用指定的连接器。
+func (s *ConnectorService) ToggleStatus(ctx context.Context, name string, enabled bool) error {
+	rec, err := s.repo.GetByName(ctx, name)
+	if err != nil {
+		return fmt.Errorf("connector %q not found: %w", name, err)
+	}
+
+	if !enabled {
+		// 禁用：从内存注册表中注销并更新状态
+		s.registry.Unregister(name)
+		if err := s.repo.UpdateStatus(ctx, name, "disabled"); err != nil {
+			return fmt.Errorf("update status to disabled: %w", err)
+		}
+		slog.Info("connector disabled and unregistered", "name", name)
+		return nil
+	}
+
+	// 启用：重新实例化并注册到内存
+	var configMap map[string]any
+	if err := json.Unmarshal(rec.Config, &configMap); err != nil {
+		return fmt.Errorf("unmarshal config json: %w", err)
+	}
+	var ets []string
+	if err := json.Unmarshal(rec.EntityTypes, &ets); err != nil {
+		return fmt.Errorf("unmarshal entity types json: %w", err)
+	}
+
+	c, err := s.factory.Create(connector.ConnectorConfigEntry{
+		Name:        rec.Name,
+		Type:        rec.Type,
+		Config:      configMap,
+		EntityTypes: ets,
+	})
+	if err != nil {
+		_ = s.repo.UpdateStatus(ctx, name, "error")
+		return fmt.Errorf("instantiate connector %q failed: %w", name, err)
+	}
+
+	s.registry.Register(c)
+	if err := s.repo.UpdateStatus(ctx, name, "active"); err != nil {
+		return fmt.Errorf("update status to active: %w", err)
+	}
+	slog.Info("connector enabled and registered", "name", name)
+	return nil
+}
+

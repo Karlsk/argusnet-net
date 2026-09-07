@@ -225,14 +225,28 @@ func (r *PGDeviceConfigRepository) ListConfigHistory(ctx context.Context, device
 }
 
 // ListSnapshotConfigs 获取快照对应的所有设备配置引用
+// 当 snapshotName 为 "default" 或空字符串时，表示获取所有设备当前最新的一条配置记录（实时态）
 func (r *PGDeviceConfigRepository) ListSnapshotConfigs(ctx context.Context, snapshotName string) ([]DeviceConfigHistory, error) {
-	query := `
-		SELECT id, device_uri, device_name, COALESCE(snapshot_name, ''), COALESCE(sync_id, ''), config_hash, collected_at
-		FROM device_config_history
-		WHERE snapshot_name = $1
-		ORDER BY device_uri ASC
-	`
-	rows, err := r.pool.Query(ctx, query, snapshotName)
+	var query string
+	var args []any
+
+	if snapshotName == "default" || snapshotName == "" {
+		query = `
+			SELECT DISTINCT ON (device_uri) id, device_uri, device_name, COALESCE(snapshot_name, ''), COALESCE(sync_id, ''), config_hash, collected_at
+			FROM device_config_history
+			ORDER BY device_uri ASC, collected_at DESC
+		`
+	} else {
+		query = `
+			SELECT id, device_uri, device_name, COALESCE(snapshot_name, ''), COALESCE(sync_id, ''), config_hash, collected_at
+			FROM device_config_history
+			WHERE snapshot_name = $1
+			ORDER BY device_uri ASC
+		`
+		args = append(args, snapshotName)
+	}
+
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list snapshot configs for %s: %w", snapshotName, err)
 	}
@@ -376,6 +390,24 @@ func (m *MemDeviceConfigRepository) ListConfigHistory(_ context.Context, deviceU
 func (m *MemDeviceConfigRepository) ListSnapshotConfigs(_ context.Context, snapshotName string) ([]DeviceConfigHistory, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
+	if snapshotName == "default" || snapshotName == "" {
+		// 实时态：每台设备取 CollectedAt 最新的一条
+		latestMap := make(map[string]DeviceConfigHistory)
+		for _, h := range m.history {
+			if existing, exists := latestMap[h.DeviceURI]; !exists || h.CollectedAt.After(existing.CollectedAt) {
+				latestMap[h.DeviceURI] = h
+			}
+		}
+		var result []DeviceConfigHistory
+		for _, h := range latestMap {
+			result = append(result, h)
+		}
+		sort.Slice(result, func(i, j int) bool {
+			return result[i].DeviceURI < result[j].DeviceURI
+		})
+		return result, nil
+	}
 
 	var matched []DeviceConfigHistory
 	for _, h := range m.history {

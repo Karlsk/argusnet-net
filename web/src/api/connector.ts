@@ -35,3 +35,12 @@ export async function testConnector(
 ): Promise<void> {
   await client.post(`/api/v1/connectors/${name}/test`, payload);
 }
+
+/** 切换连接器启停状态 — PATCH /api/v1/connectors/:name/status */
+export async function toggleConnectorStatus(
+  name: string,
+  enabled: boolean
+): Promise<void> {
+  await client.patch(`/api/v1/connectors/${name}/status`, { enabled });
+}
+

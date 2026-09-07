@@ -197,6 +197,10 @@ func main() {
 		os.Exit(1)
 	}
 	for _, rec := range connRecords {
+		if rec.Status == "disabled" {
+			slog.Info("connector is disabled, skipping registration", "name", rec.Name, "type", rec.Type)
+			continue
+		}
 		var configMap map[string]any
 		_ = json.Unmarshal(rec.Config, &configMap)
 		var ets []string
