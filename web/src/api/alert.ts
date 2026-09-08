@@ -101,12 +101,36 @@ export async function updateAlertConfig(cfg: AlertGovernanceConfig): Promise<Ale
   return data;
 }
 
+export interface IncidentStats {
+  total_open: number;
+  critical_count: number;
+  major_count: number;
+  warning_count: number;
+  info_count: number;
+  total_raw_alerts: number;
+  noise_reduction_rate: number;
+}
+
 /** 查询聚合事件 (Incidents) 列表 — GET /api/v1/incidents */
 export async function fetchIncidents(limit = 50, status?: string): Promise<Incident[]> {
   const params: Record<string, any> = { limit };
   if (status) params.status = status;
   const { data } = await client.get<Incident[]>('/api/v1/incidents', { params });
   return data || [];
+}
+
+/** 获取未关闭事件宏观统计与降噪比 — GET /api/v1/incidents/stats */
+export async function fetchIncidentStats(): Promise<IncidentStats> {
+  const { data } = await client.get<IncidentStats>('/api/v1/incidents/stats');
+  return data || {
+    total_open: 0,
+    critical_count: 0,
+    major_count: 0,
+    warning_count: 0,
+    info_count: 0,
+    total_raw_alerts: 0,
+    noise_reduction_rate: 0,
+  };
 }
 
 /** 获取单个 Incident 详情 — GET /api/v1/incidents/:id */

@@ -123,7 +123,7 @@ export default function AlertSimulator() {
       content: (
         <div style={{ marginTop: 8, lineHeight: 1.6, fontSize: 13, color: 'var(--text-secondary)' }}>
           <div>
-            排障 Agent 将根据网络数字孪生本体拓扑、遥测时序指标与控制面协议状态开展全链路分析推导。
+            排障 Agent 将根据网络本体拓扑、遥测时序指标与控制面协议状态开展全链路分析推导。
           </div>
           <div style={{ marginTop: 6, color: '#fa8c16' }}>
             ⏳ 整个排障与因果推理过程可能需要耗费一些时间，是否立即启动？

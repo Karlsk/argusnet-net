@@ -314,16 +314,18 @@ export default function AlertFeed() {
         const matchedInc = alertToIncidentMap.get(a.fingerprint);
         if (matchedInc) {
           return (
-            <Button
-              type="link"
-              size="small"
-              icon={<FireOutlined style={{ color: '#ff4d4f' }} />}
-              style={{ padding: 0, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}
-              onClick={() => navigate('/incidents')}
-            >
-              <span>{matchedInc.id.substring(0, 8)}...</span>
-              <RightOutlined style={{ fontSize: 10 }} />
-            </Button>
+            <Tooltip title={`点击跳转并定位事件: ${matchedInc.title || matchedInc.id}`}>
+              <Button
+                type="link"
+                size="small"
+                icon={<FireOutlined style={{ color: '#ff4d4f' }} />}
+                style={{ padding: 0, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}
+                onClick={() => navigate(`/incidents?id=${encodeURIComponent(matchedInc.id)}`)}
+              >
+                <span>{matchedInc.id.substring(0, 8)}...</span>
+                <RightOutlined style={{ fontSize: 10 }} />
+              </Button>
+            </Tooltip>
           );
         }
         if (a.labels?.silenced === 'true') {

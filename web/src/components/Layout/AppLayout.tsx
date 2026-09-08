@@ -178,7 +178,7 @@ export default function AppLayout() {
           }}
         >
           <Text style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
-            网络数字孪生平台
+            网络智能运维平台
           </Text>
           <Space size={12}>
             <Tooltip title={resolvedMode === 'dark' ? '切换浅色模式' : '切换深色模式'}>

@@ -486,3 +486,12 @@ body {
 .ant-modal-content {
   background: var(--bg-elevated) !important;
 }
+
+/* ---------- 事件定位高亮样式 ---------- */
+.highlight-target-incident > td {
+  background: rgba(22, 119, 255, 0.08) !important;
+  border-top: 1px solid rgba(22, 119, 255, 0.4) !important;
+  border-bottom: 1px solid rgba(22, 119, 255, 0.4) !important;
+  transition: all 0.3s ease;
+}
+

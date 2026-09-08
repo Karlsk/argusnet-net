@@ -340,6 +340,52 @@ func (a *AlertAggregator) ListIncidents(limit int, status string) []*Incident {
 	return result
 }
 
+// GetStats 汇总当前内存中所有活跃事件的宏观统计指标与降噪成效。
+func (a *AlertAggregator) GetStats() *IncidentStats {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	stats := &IncidentStats{}
+	for _, inc := range a.incidents {
+		if inc.Status == IncidentStatusResolved {
+			continue
+		}
+		stats.TotalOpen++
+		switch inc.Severity {
+		case SeverityCritical:
+			stats.CriticalCount++
+		case SeverityMajor:
+			stats.MajorCount++
+		case SeverityWarning:
+			stats.WarningCount++
+		case SeverityInfo:
+			stats.InfoCount++
+		}
+
+		if len(inc.Alerts) > 0 {
+			for _, alt := range inc.Alerts {
+				if alt != nil && alt.Count > 0 {
+					stats.TotalRawAlerts += alt.Count
+				} else {
+					stats.TotalRawAlerts++
+				}
+			}
+		} else {
+			stats.TotalRawAlerts++
+		}
+	}
+
+	if stats.TotalRawAlerts > 0 && stats.TotalRawAlerts > stats.TotalOpen {
+		stats.NoiseReductionRate = float64(stats.TotalRawAlerts-stats.TotalOpen) / float64(stats.TotalRawAlerts) * 100.0
+	} else if stats.TotalOpen == 0 {
+		stats.NoiseReductionRate = 100.0
+	} else {
+		stats.NoiseReductionRate = 0.0
+	}
+
+	return stats
+}
+
 // ListAlerts 查询所有已归一化告警流（Alerts Feed）。
 func (a *AlertAggregator) ListAlerts(limit int, severity, providerID, keyword string) []*NormalizedAlert {
 	a.mu.RLock()
@@ -510,18 +556,6 @@ func generateUUID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// shouldFilterOut 判断原始告警是否命中前置过滤/丢弃规则
-func shouldFilterOut(raw RawAlert, rules []FilterRule) bool {
-	action, _ := matchFilterRule(raw, rules)
-	return strings.EqualFold(action, "drop")
-}
-
-// shouldFilterOutWithDetail 判断原始告警是否命中前置过滤/丢弃规则并返回规则名称
-func shouldFilterOutWithDetail(raw RawAlert, rules []FilterRule) (bool, string) {
-	action, ruleName := matchFilterRule(raw, rules)
-	return strings.EqualFold(action, "drop"), ruleName
 }
 
 // matchFilterRule 匹配第一条命中的前置过滤/静默规则，并返回拦截动作 (drop/silence) 及规则名称

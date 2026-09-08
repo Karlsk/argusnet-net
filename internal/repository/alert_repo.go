@@ -21,6 +21,7 @@ type AlertRepository interface {
 	SaveIncidentsBatch(ctx context.Context, incidents []*alert.Incident) error
 	GetIncident(ctx context.Context, id string) (*alert.Incident, error)
 	ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error)
+	GetIncidentStats(ctx context.Context) (*alert.IncidentStats, error)
 	ResolveIncident(ctx context.Context, id string) error
 	DeleteIncident(ctx context.Context, id string) error
 
@@ -395,6 +396,68 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 	}
 
 	return incidents, nil
+}
+
+// GetIncidentStats 查询未关闭事件的宏观统计与告警收敛降噪比。
+func (r *PGAlertRepository) GetIncidentStats(ctx context.Context) (*alert.IncidentStats, error) {
+	stats := &alert.IncidentStats{}
+
+	// 1. 统计未解决 Incidents 的总体及级别分布
+	statusSQL := `
+		SELECT severity, COUNT(*)
+		FROM incidents
+		WHERE status != 'resolved'
+		GROUP BY severity
+	`
+	rows, err := r.pool.Query(ctx, statusSQL)
+	if err != nil {
+		return nil, fmt.Errorf("query incident stats: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sev string
+		var cnt int
+		if err := rows.Scan(&sev, &cnt); err != nil {
+			return nil, fmt.Errorf("scan incident stats: %w", err)
+		}
+		stats.TotalOpen += cnt
+		switch alert.Severity(sev) {
+		case alert.SeverityCritical:
+			stats.CriticalCount += cnt
+		case alert.SeverityMajor:
+			stats.MajorCount += cnt
+		case alert.SeverityWarning:
+			stats.WarningCount += cnt
+		case alert.SeverityInfo:
+			stats.InfoCount += cnt
+		}
+	}
+
+	// 2. 统计未解决 Incidents 关联的告警条数
+	rawAlertsSQL := `
+		SELECT COALESCE(SUM(count), 0)
+		FROM incident_alerts ia
+		JOIN incidents i ON ia.incident_id = i.id
+		WHERE i.status != 'resolved'
+	`
+	var totalAlerts int
+	if err := r.pool.QueryRow(ctx, rawAlertsSQL).Scan(&totalAlerts); err != nil {
+		stats.TotalRawAlerts = stats.TotalOpen
+	} else {
+		stats.TotalRawAlerts = totalAlerts
+	}
+
+	// 3. 计算收敛降噪率
+	if stats.TotalRawAlerts > 0 && stats.TotalRawAlerts > stats.TotalOpen {
+		stats.NoiseReductionRate = float64(stats.TotalRawAlerts-stats.TotalOpen) / float64(stats.TotalRawAlerts) * 100.0
+	} else if stats.TotalOpen == 0 {
+		stats.NoiseReductionRate = 100.0
+	} else {
+		stats.NoiseReductionRate = 0.0
+	}
+
+	return stats, nil
 }
 
 // ResolveIncident 标记事件为已解决。
@@ -820,6 +883,51 @@ func (m *MemAlertRepository) ListIncidents(ctx context.Context, limit int, statu
 		result = result[:limit]
 	}
 	return result, nil
+}
+
+func (m *MemAlertRepository) GetIncidentStats(_ context.Context) (*alert.IncidentStats, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	stats := &alert.IncidentStats{}
+	for _, inc := range m.incidents {
+		if inc.Status == alert.IncidentStatusResolved {
+			continue
+		}
+		stats.TotalOpen++
+		switch inc.Severity {
+		case alert.SeverityCritical:
+			stats.CriticalCount++
+		case alert.SeverityMajor:
+			stats.MajorCount++
+		case alert.SeverityWarning:
+			stats.WarningCount++
+		case alert.SeverityInfo:
+			stats.InfoCount++
+		}
+
+		if len(inc.Alerts) > 0 {
+			for _, a := range inc.Alerts {
+				if a != nil && a.Count > 0 {
+					stats.TotalRawAlerts += a.Count
+				} else {
+					stats.TotalRawAlerts++
+				}
+			}
+		} else {
+			stats.TotalRawAlerts++
+		}
+	}
+
+	if stats.TotalRawAlerts > 0 && stats.TotalRawAlerts > stats.TotalOpen {
+		stats.NoiseReductionRate = float64(stats.TotalRawAlerts-stats.TotalOpen) / float64(stats.TotalRawAlerts) * 100.0
+	} else if stats.TotalOpen == 0 {
+		stats.NoiseReductionRate = 100.0
+	} else {
+		stats.NoiseReductionRate = 0.0
+	}
+
+	return stats, nil
 }
 
 func (m *MemAlertRepository) ResolveIncident(ctx context.Context, id string) error {

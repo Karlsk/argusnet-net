@@ -122,6 +122,22 @@ func (h *AlertHandler) ListIncidents(c *gin.Context) {
 	response.OK(c, list)
 }
 
+// GetIncidentStats 获取事件宏观统计与收敛降噪指标
+// @Summary 获取事件宏观统计与降噪比
+// @Description 统计当前未关闭活跃事件总数、严重级别分布、关联原始告警总量与降噪比
+// @Tags Alerts
+// @Produce json
+// @Success 200 {object} response.Response{data=alert.IncidentStats}
+// @Router /api/v1/incidents/stats [get]
+func (h *AlertHandler) GetIncidentStats(c *gin.Context) {
+	stats, err := h.alertSvc.GetIncidentStats(c.Request.Context())
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+	response.OK(c, stats)
+}
+
 // GetIncident 获取单个事件详情
 // @Summary 获取单个 Incident 详情
 // @Description 获取包含全部关联告警和受影响实体的 Incident 详情

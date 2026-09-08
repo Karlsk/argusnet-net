@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card,
   Table,
@@ -58,18 +59,68 @@ function formatDateTime(dateStr?: string): string {
 }
 
 export default function Incidents() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const targetIncidentId = searchParams.get('id');
+  const targetPrimaryURI = searchParams.get('primary_uri');
+
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(false);
 
   // 多维度过滤条件状态
-  const [searchKeyword, setSearchKeyword] = useState<string>('');
+  const [searchKeyword, setSearchKeyword] = useState<string>(targetIncidentId || '');
+  const [primaryURIFilter, setPrimaryURIFilter] = useState<string>(targetPrimaryURI || '');
   const [severityFilter, setSeverityFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [timeRange, setTimeRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>(targetIncidentId ? [targetIncidentId] : []);
 
   // RCA 模态窗状态
   const [rcaOpen, setRcaOpen] = useState(false);
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
+
+  // 当 URL 中的参数变动时同步定位并展开
+  useEffect(() => {
+    if (targetIncidentId) {
+      setSearchKeyword(targetIncidentId);
+      setExpandedRowKeys([targetIncidentId]);
+    }
+    if (targetPrimaryURI) {
+      setPrimaryURIFilter(targetPrimaryURI);
+    }
+  }, [targetIncidentId, targetPrimaryURI]);
+
+  // 动态提取所有疑似故障源并统计其当前活跃事件数
+  const primaryURIOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    incidents.forEach((inc) => {
+      if (inc.primary_uri) {
+        counts.set(inc.primary_uri, (counts.get(inc.primary_uri) || 0) + 1);
+      }
+    });
+
+    const getEntityIcon = (uri: string) => {
+      const lower = uri.toLowerCase();
+      if (lower.startsWith('device:')) return '🖥️';
+      if (lower.startsWith('interface:')) return '🔌';
+      if (lower.startsWith('link:')) return '🔗';
+      if (lower.startsWith('slice:') || lower.startsWith('network_slice:')) return '🌐';
+      if (lower.startsWith('isis:') || lower.startsWith('bgp:') || lower.startsWith('ospf:')) return '📡';
+      return '📍';
+    };
+
+    const list = Array.from(counts.entries()).map(([uri, count]) => ({
+      label: `${getEntityIcon(uri)} ${uri} (${count})`,
+      value: uri,
+      searchStr: uri,
+      count,
+    }));
+
+    list.sort((a, b) => b.count - a.count);
+    return [
+      { label: '全部疑似故障源', value: '', searchStr: '全部' },
+      ...list,
+    ];
+  }, [incidents]);
 
   const handleOpenRCA = async (inc: Incident) => {
     try {
@@ -92,7 +143,7 @@ export default function Incidents() {
       content: (
         <div style={{ marginTop: 8, lineHeight: 1.6, fontSize: 13, color: 'var(--text-secondary)' }}>
           <div>
-            排障 Agent 将根据网络数字孪生本体拓扑、遥测时序指标与控制面协议状态开展全链路分析推导。
+            排障 Agent 将根据网络本体拓扑、遥测时序指标与控制面协议状态开展全链路分析推导。
           </div>
           <div style={{ marginTop: 6, color: '#fa8c16' }}>
             ⏳ 整个排障与因果推理过程可能需要耗费一些时间，是否立即启动？
@@ -150,9 +201,14 @@ export default function Incidents() {
 
   const handleResetFilters = () => {
     setSearchKeyword('');
+    setPrimaryURIFilter('');
     setSeverityFilter('');
     setStatusFilter('');
     setTimeRange(null);
+    setExpandedRowKeys([]);
+    if (searchParams.get('id') || searchParams.get('primary_uri')) {
+      setSearchParams({});
+    }
   };
 
   const severityWeight = (sev?: string) => {
@@ -181,7 +237,11 @@ export default function Incidents() {
       if (severityFilter && inc.severity !== severityFilter) {
         return false;
       }
-      // 3. 关键字/实体搜索 (标题、PrimaryURI、AffectedURIs、ID、内部告警名)
+      // 3. 疑似故障源过滤
+      if (primaryURIFilter && inc.primary_uri !== primaryURIFilter) {
+        return false;
+      }
+      // 4. 关键字/实体搜索 (标题、PrimaryURI、AffectedURIs、ID、内部告警名)
       if (searchKeyword.trim()) {
         const kw = searchKeyword.trim().toLowerCase();
         const matchTitle = inc.title?.toLowerCase().includes(kw);
@@ -193,7 +253,7 @@ export default function Incidents() {
           return false;
         }
       }
-      // 4. 时间范围过滤 (创建时间或最近更新时间在区间内)
+      // 5. 时间范围过滤 (创建时间或最近更新时间在区间内)
       if (timeRange && timeRange[0] && timeRange[1]) {
         const startTime = timeRange[0].valueOf();
         const endTime = timeRange[1].valueOf();
@@ -228,9 +288,9 @@ export default function Incidents() {
       const timeB = new Date(b.updated_at || b.created_at).getTime();
       return timeB - timeA;
     });
-  }, [incidents, statusFilter, severityFilter, searchKeyword, timeRange]);
+  }, [incidents, statusFilter, severityFilter, primaryURIFilter, searchKeyword, timeRange]);
 
-  const hasActiveFilters = Boolean(searchKeyword || severityFilter || statusFilter || timeRange);
+  const hasActiveFilters = Boolean(searchKeyword || primaryURIFilter || severityFilter || statusFilter || timeRange);
 
   // 全局统计指标
   const activeIncidentsCount = incidents.filter((i) => i.status !== 'resolved').length;
@@ -288,9 +348,28 @@ export default function Incidents() {
       key: 'primary_uri',
       width: 240,
       render: (uri: string) => (
-        <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--color-primary, #1677ff)' }}>
-          {uri}
-        </span>
+        <Tooltip title="点击快速筛选此疑似故障源的所有事件">
+          <Button
+            type="link"
+            size="small"
+            style={{
+              padding: 0,
+              fontFamily: 'monospace',
+              fontWeight: 600,
+              color: 'var(--color-primary, #1677ff)',
+            }}
+            onClick={() => {
+              setPrimaryURIFilter(uri);
+              setSearchParams((prev) => {
+                const next = new URLSearchParams(prev);
+                next.set('primary_uri', uri);
+                return next;
+              });
+            }}
+          >
+            {uri}
+          </Button>
+        </Tooltip>
       ),
     },
     {
@@ -465,7 +544,34 @@ export default function Incidents() {
             <Space>
               <ExclamationCircleOutlined style={{ color: 'var(--color-primary, #1677ff)' }} />
               <span style={{ color: 'var(--text-primary)' }}>网络运维事件列表</span>
-              {hasActiveFilters && (
+              {targetIncidentId && (
+                <Tag
+                  color="magenta"
+                  closable
+                  onClose={handleResetFilters}
+                  style={{ marginLeft: 8, fontSize: 12, padding: '2px 8px' }}
+                >
+                  🎯 定位事件: <code>{targetIncidentId.substring(0, 8)}...</code>
+                </Tag>
+              )}
+              {primaryURIFilter && !targetIncidentId && (
+                <Tag
+                  color="cyan"
+                  closable
+                  onClose={() => {
+                    setPrimaryURIFilter('');
+                    setSearchParams((prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.delete('primary_uri');
+                      return next;
+                    });
+                  }}
+                  style={{ marginLeft: 8, fontSize: 12, padding: '2px 8px' }}
+                >
+                  📍 故障源: <code>{primaryURIFilter}</code>
+                </Tag>
+              )}
+              {hasActiveFilters && !targetIncidentId && !primaryURIFilter && (
                 <Tag color="geekblue" style={{ marginLeft: 8 }}>
                   已过滤: 显示 {filteredIncidents.length} / 共 {incidents.length} 项
                 </Tag>
@@ -489,11 +595,39 @@ export default function Incidents() {
           >
             {/* 关键词/实体搜索 */}
             <Input
-              placeholder="搜索事件标题 / 核心实体 URI / ID"
+              placeholder="搜索事件标题 / 实体 URI / ID"
               prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
-              style={{ width: 280 }}
+              style={{ width: 260 }}
+              allowClear
+            />
+
+            {/* 疑似故障源过滤 */}
+            <Select
+              showSearch
+              value={primaryURIFilter}
+              onChange={(val) => {
+                setPrimaryURIFilter(val);
+                setSearchParams((prev) => {
+                  const next = new URLSearchParams(prev);
+                  if (val) {
+                    next.set('primary_uri', val);
+                  } else {
+                    next.delete('primary_uri');
+                  }
+                  return next;
+                });
+              }}
+              style={{ width: 230 }}
+              placeholder="全部疑似故障源"
+              filterOption={(input, option) =>
+                (option?.searchStr || option?.label || '')
+                  .toString()
+                  .toLowerCase()
+                  .includes(input.toLowerCase())
+              }
+              options={primaryURIOptions}
               allowClear
             />
 
@@ -570,7 +704,10 @@ export default function Incidents() {
             size="middle"
             style={{ background: 'transparent' }}
             locale={{ emptyText: hasActiveFilters ? '未找到符合筛选条件的运维事件' : '暂无聚合运维事件' }}
+            rowClassName={(record) => (record.id === targetIncidentId ? 'highlight-target-incident' : '')}
             expandable={{
+              expandedRowKeys: expandedRowKeys,
+              onExpandedRowsChange: (keys) => setExpandedRowKeys(keys as string[]),
               expandedRowRender: (record: Incident) => (
                 <div
                   style={{

@@ -119,6 +119,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.GET("/alerts/feed", alertH.ListAlerts)
 	s.router.GET("/alerts", alertH.ListAlerts)
 	s.router.GET("/incidents", alertH.ListIncidents)
+	s.router.GET("/incidents/stats", alertH.GetIncidentStats)
 	s.router.GET("/incidents/:id", alertH.GetIncident)
 	s.router.POST("/incidents/:id/resolve", alertH.ResolveIncident)
 	s.router.DELETE("/incidents/:id", alertH.DeleteIncident)

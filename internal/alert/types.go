@@ -167,3 +167,15 @@ type Incident struct {
 	WindowEnd    time.Time          `json:"window_end"`             // 聚合窗口结束时间
 	Status       IncidentStatus     `json:"status"`                 // open / analyzing / resolved
 }
+
+// IncidentStats 聚合事件宏观统计指标
+type IncidentStats struct {
+	TotalOpen          int     `json:"total_open"`            // 当前未关闭活跃事件总数
+	CriticalCount      int     `json:"critical_count"`        // Critical 等级活跃事件数
+	MajorCount         int     `json:"major_count"`           // Major 等级活跃事件数
+	WarningCount       int     `json:"warning_count"`         // Warning 等级活跃事件数
+	InfoCount          int     `json:"info_count"`            // Info 等级活跃事件数
+	TotalRawAlerts     int     `json:"total_raw_alerts"`      // 关联收敛的原始/归一化告警总数
+	NoiseReductionRate float64 `json:"noise_reduction_rate"`  // 告警收敛降噪百分比 (0.0 ~ 100.0)
+}
+

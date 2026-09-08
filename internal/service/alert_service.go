@@ -93,6 +93,17 @@ func (s *AlertService) ListIncidents(ctx context.Context, limit int, status stri
 	return s.aggregator.ListIncidents(limit, status), nil
 }
 
+// GetIncidentStats 获取未关闭事件宏观统计与收敛降噪指标。
+func (s *AlertService) GetIncidentStats(ctx context.Context) (*alert.IncidentStats, error) {
+	// 优先从持久化数据库读取
+	stats, err := s.repo.GetIncidentStats(ctx)
+	if err == nil && (stats.TotalOpen > 0 || stats.TotalRawAlerts > 0) {
+		return stats, nil
+	}
+	// Fallback 到内存计算
+	return s.aggregator.GetStats(), nil
+}
+
 // ListAlerts 查询所有已归一化告警流（Alerts Feed）。
 func (s *AlertService) ListAlerts(ctx context.Context, limit int, severity, providerID, keyword string) ([]*alert.NormalizedAlert, error) {
 	return s.aggregator.ListAlerts(limit, severity, providerID, keyword), nil
