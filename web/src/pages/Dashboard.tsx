@@ -19,7 +19,6 @@ import {
   ArrowRightOutlined,
   CheckCircleFilled,
   ClusterOutlined,
-  FileDoneOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { fetchTopology } from '../api/topology';
@@ -637,7 +636,7 @@ export default function Dashboard() {
             常用运维工作台
           </div>
           <Row gutter={[16, 16]}>
-            <Col xs={24} sm={12} md={6}>
+            <Col xs={24} sm={12} md={8}>
               <div
                 className="stat-card"
                 style={{
@@ -678,7 +677,7 @@ export default function Dashboard() {
               </div>
             </Col>
 
-            <Col xs={24} sm={12} md={6}>
+            <Col xs={24} sm={12} md={8}>
               <div
                 className="stat-card"
                 style={{
@@ -687,6 +686,7 @@ export default function Dashboard() {
                   border: '1px solid var(--border-color)',
                   borderRadius: 10,
                   padding: '18px',
+                  transition: 'transform 0.2s, box-shadow 0.2s',
                 }}
                 onClick={() => navigate('/alerts')}
               >
@@ -718,7 +718,7 @@ export default function Dashboard() {
               </div>
             </Col>
 
-            <Col xs={24} sm={12} md={6}>
+            <Col xs={24} sm={12} md={8}>
               <div
                 className="stat-card"
                 style={{
@@ -727,6 +727,7 @@ export default function Dashboard() {
                   border: '1px solid var(--border-color)',
                   borderRadius: 10,
                   padding: '18px',
+                  transition: 'transform 0.2s, box-shadow 0.2s',
                 }}
                 onClick={() => navigate('/snapshots')}
               >
@@ -752,46 +753,6 @@ export default function Dashboard() {
                     </h4>
                     <p style={{ margin: '3px 0 0', color: 'var(--text-secondary)', fontSize: 12 }}>
                       创建/回滚拓扑快照与属性级 Diff
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </Col>
-
-            <Col xs={24} sm={12} md={6}>
-              <div
-                className="stat-card"
-                style={{
-                  cursor: 'pointer',
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: 10,
-                  padding: '18px',
-                }}
-                onClick={() => navigate('/device-configs')}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <div
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 10,
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#10b981',
-                      fontSize: 22,
-                    }}
-                  >
-                    <FileDoneOutlined />
-                  </div>
-                  <div>
-                    <h4 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
-                      设备配置备份审计
-                    </h4>
-                    <p style={{ margin: '3px 0 0', color: 'var(--text-secondary)', fontSize: 12 }}>
-                      配置文件版本备份与智能 Diff 校验
                     </p>
                   </div>
                 </div>

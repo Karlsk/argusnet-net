@@ -228,7 +228,8 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 	// 3. 通用动态计算当前告警的 GroupKey
 	groupKey := EvaluateGroupKey(ruleID, groupByExpr, norm)
 
-	// 4. 查找是否存在时间重叠且 GroupKey 匹配的未关闭 Incident (O(1) 精确匹配)
+	// 4. 查找是否存在时间重叠且 GroupKey 匹配的未关闭 Incident (优先归入最近活跃事件)
+	var bestMatch *Incident
 	for _, inc := range a.incidents {
 		if inc.Status == IncidentStatusResolved {
 			continue
@@ -238,17 +239,26 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 			continue
 		}
 
-		// 核心判定：GroupKey 命中即归入该事件
+		matched := false
+		// 核心判定：GroupKey 命中
 		if inc.GroupKey != "" && inc.GroupKey == groupKey {
-			a.appendAlertToIncident(inc, norm, now)
-			return inc
+			matched = true
+		} else if inc.GroupKey == "" && (inc.PrimaryURI == targetURI || (deviceRootURI != "" && inc.PrimaryURI == deviceRootURI)) {
+			// 兼容兜底：对于没有 GroupKey 的历史遗留事件，按主 URI 精确关联
+			matched = true
 		}
 
-		// 兼容兜底：对于没有 GroupKey 的历史遗留事件，按主 URI 精确关联
-		if inc.GroupKey == "" && (inc.PrimaryURI == targetURI || (deviceRootURI != "" && inc.PrimaryURI == deviceRootURI)) {
-			a.appendAlertToIncident(inc, norm, now)
-			return inc
+		if matched {
+			// 若存在多个满足条件的事件，优先选择最近活跃更新 (UpdatedAt 最新) 的事件
+			if bestMatch == nil || inc.UpdatedAt.After(bestMatch.UpdatedAt) {
+				bestMatch = inc
+			}
 		}
+	}
+
+	if bestMatch != nil {
+		a.appendAlertToIncident(bestMatch, norm, now)
+		return bestMatch
 	}
 
 	// 5. 无匹配关联事件，创建全新 Incident
