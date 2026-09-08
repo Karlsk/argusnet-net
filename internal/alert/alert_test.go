@@ -489,7 +489,188 @@ func TestAlertAggregator_StrictFingerprintFieldsDeduplication(t *testing.T) {
 	assert.Equal(t, norm1[0].Fingerprint, norm2[0].Fingerprint, "两条告警指纹应完全相同")
 }
 
+func TestAlertAggregator_DynamicLabelGrouping(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 配置自定义动态标签收敛规则：按 datacenter 和 rack 多维度聚合
+	cfg.Rules = []alert.CorrelationRule{
+		{
+			ID:            "rule-dc-rack-storm",
+			Name:          "数据中心与机架环境告警聚合",
+			Enabled:       true,
+			AlertNames:    []string{"HighTemp*", "PowerFault*", "FanAbnormal"},
+			GroupBy:       "label:datacenter, label:rack",
+			WindowMinutes: 5,
+		},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
 
+	// 告警1: 北京DC机架R-101上的高温告警 (设备 sw-01)
+	raw1 := alert.RawAlert{
+		Source:     "monitor",
+		Name:       "HighTempWarning",
+		Severity:   alert.SeverityWarning,
+		StartedAt:  now,
+		EntityName: "sw-01",
+		Labels: map[string]string{
+			"datacenter": "BJ-DC-01",
+			"rack":       "R-101",
+			"device":     "sw-01",
+		},
+	}
+
+	// 告警2: 1分钟后，同一机架 R-101 上的电源故障告警 (不同设备 sw-02)
+	raw2 := alert.RawAlert{
+		Source:     "monitor",
+		Name:       "PowerFaultCritical",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(1 * time.Minute),
+		EntityName: "sw-02",
+		Labels: map[string]string{
+			"datacenter": "BJ-DC-01",
+			"rack":       "R-101",
+			"device":     "sw-02",
+		},
+	}
+
+	// 告警3: 另一机房上海DC的高温告警
+	raw3 := alert.RawAlert{
+		Source:     "monitor",
+		Name:       "HighTempWarning",
+		Severity:   alert.SeverityWarning,
+		StartedAt:  now.Add(2 * time.Minute),
+		EntityName: "sw-03",
+		Labels: map[string]string{
+			"datacenter": "SH-DC-02",
+			"rack":       "R-101",
+			"device":     "sw-03",
+		},
+	}
+
+	_, incidents, err := agg.Ingest([]alert.RawAlert{raw1, raw2, raw3})
+	require.NoError(t, err)
+
+	// raw1 和 raw2 同属 BJ-DC-01/R-101 应聚合成 1 个 Incident；raw3 在 SH-DC-02 属于另一个 Incident
+	assert.Len(t, incidents, 2, "应生成 2 个独立的事件")
+
+	// 查找 BJ-DC-01 相关的事件
+	var bjInc *alert.Incident
+	for _, inc := range incidents {
+		if len(inc.Alerts) == 2 {
+			bjInc = inc
+		}
+	}
+	require.NotNil(t, bjInc, "应存在包含 2 条告警的聚合事件")
+	assert.Equal(t, alert.SeverityCritical, bjInc.Severity, "Incident 级别应提升为 Critical")
+}
+
+func TestAlertAggregator_TemplatePipelineGrouping(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 使用模板与管道过滤器：将告警按根设备 URI + 环境标签进行动态拼接
+	cfg.Rules = []alert.CorrelationRule{
+		{
+			ID:            "rule-tpl-device-env",
+			Name:          "模板表达式收敛规则",
+			Enabled:       true,
+			AlertNames:    []string{"*Down", "*Loss"},
+			GroupBy:       "{{ entity_uri | root_device }}__{{ labels.env | lower }}",
+			WindowMinutes: 5,
+		},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	// 告警1: pe-01 上 ge-0/0/1 端口 Down (生产环境)
+	raw1 := alert.RawAlert{
+		Source:     "snmp",
+		Name:       "PortDown",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"env":       "PROD",
+			"uri":       "interface:pe-01:ge-0-0-1",
+		},
+	}
+
+	// 告警2: 30秒后，同一台 pe-01 上 ISIS 邻居 Loss (同样是生产环境 PROD)
+	raw2 := alert.RawAlert{
+		Source:     "controller",
+		Name:       "ISISLoss",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(30 * time.Second),
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"env":       "prod",
+			"uri":       "isis:pe-01",
+		},
+	}
+
+	// 告警3: 另一台设备 pe-02 的端口 Down
+	raw3 := alert.RawAlert{
+		Source:     "snmp",
+		Name:       "PortDown",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(40 * time.Second),
+		EntityName: "pe-02",
+		Labels: map[string]string{
+			"env":       "prod",
+			"uri":       "interface:pe-02:ge-0-0-1",
+		},
+	}
+
+	_, incidents, err := agg.Ingest([]alert.RawAlert{raw1, raw2, raw3})
+	require.NoError(t, err)
+
+	assert.Len(t, incidents, 2, "raw1与raw2计算出相同的 GroupKey 应合并，raw3应独立")
+
+	// 检查 pe-01 事件的 GroupKey 和聚合告警条数
+	var pe01Inc *alert.Incident
+	for _, inc := range incidents {
+		if len(inc.Alerts) == 2 {
+			pe01Inc = inc
+		}
+	}
+	require.NotNil(t, pe01Inc)
+	assert.Equal(t, "device:pe-01__prod", pe01Inc.GroupKey)
+}
+
+func TestAlertAggregator_IncidentPrefix(t *testing.T) {
+	cfg := alert.DefaultAggregatorConfig()
+	// 配置带有事件前缀的收敛规则
+	cfg.Rules = []alert.CorrelationRule{
+		{
+			ID:             "rule-custom-prefix",
+			Name:           "骨干链路中断风暴聚合",
+			Enabled:        true,
+			AlertNames:     []string{"LinkDown*"},
+			IncidentPrefix: "[骨干风暴]",
+			GroupBy:        "device",
+			WindowMinutes:  5,
+		},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+	now := time.Now()
+
+	raw := alert.RawAlert{
+		Source:     "prometheus",
+		Name:       "LinkDown",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "pe-01",
+		Labels: map[string]string{
+			"device":    "pe-01",
+			"interface": "ge-0-0-1",
+		},
+	}
+
+	_, incidents, err := agg.Ingest([]alert.RawAlert{raw})
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+
+	// 标题应包含 [骨干风暴] 前缀
+	assert.Equal(t, "[骨干风暴] [interface:pe-01:ge-0-0-1] LinkDown", incidents[0].Title)
+}
 
 
 

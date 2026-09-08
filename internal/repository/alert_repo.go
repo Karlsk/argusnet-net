@@ -72,13 +72,15 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 
 	upsertIncidentSQL := `
 		INSERT INTO incidents (
-			id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			id, title, severity, primary_uri, affected_uris, rule_id, group_key, status, window_start, window_end, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (id) DO UPDATE SET
 			title = EXCLUDED.title,
 			severity = EXCLUDED.severity,
 			primary_uri = EXCLUDED.primary_uri,
 			affected_uris = EXCLUDED.affected_uris,
+			rule_id = EXCLUDED.rule_id,
+			group_key = EXCLUDED.group_key,
 			status = EXCLUDED.status,
 			window_start = EXCLUDED.window_start,
 			window_end = EXCLUDED.window_end,
@@ -111,6 +113,8 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 			string(inc.Severity),
 			inc.PrimaryURI,
 			inc.AffectedURIs,
+			inc.RuleID,
+			inc.GroupKey,
 			string(inc.Status),
 			inc.WindowStart,
 			inc.WindowEnd,
@@ -155,7 +159,7 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 // GetIncident 根据 ID 查询单个 Incident 及其收敛告警列表。
 func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.Incident, error) {
 	incidentSQL := `
-		SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
+		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
 		FROM incidents
 		WHERE id = $1
 	`
@@ -169,6 +173,8 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 		&sev,
 		&inc.PrimaryURI,
 		&inc.AffectedURIs,
+		&inc.RuleID,
+		&inc.GroupKey,
 		&st,
 		&inc.WindowStart,
 		&inc.WindowEnd,
@@ -255,7 +261,7 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 
 	if status != "" {
 		querySQL = `
-			SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
+			SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
 			FROM incidents
 			WHERE status = $1
 			ORDER BY 
@@ -271,7 +277,7 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 		rows, err = r.pool.Query(ctx, querySQL, status, limit)
 	} else {
 		querySQL = `
-			SELECT id, title, severity, primary_uri, affected_uris, status, window_start, window_end, created_at, updated_at
+			SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
 			FROM incidents
 			ORDER BY 
 				CASE WHEN status = 'resolved' THEN 1 ELSE 0 END ASC,
@@ -305,6 +311,8 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 			&sev,
 			&inc.PrimaryURI,
 			&inc.AffectedURIs,
+			&inc.RuleID,
+			&inc.GroupKey,
 			&st,
 			&inc.WindowStart,
 			&inc.WindowEnd,
@@ -526,7 +534,7 @@ func (r *PGAlertRepository) SaveFilterRulesBatch(ctx context.Context, rules []al
 
 func (r *PGAlertRepository) ListCorrelationRules(ctx context.Context) ([]*alert.CorrelationRule, error) {
 	querySQL := `
-		SELECT id, name, enabled, provider_ids, alert_names, group_by, window_minutes, description
+		SELECT id, name, enabled, provider_ids, alert_names, COALESCE(incident_prefix, ''), group_by, window_minutes, description
 		FROM alert_correlation_rules
 		ORDER BY created_at ASC
 	`
@@ -545,6 +553,7 @@ func (r *PGAlertRepository) ListCorrelationRules(ctx context.Context) ([]*alert.
 			&rule.Enabled,
 			&rule.ProviderIDs,
 			&rule.AlertNames,
+			&rule.IncidentPrefix,
 			&rule.GroupBy,
 			&rule.WindowMinutes,
 			&rule.Description,
@@ -569,8 +578,8 @@ func (r *PGAlertRepository) SaveCorrelationRulesBatch(ctx context.Context, rules
 
 	insertSQL := `
 		INSERT INTO alert_correlation_rules (
-			id, name, enabled, provider_ids, alert_names, group_by, window_minutes, description, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+			id, name, enabled, provider_ids, alert_names, incident_prefix, group_by, window_minutes, description, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
 	`
 	for _, rule := range rules {
 		_, err := tx.Exec(ctx, insertSQL,
@@ -579,6 +588,7 @@ func (r *PGAlertRepository) SaveCorrelationRulesBatch(ctx context.Context, rules
 			rule.Enabled,
 			rule.ProviderIDs,
 			rule.AlertNames,
+			rule.IncidentPrefix,
 			rule.GroupBy,
 			rule.WindowMinutes,
 			rule.Description,

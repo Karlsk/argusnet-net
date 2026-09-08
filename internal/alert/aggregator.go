@@ -177,7 +177,7 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 	targetURI := norm.EntityURI
 	deviceRootURI := extractDeviceRootURI(targetURI)
 
-	// 1. 查找匹配的自定义关联收敛规则 (Keep Rules 优先)
+	// 1. 查找匹配的自定义关联收敛规则 (Keep Rules 风格)
 	var matchedRule *CorrelationRule
 	for i := range a.cfg.Rules {
 		r := &a.cfg.Rules[i]
@@ -208,19 +208,27 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		}
 	}
 
-	// 优先使用匹配规则的专属时间收敛窗口；未命中规则或未指定时使用 5 分钟默认收敛窗口
+	// 2. 确定时间窗口与收敛表达式
 	groupWindow := 5 * time.Minute
-	if matchedRule != nil && matchedRule.WindowMinutes > 0 {
-		groupWindow = time.Duration(matchedRule.WindowMinutes) * time.Minute
+	groupByExpr := "device"
+	ruleID := ""
+	incidentPrefix := ""
+
+	if matchedRule != nil {
+		ruleID = matchedRule.ID
+		incidentPrefix = strings.TrimSpace(matchedRule.IncidentPrefix)
+		if matchedRule.WindowMinutes > 0 {
+			groupWindow = time.Duration(matchedRule.WindowMinutes) * time.Minute
+		}
+		if matchedRule.GroupBy != "" {
+			groupByExpr = matchedRule.GroupBy
+		}
 	}
 
-	// 未命中任何自定义关联规则时，默认按精准实体自身独立处理（不进行跨层级模糊合并）
-	groupByDim := "exact_entity"
-	if matchedRule != nil && matchedRule.GroupBy != "" {
-		groupByDim = matchedRule.GroupBy
-	}
+	// 3. 通用动态计算当前告警的 GroupKey
+	groupKey := EvaluateGroupKey(ruleID, groupByExpr, norm)
 
-	// 2. 查找是否存在时间重叠且实体关联的未关闭 Incident
+	// 4. 查找是否存在时间重叠且 GroupKey 匹配的未关闭 Incident (O(1) 精确匹配)
 	for _, inc := range a.incidents {
 		if inc.Status == IncidentStatusResolved {
 			continue
@@ -230,23 +238,29 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 			continue
 		}
 
-		// 根据 GroupBy 维度检查实体关联性
-		isRelated := isAlertRelatedToIncident(inc, norm, targetURI, deviceRootURI, groupByDim)
-		if isRelated {
-			// 归入此 Incident
+		// 核心判定：GroupKey 命中即归入该事件
+		if inc.GroupKey != "" && inc.GroupKey == groupKey {
+			a.appendAlertToIncident(inc, norm, now)
+			return inc
+		}
+
+		// 兼容兜底：对于没有 GroupKey 的历史遗留事件，按主 URI 精确关联
+		if inc.GroupKey == "" && (inc.PrimaryURI == targetURI || (deviceRootURI != "" && inc.PrimaryURI == deviceRootURI)) {
 			a.appendAlertToIncident(inc, norm, now)
 			return inc
 		}
 	}
 
-	// 3. 无匹配关联事件，创建全新 Incident
+	// 5. 无匹配关联事件，创建全新 Incident
 	newInc := &Incident{
 		ID:           generateUUID(),
-		Title:        generateIncidentTitle(norm),
+		Title:        generateIncidentTitle(norm, incidentPrefix),
 		Severity:     norm.Severity,
 		PrimaryURI:   targetURI,
 		AffectedURIs: []string{targetURI},
 		Alerts:       []*NormalizedAlert{norm},
+		RuleID:       ruleID,
+		GroupKey:     groupKey,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 		WindowStart:  now,
@@ -259,67 +273,6 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 
 	a.incidents[newInc.ID] = newInc
 	return newInc
-}
-
-// isAlertRelatedToIncident 根据指定的 GroupBy 维度判定告警是否与已有事件关联
-func isAlertRelatedToIncident(
-	inc *Incident,
-	norm *NormalizedAlert,
-	targetURI, deviceRootURI, groupByDim string,
-) bool {
-	switch strings.ToLower(groupByDim) {
-	case "exact_entity", "interface":
-		// 精确匹配：仅同一实体自身聚合，不进行跨实体跨层级模糊收敛
-		if inc.PrimaryURI == targetURI {
-			return true
-		}
-		for _, aff := range inc.AffectedURIs {
-			if aff == targetURI {
-				return true
-			}
-		}
-		return false
-
-	case "slice":
-		// 按业务切片 ID 匹配 (labels 中携带 slice_id / vpn)
-		incSlice := getIncidentSliceID(inc)
-		normSlice := norm.Labels["slice_id"]
-		if normSlice == "" {
-			normSlice = norm.Labels["vpn"]
-		}
-		if incSlice != "" && normSlice != "" && incSlice == normSlice {
-			return true
-		}
-		// 若未能提取切片 ID，按精准实体匹配
-		return inc.PrimaryURI == targetURI
-
-	case "device", "topology":
-		fallthrough
-	default:
-		// 显式命中 device/topology 规则：按同一物理设备根实体向上收敛
-		if inc.PrimaryURI == targetURI || inc.PrimaryURI == deviceRootURI {
-			return true
-		}
-		for _, aff := range inc.AffectedURIs {
-			if aff == targetURI || aff == deviceRootURI || extractDeviceRootURI(aff) == deviceRootURI {
-				return true
-			}
-		}
-		return false
-	}
-}
-
-// getIncidentSliceID 从事件已有告警或实体中提取切片标识
-func getIncidentSliceID(inc *Incident) string {
-	for _, a := range inc.Alerts {
-		if s, ok := a.Labels["slice_id"]; ok && s != "" {
-			return s
-		}
-		if s, ok := a.Labels["vpn"]; ok && s != "" {
-			return s
-		}
-	}
-	return ""
 }
 
 // appendAlertToIncident 向已有 Incident 追加告警并更新窗口与级别。
@@ -505,11 +458,13 @@ func (a *AlertAggregator) DeleteIncident(id string) error {
 
 func extractDeviceRootURI(uri string) string {
 	parts := strings.Split(uri, ":")
-	if len(parts) >= 3 && parts[0] == "interface" {
-		return fmt.Sprintf("device:%s", parts[1])
-	}
-	if len(parts) >= 2 && parts[0] == "device" {
-		return uri
+	if len(parts) >= 2 {
+		switch parts[0] {
+		case "device":
+			return fmt.Sprintf("device:%s", parts[1])
+		case "interface", "isis", "bgp", "ospf", "tunnel", "segment_list", "port":
+			return fmt.Sprintf("device:%s", parts[1])
+		}
 	}
 	return ""
 }
@@ -543,7 +498,11 @@ func severityWeight(s Severity) int {
 	}
 }
 
-func generateIncidentTitle(norm *NormalizedAlert) string {
+func generateIncidentTitle(norm *NormalizedAlert, prefix string) string {
+	if prefix != "" {
+		// 格式化例如: "[骨干风暴] [interface:pe-01:ge-0-0-1] LinkDown"
+		return fmt.Sprintf("%s [%s] %s", prefix, norm.EntityURI, norm.Name)
+	}
 	return fmt.Sprintf("[%s] %s 异常告警", norm.EntityURI, norm.Name)
 }
 

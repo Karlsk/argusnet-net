@@ -7,6 +7,7 @@ import {
   InputNumber,
   Input,
   Select,
+  AutoComplete,
   Table,
   Tag,
   Switch,
@@ -180,19 +181,39 @@ export default function AlertCorrelation() {
       ),
     },
     {
+      title: '事件前缀 (Prefix)',
+      dataIndex: 'incident_prefix',
+      key: 'incident_prefix',
+      width: 130,
+      render: (prefix?: string) => {
+        if (!prefix) return <span style={{ color: '#8c8c8c' }}>-</span>;
+        return (
+          <Tag color="orange" style={{ fontWeight: 500 }}>
+            {prefix}
+          </Tag>
+        );
+      },
+    },
+    {
       title: '聚合维度 (Group By)',
       dataIndex: 'group_by',
       key: 'group_by',
-      width: 140,
+      width: 170,
       render: (dim: string) => {
-        switch (dim) {
+        if (!dim) return <Tag color="default">默认实体自身</Tag>;
+        switch (dim.toLowerCase()) {
           case 'device':
             return <Tag color="geekblue">同物理设备 (Device)</Tag>;
           case 'interface':
             return <Tag color="purple">同物理端口 (Interface)</Tag>;
           case 'slice':
             return <Tag color="cyan">同网络切片 (Slice)</Tag>;
+          case 'topology':
+            return <Tag color="blue">同拓扑邻域 (Topology)</Tag>;
           default:
+            if (dim.toLowerCase().startsWith('label:') || dim.toLowerCase().startsWith('tag:') || dim.includes(',')) {
+              return <Tag color="magenta">🏷️ 动态标签: {dim.replace(/label:|tag:/gi, '')}</Tag>;
+            }
             return <Tag color="default">{dim}</Tag>;
         }
       },
@@ -351,17 +372,34 @@ export default function AlertCorrelation() {
           </Form.Item>
 
           <Form.Item
+            name="incident_prefix"
+            label="事件标题前缀 (Incident Prefix)"
+            extra="聚合生成 Incident 时自动附加的语义化前缀，如: [骨干风暴] 或 [切片劣化] (留空则使用默认实体前缀)"
+          >
+            <Input placeholder="如: [骨干风暴] 或 [切片劣化]" />
+          </Form.Item>
+
+          <Form.Item
             name="group_by"
             label="聚合收敛维度 (Group By)"
-            rules={[{ required: true }]}
+            rules={[{ required: true, message: '请选择或输入聚合收敛维度' }]}
+            extra="可选择内置拓扑/切片维度，或直接输入自定义标签（如: label:datacenter 或 label:dc,label:rack）"
           >
-            <Select
+            <AutoComplete
+              placeholder="选择预设维度或输入自定义动态标签 (如 label:datacenter)"
               options={[
                 { label: '按物理设备维度合并 (device)', value: 'device' },
                 { label: '按物理端口维度合并 (interface)', value: 'interface' },
                 { label: '按网络切片维度合并 (slice)', value: 'slice' },
                 { label: '按拓扑邻域维度合并 (topology)', value: 'topology' },
+                { label: '🏷️ 按数据中心标签合并 (label:datacenter)', value: 'label:datacenter' },
+                { label: '🏷️ 按机架标签合并 (label:rack)', value: 'label:rack' },
+                { label: '🏷️ 数据中心+机架组合标签 (label:datacenter, label:rack)', value: 'label:datacenter, label:rack' },
               ]}
+              filterOption={(inputValue, option) =>
+                ((option?.label as string) || '').toLowerCase().includes(inputValue.toLowerCase()) ||
+                ((option?.value as string) || '').toLowerCase().includes(inputValue.toLowerCase())
+              }
             />
           </Form.Item>
 

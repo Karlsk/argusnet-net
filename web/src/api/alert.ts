@@ -67,7 +67,8 @@ export interface CorrelationRule {
   enabled: boolean;
   provider_ids?: string[];
   alert_names: string[];
-  group_by: 'device' | 'interface' | 'slice' | 'topology';
+  incident_prefix?: string;
+  group_by: string;
   window_minutes?: number;
   description: string;
 }

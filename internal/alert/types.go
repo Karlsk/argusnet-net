@@ -75,14 +75,15 @@ type FilterRule struct {
 
 // CorrelationRule 自定义事件关联与收敛规则 (Keep Rules 风格)
 type CorrelationRule struct {
-	ID            string   `json:"id"`                       // 规则唯一标识
-	Name          string   `json:"name"`                     // 规则名称
-	Enabled       bool     `json:"enabled"`                  // 是否启用
-	ProviderIDs   []string `json:"provider_ids,omitempty"`   // 适用的 Provider ID 列表 (留空表示跨所有数据源全局聚合)
-	AlertNames    []string `json:"alert_names"`              // 匹配的告警名集合 (如 ["LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap"])
-	GroupBy       string   `json:"group_by"`                 // 聚合维度: "device" (同设备合并) / "interface" (同端口合并) / "slice" (同切片合并) / "topology" (同拓扑域)
-	WindowMinutes int      `json:"window_minutes,omitempty"` // 场景专属聚合时间窗口 (分钟)，留空或0表示继承全局默认窗口
-	Description   string   `json:"description"`              // 规则描述
+	ID             string   `json:"id"`                        // 规则唯一标识
+	Name           string   `json:"name"`                      // 规则名称
+	Enabled        bool     `json:"enabled"`                   // 是否启用
+	ProviderIDs    []string `json:"provider_ids,omitempty"`    // 适用的 Provider ID 列表 (留空表示跨所有数据源全局聚合)
+	AlertNames     []string `json:"alert_names"`               // 匹配的告警名集合 (如 ["LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap"])
+	IncidentPrefix string   `json:"incident_prefix,omitempty"` // 事件标题前缀 (如 "[骨干风暴]", "[切片劣化]")
+	GroupBy        string   `json:"group_by"`                  // 聚合维度: "device" (同设备合并) / "interface" (同端口合并) / "slice" (同切片合并) / "topology" (同拓扑域)
+	WindowMinutes  int      `json:"window_minutes,omitempty"`  // 场景专属聚合时间窗口 (分钟)，留空或0表示继承全局默认窗口
+	Description    string   `json:"description"`               // 规则描述
 }
 
 // ProviderDedupRule 数据源专属去重与指纹定制规则 (Keep 规范)
@@ -127,22 +128,24 @@ func DefaultAggregatorConfig() AggregatorConfig {
 		},
 		Rules: []CorrelationRule{
 			{
-				ID:            "rule-backbone-storm",
-				Name:          "核心骨干链路与协议连锁风暴收敛",
-				Enabled:       true,
-				AlertNames:    []string{"LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap", "HighDropRate"},
-				GroupBy:       "device",
-				WindowMinutes: 3,
-				Description:   "当同一设备发生物理链路中断且伴随 ISIS/BGP 协议会话丢失时，自动收敛为单一核心事件 (3分钟短窗口)",
+				ID:             "rule-backbone-storm",
+				Name:           "核心骨干链路与协议连锁风暴收敛",
+				Enabled:        true,
+				AlertNames:     []string{"LinkDown", "ISISAdjacencyLoss", "BGPSessionFlap", "HighDropRate"},
+				IncidentPrefix: "[骨干风暴]",
+				GroupBy:        "device",
+				WindowMinutes:  3,
+				Description:    "当同一设备发生物理链路中断且伴随 ISIS/BGP 协议会话丢失时，自动收敛为单一核心事件 (3分钟短窗口)",
 			},
 			{
-				ID:            "rule-srv6-slice-degrade",
-				Name:          "SRv6 业务切片 SLA 性能劣化级联收敛",
-				Enabled:       true,
-				AlertNames:    []string{"SliceBandwidthViolation", "SliceLatencyViolation", "SliceDropRateHigh"},
-				GroupBy:       "slice",
-				WindowMinutes: 15,
-				Description:   "针对同一网络切片的多项 SLA 指标越限告警，自动聚合至对应业务切片事件 (15分钟长窗口)",
+				ID:             "rule-srv6-slice-degrade",
+				Name:           "SRv6 业务切片 SLA 性能劣化级联收敛",
+				Enabled:        true,
+				AlertNames:     []string{"SliceBandwidthViolation", "SliceLatencyViolation", "SliceDropRateHigh"},
+				IncidentPrefix: "[切片劣化]",
+				GroupBy:        "slice",
+				WindowMinutes:  15,
+				Description:    "针对同一网络切片的多项 SLA 指标越限告警，自动聚合至对应业务切片事件 (15分钟长窗口)",
 			},
 		},
 	}
@@ -150,15 +153,17 @@ func DefaultAggregatorConfig() AggregatorConfig {
 
 // Incident 聚合后的运维事件 (Alert Event)
 type Incident struct {
-	ID           string             `json:"id"`            // 事件 UUID
-	Title        string             `json:"title"`         // 事件摘要
-	Severity     Severity           `json:"severity"`      // 聚合后的最高告警级别
-	PrimaryURI   string             `json:"primary_uri"`   // 首要疑似故障源 URI
-	AffectedURIs []string           `json:"affected_uris"` // 受影响的所有实体 URI 集合
-	Alerts       []*NormalizedAlert `json:"alerts"`        // 聚合收敛的归一化告警列表
-	CreatedAt    time.Time          `json:"created_at"`    // 事件生成时间
-	UpdatedAt    time.Time          `json:"updated_at"`    // 最近更新时间
-	WindowStart  time.Time          `json:"window_start"`  // 聚合窗口起始时间
-	WindowEnd    time.Time          `json:"window_end"`    // 聚合窗口结束时间
-	Status       IncidentStatus     `json:"status"`        // open / analyzing / resolved
+	ID           string             `json:"id"`                     // 事件 UUID
+	Title        string             `json:"title"`                  // 事件摘要
+	Severity     Severity           `json:"severity"`               // 聚合后的最高告警级别
+	PrimaryURI   string             `json:"primary_uri"`            // 首要疑似故障源 URI
+	AffectedURIs []string           `json:"affected_uris"`          // 受影响的所有实体 URI 集合
+	Alerts       []*NormalizedAlert `json:"alerts"`                 // 聚合收敛的归一化告警列表
+	RuleID       string             `json:"rule_id,omitempty"`      // 命中的关联收敛规则 ID
+	GroupKey     string             `json:"group_key,omitempty"`    // 动态计算的收敛聚合唯一键 (用于 O(1) 分桶收敛)
+	CreatedAt    time.Time          `json:"created_at"`             // 事件生成时间
+	UpdatedAt    time.Time          `json:"updated_at"`             // 最近更新时间
+	WindowStart  time.Time          `json:"window_start"`           // 聚合窗口起始时间
+	WindowEnd    time.Time          `json:"window_end"`             // 聚合窗口结束时间
+	Status       IncidentStatus     `json:"status"`                 // open / analyzing / resolved
 }
