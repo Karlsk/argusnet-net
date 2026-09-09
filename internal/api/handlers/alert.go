@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -61,65 +62,135 @@ func (h *AlertHandler) IngestAlerts(c *gin.Context) {
 
 // ListAlerts 查询所有已归一化告警流 (Alerts Feed)
 // @Summary 查询全量归一化告警流 (Feed)
-// @Description 实时查询来自所有 Provider 的归一化告警列表，支持多维过滤与检索
+// @Description 实时查询来自所有 Provider 的归一化告警列表，支持分页、级别、Provider、关键词、震荡状态多维过滤
 // @Tags Alerts
 // @Produce json
-// @Param limit query int false "返回最大条数 (默认 100)"
+// @Param page query int false "当前页码 (默认 1)"
+// @Param page_size query int false "每页条数 (默认 50)"
+// @Param limit query int false "每页条数兼容参数"
 // @Param severity query string false "级别过滤 (critical/major/minor/warning/info)"
 // @Param provider_name query string false "来源 Provider 名称过滤"
 // @Param provider_id query string false "来源 Provider ID 过滤"
 // @Param keyword query string false "搜索关键词 (告警名称/URI/指纹/描述)"
-// @Success 200 {object} response.Response{data=[]alert.NormalizedAlert}
+// @Param flapping query bool false "是否仅查看震荡告警 (true/false)"
+// @Param start_time query string false "起始时间 RFC3339 格式"
+// @Param end_time query string false "结束时间 RFC3339 格式"
+// @Success 200 {object} response.Response{data=alert.AlertPageResult}
 // @Router /api/v1/alerts/feed [get]
 func (h *AlertHandler) ListAlerts(c *gin.Context) {
-	limit := 100
-	if l := c.Query("limit"); l != "" {
-		if val, err := strconv.Atoi(l); err == nil && val > 0 {
-			limit = val
+	var query alert.AlertQueryParams
+	query.Page = 1
+	if p := c.Query("page"); p != "" {
+		if val, err := strconv.Atoi(p); err == nil && val > 0 {
+			query.Page = val
 		}
 	}
-	severity := c.Query("severity")
+
+	query.PageSize = 50
+	if ps := c.Query("page_size"); ps != "" {
+		if val, err := strconv.Atoi(ps); err == nil && val > 0 {
+			query.PageSize = val
+		}
+	} else if l := c.Query("limit"); l != "" {
+		if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			query.PageSize = val
+		}
+	}
+
+	query.Severity = alert.Severity(c.Query("severity"))
 	providerID := c.Query("provider_id")
 	providerName := c.Query("provider_name")
 	if providerName != "" && providerID == "" {
 		providerID = providerName
 	}
-	keyword := c.Query("keyword")
+	query.ProviderID = providerID
+	query.Keyword = c.Query("keyword")
 
-	list, err := h.alertSvc.ListAlerts(c.Request.Context(), limit, severity, providerID, keyword)
+	if f := c.Query("flapping"); f == "true" || f == "1" {
+		query.FlappingOnly = true
+	} else if f := c.Query("flapping_only"); f == "true" || f == "1" {
+		query.FlappingOnly = true
+	}
+
+	if st := c.Query("start_time"); st != "" {
+		if t, err := time.Parse(time.RFC3339, st); err == nil {
+			query.StartTime = &t
+		}
+	}
+	if et := c.Query("end_time"); et != "" {
+		if t, err := time.Parse(time.RFC3339, et); err == nil {
+			query.EndTime = &t
+		}
+	}
+
+	result, err := h.alertSvc.ListAlertsPaged(c.Request.Context(), query)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
 
-	response.OK(c, list)
+	response.OK(c, result)
 }
 
 // ListIncidents 查询聚合事件列表
 // @Summary 查询聚合事件 (Incidents) 列表
-// @Description 查询系统收敛产生的事件列表，支持按状态和条数过滤
+// @Description 查询系统收敛产生的事件列表，支持分页、状态、严重级别、关键字及时间范围过滤
 // @Tags Alerts
 // @Produce json
-// @Param limit query int false "返回最大条数 (默认 50)"
+// @Param page query int false "当前页码 (默认 1)"
+// @Param page_size query int false "每页条数 (默认 50)"
+// @Param limit query int false "每页条数兼容参数"
 // @Param status query string false "状态过滤 (open/analyzing/resolved)"
-// @Success 200 {object} response.Response{data=[]alert.Incident}
+// @Param severity query string false "严重级别过滤 (critical/major/minor/warning/info)"
+// @Param primary_uri query string false "首要故障源 URI"
+// @Param keyword query string false "关键字搜索"
+// @Param start_time query string false "起始时间 RFC3339 格式"
+// @Param end_time query string false "结束时间 RFC3339 格式"
+// @Success 200 {object} response.Response{data=alert.IncidentPageResult}
 // @Router /api/v1/incidents [get]
 func (h *AlertHandler) ListIncidents(c *gin.Context) {
-	limit := 50
-	if l := c.Query("limit"); l != "" {
-		if val, err := strconv.Atoi(l); err == nil && val > 0 {
-			limit = val
+	var query alert.IncidentQueryParams
+	query.Page = 1
+	if p := c.Query("page"); p != "" {
+		if val, err := strconv.Atoi(p); err == nil && val > 0 {
+			query.Page = val
 		}
 	}
-	status := c.Query("status")
 
-	list, err := h.alertSvc.ListIncidents(c.Request.Context(), limit, status)
+	query.PageSize = 50
+	if ps := c.Query("page_size"); ps != "" {
+		if val, err := strconv.Atoi(ps); err == nil && val > 0 {
+			query.PageSize = val
+		}
+	} else if l := c.Query("limit"); l != "" {
+		if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			query.PageSize = val
+		}
+	}
+
+	query.Status = alert.IncidentStatus(c.Query("status"))
+	query.Severity = alert.Severity(c.Query("severity"))
+	query.PrimaryURI = c.Query("primary_uri")
+	query.Keyword = c.Query("keyword")
+
+	if st := c.Query("start_time"); st != "" {
+		if t, err := time.Parse(time.RFC3339, st); err == nil {
+			query.StartTime = &t
+		}
+	}
+	if et := c.Query("end_time"); et != "" {
+		if t, err := time.Parse(time.RFC3339, et); err == nil {
+			query.EndTime = &t
+		}
+	}
+
+	result, err := h.alertSvc.ListIncidentsPaged(c.Request.Context(), query)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
 
-	response.OK(c, list)
+	response.OK(c, result)
 }
 
 // GetIncidentStats 获取事件宏观统计与收敛降噪指标

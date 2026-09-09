@@ -31,6 +31,8 @@ export interface NormalizedAlert {
   flap_count: number;
   labels: Record<string, string>;
   description?: string;
+  incident_id?: string;
+  incident_title?: string;
 }
 
 export interface Incident {
@@ -111,12 +113,35 @@ export interface IncidentStats {
   noise_reduction_rate: number;
 }
 
-/** 查询聚合事件 (Incidents) 列表 — GET /api/v1/incidents */
+export interface IncidentQueryParams {
+  page?: number;
+  page_size?: number;
+  limit?: number;
+  status?: string;
+  severity?: string;
+  primary_uri?: string;
+  keyword?: string;
+  start_time?: string;
+  end_time?: string;
+}
+
+export interface IncidentPageResult {
+  items: Incident[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+/** 分页与多维过滤查询聚合事件 (Incidents) 列表 — GET /api/v1/incidents */
+export async function fetchIncidentsPaged(params: IncidentQueryParams = {}): Promise<IncidentPageResult> {
+  const { data } = await client.get<IncidentPageResult>('/api/v1/incidents', { params });
+  return data || { items: [], total: 0, page: 1, page_size: 20 };
+}
+
+/** 查询聚合事件 (Incidents) 列表 (兼容包装) — GET /api/v1/incidents */
 export async function fetchIncidents(limit = 50, status?: string): Promise<Incident[]> {
-  const params: Record<string, any> = { limit };
-  if (status) params.status = status;
-  const { data } = await client.get<Incident[]>('/api/v1/incidents', { params });
-  return data || [];
+  const res = await fetchIncidentsPaged({ page: 1, page_size: limit, status });
+  return res.items || [];
 }
 
 /** 获取未关闭事件宏观统计与降噪比 — GET /api/v1/incidents/stats */
@@ -350,8 +375,51 @@ export async function submitRCAFeedback(
   }
 }
 
+export interface AlertQueryParams {
+  page?: number;
+  page_size?: number;
+  limit?: number;
+  severity?: string;
+  provider_id?: string;
+  provider_name?: string;
+  keyword?: string;
+  flapping?: boolean;
+  flapping_only?: boolean;
+  start_time?: string;
+  end_time?: string;
+}
+
+export interface AlertPageResult {
+  items: NormalizedAlert[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 /**
- * 获取全量告警动态流 (Alerts Feed) — GET /api/v1/alerts/feed
+ * 分页与多维检索获取全量告警动态流 (Alerts Feed) — GET /api/v1/alerts/feed
+ */
+export async function fetchAlertsFeedPaged(params: AlertQueryParams = {}): Promise<AlertPageResult> {
+  const query = new URLSearchParams();
+  if (params.page) query.set('page', String(params.page));
+  if (params.page_size) query.set('page_size', String(params.page_size));
+  if (params.limit) query.set('limit', String(params.limit));
+  if (params.severity) query.set('severity', params.severity);
+  if (params.provider_id) query.set('provider_id', params.provider_id);
+  if (params.provider_name) query.set('provider_name', params.provider_name);
+  if (params.keyword) query.set('keyword', params.keyword);
+  if (params.flapping !== undefined) query.set('flapping', String(params.flapping));
+  if (params.flapping_only !== undefined) query.set('flapping_only', String(params.flapping_only));
+  if (params.start_time) query.set('start_time', params.start_time);
+  if (params.end_time) query.set('end_time', params.end_time);
+
+  const url = `/api/v1/alerts/feed${query.toString() ? `?${query.toString()}` : ''}`;
+  const { data } = await client.get<AlertPageResult>(url);
+  return data || { items: [], total: 0, page: 1, page_size: 20 };
+}
+
+/**
+ * 获取全量告警动态流 (兼容列表包装器) — GET /api/v1/alerts/feed
  */
 export async function fetchAlertsFeed(params?: {
   limit?: number;
@@ -360,16 +428,15 @@ export async function fetchAlertsFeed(params?: {
   provider_name?: string;
   keyword?: string;
 }): Promise<NormalizedAlert[]> {
-  const query = new URLSearchParams();
-  if (params?.limit) query.set('limit', String(params.limit));
-  if (params?.severity) query.set('severity', params.severity);
-  if (params?.provider_id) query.set('provider_id', params.provider_id);
-  if (params?.provider_name) query.set('provider_name', params.provider_name);
-  if (params?.keyword) query.set('keyword', params.keyword);
-
-  const url = `/api/v1/alerts/feed${query.toString() ? `?${query.toString()}` : ''}`;
-  const { data } = await client.get<NormalizedAlert[]>(url);
-  return data || [];
+  const res = await fetchAlertsFeedPaged({
+    page: 1,
+    page_size: params?.limit || 100,
+    severity: params?.severity,
+    provider_id: params?.provider_id,
+    provider_name: params?.provider_name,
+    keyword: params?.keyword,
+  });
+  return res.items || [];
 }
 
 

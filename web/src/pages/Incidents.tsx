@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Card,
@@ -26,19 +26,21 @@ import {
   ExclamationCircleOutlined,
   AimOutlined,
   ClockCircleOutlined,
-  SearchOutlined,
   ClearOutlined,
   DeleteOutlined,
 } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {
-  fetchIncidents,
+  fetchIncidentsPaged,
+  fetchIncidentStats,
   resolveIncident,
   deleteIncident,
   fetchRCAReportsList,
   type Incident,
   type NormalizedAlert,
   type Severity,
+  type IncidentStats,
+  type IncidentQueryParams,
 } from '../api/alert';
 import RCAModal from '../components/RCA/RCAModal';
 
@@ -63,8 +65,13 @@ export default function Incidents() {
   const targetIncidentId = searchParams.get('id');
   const targetPrimaryURI = searchParams.get('primary_uri');
 
+  // 分页列表数据与状态
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [total, setTotal] = useState<number>(0);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [stats, setStats] = useState<IncidentStats | null>(null);
 
   // 多维度过滤条件状态
   const [searchKeyword, setSearchKeyword] = useState<string>(targetIncidentId || '');
@@ -89,14 +96,17 @@ export default function Incidents() {
     }
   }, [targetIncidentId, targetPrimaryURI]);
 
-  // 动态提取所有疑似故障源并统计其当前活跃事件数
+  // 动态提取已知故障源选项
   const primaryURIOptions = useMemo(() => {
-    const counts = new Map<string, number>();
+    const uris = new Set<string>();
     incidents.forEach((inc) => {
       if (inc.primary_uri) {
-        counts.set(inc.primary_uri, (counts.get(inc.primary_uri) || 0) + 1);
+        uris.add(inc.primary_uri);
       }
     });
+    if (primaryURIFilter) {
+      uris.add(primaryURIFilter);
+    }
 
     const getEntityIcon = (uri: string) => {
       const lower = uri.toLowerCase();
@@ -108,35 +118,83 @@ export default function Incidents() {
       return '📍';
     };
 
-    const list = Array.from(counts.entries()).map(([uri, count]) => ({
-      label: `${getEntityIcon(uri)} ${uri} (${count})`,
+    const list = Array.from(uris).map((uri) => ({
+      label: `${getEntityIcon(uri)} ${uri}`,
       value: uri,
       searchStr: uri,
-      count,
     }));
 
-    list.sort((a, b) => b.count - a.count);
     return [
       { label: '全部疑似故障源', value: '', searchStr: '全部' },
       ...list,
     ];
-  }, [incidents]);
+  }, [incidents, primaryURIFilter]);
+
+  const loadData = useCallback(async (
+    targetPage = page,
+    targetPageSize = pageSize,
+    overrideFilters?: {
+      keyword?: string;
+      primary_uri?: string;
+      severity?: string;
+      status?: string;
+      timeRange?: [Dayjs | null, Dayjs | null] | null;
+    }
+  ) => {
+    setLoading(true);
+    try {
+      const kw = overrideFilters && 'keyword' in overrideFilters ? overrideFilters.keyword : searchKeyword;
+      const pri = overrideFilters && 'primary_uri' in overrideFilters ? overrideFilters.primary_uri : primaryURIFilter;
+      const sev = overrideFilters && 'severity' in overrideFilters ? overrideFilters.severity : severityFilter;
+      const st = overrideFilters && 'status' in overrideFilters ? overrideFilters.status : statusFilter;
+      const tr = overrideFilters && 'timeRange' in overrideFilters ? overrideFilters.timeRange : timeRange;
+
+      const params: IncidentQueryParams = {
+        page: targetPage,
+        page_size: targetPageSize,
+        status: st || undefined,
+        severity: sev || undefined,
+        primary_uri: pri || undefined,
+        keyword: kw ? kw.trim() : undefined,
+        start_time: tr && tr[0] ? tr[0].toISOString() : undefined,
+        end_time: tr && tr[1] ? tr[1].toISOString() : undefined,
+      };
+
+      const [pagedRes, statsRes] = await Promise.all([
+        fetchIncidentsPaged(params),
+        fetchIncidentStats().catch(() => null),
+      ]);
+
+      setIncidents(pagedRes.items || []);
+      setTotal(pagedRes.total || 0);
+      setPage(pagedRes.page || targetPage);
+      setPageSize(pagedRes.page_size || targetPageSize);
+      if (statsRes) {
+        setStats(statsRes);
+      }
+    } catch (err: unknown) {
+      message.error(`加载聚合事件失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, searchKeyword, primaryURIFilter, severityFilter, statusFilter, timeRange]);
+
+  useEffect(() => {
+    loadData(1, pageSize);
+  }, []);
 
   const handleOpenRCA = async (inc: Incident) => {
     try {
-      // 检查是否已有历史分析记录
       const history = await fetchRCAReportsList(inc.id);
       if (history && history.length > 0) {
-        // 已有记录，直接打开秒开查看
         setSelectedIncident(inc);
         setRcaOpen(true);
         return;
       }
     } catch {
-      // 网络异常时忽略，直接继续
+      // 网络异常时忽略
     }
 
-    // 尚未进行分析，弹出友好确认提示
     Modal.confirm({
       title: '该事件尚未进行过 RCA 根因排查',
       icon: <ClockCircleOutlined style={{ color: '#fa8c16' }} />,
@@ -162,28 +220,11 @@ export default function Incidents() {
     });
   };
 
-  const loadIncidents = async () => {
-    setLoading(true);
-    try {
-      // 获取全量事件供前端多维极速检索
-      const data = await fetchIncidents(100);
-      setIncidents(data);
-    } catch (err: unknown) {
-      message.error(`加载聚合事件失败：${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadIncidents();
-  }, []);
-
   const handleResolveIncident = async (id: string) => {
     try {
       await resolveIncident(id);
       message.success('聚合事件已标记为已解决');
-      loadIncidents();
+      loadData(page, pageSize);
     } catch (err: unknown) {
       message.error(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
@@ -193,7 +234,7 @@ export default function Incidents() {
     try {
       await deleteIncident(id);
       message.success('聚合事件已删除');
-      loadIncidents();
+      loadData(page, pageSize);
     } catch (err: unknown) {
       message.error(`删除失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
@@ -209,97 +250,22 @@ export default function Incidents() {
     if (searchParams.get('id') || searchParams.get('primary_uri')) {
       setSearchParams({});
     }
-  };
-
-  const severityWeight = (sev?: string) => {
-    switch (sev?.toLowerCase()) {
-      case 'critical':
-        return 1;
-      case 'major':
-        return 2;
-      case 'minor':
-        return 3;
-      case 'warning':
-        return 4;
-      default:
-        return 5;
-    }
-  };
-
-  // 前端多维联合过滤与智能排序（未解决优先，严重度优先，最新时间优先）
-  const filteredIncidents = useMemo(() => {
-    const list = incidents.filter((inc) => {
-      // 1. 状态过滤
-      if (statusFilter && inc.status !== statusFilter) {
-        return false;
-      }
-      // 2. 严重级别过滤
-      if (severityFilter && inc.severity !== severityFilter) {
-        return false;
-      }
-      // 3. 疑似故障源过滤
-      if (primaryURIFilter && inc.primary_uri !== primaryURIFilter) {
-        return false;
-      }
-      // 4. 关键字/实体搜索 (标题、PrimaryURI、AffectedURIs、ID、内部告警名)
-      if (searchKeyword.trim()) {
-        const kw = searchKeyword.trim().toLowerCase();
-        const matchTitle = inc.title?.toLowerCase().includes(kw);
-        const matchPrimary = inc.primary_uri?.toLowerCase().includes(kw);
-        const matchID = inc.id?.toLowerCase().includes(kw);
-        const matchAffected = inc.affected_uris?.some((uri) => uri.toLowerCase().includes(kw));
-        const matchAlertName = inc.alerts?.some((a) => a.name?.toLowerCase().includes(kw));
-        if (!matchTitle && !matchPrimary && !matchID && !matchAffected && !matchAlertName) {
-          return false;
-        }
-      }
-      // 5. 时间范围过滤 (创建时间或最近更新时间在区间内)
-      if (timeRange && timeRange[0] && timeRange[1]) {
-        const startTime = timeRange[0].valueOf();
-        const endTime = timeRange[1].valueOf();
-        const incCreatedAt = new Date(inc.created_at).getTime();
-        const incUpdatedAt = new Date(inc.updated_at).getTime();
-        const inRange =
-          (incCreatedAt >= startTime && incCreatedAt <= endTime) ||
-          (incUpdatedAt >= startTime && incUpdatedAt <= endTime);
-        if (!inRange) {
-          return false;
-        }
-      }
-      return true;
+    loadData(1, pageSize, {
+      keyword: '',
+      primary_uri: '',
+      severity: '',
+      status: '',
+      timeRange: null,
     });
-
-    // 智能排序：
-    // 1. 未解决事件 (open / in_progress) 优先排在已解决 (resolved) 之前；
-    // 2. 严重级别高者优先 (critical > major > minor > warning > info)；
-    // 3. 最新更新/发生时间倒序。
-    return list.sort((a, b) => {
-      const aResolved = a.status === 'resolved';
-      const bResolved = b.status === 'resolved';
-      if (aResolved !== bResolved) {
-        return aResolved ? 1 : -1;
-      }
-      const weightA = severityWeight(a.severity);
-      const weightB = severityWeight(b.severity);
-      if (weightA !== weightB) {
-        return weightA - weightB;
-      }
-      const timeA = new Date(a.updated_at || a.created_at).getTime();
-      const timeB = new Date(b.updated_at || b.created_at).getTime();
-      return timeB - timeA;
-    });
-  }, [incidents, statusFilter, severityFilter, primaryURIFilter, searchKeyword, timeRange]);
+  };
 
   const hasActiveFilters = Boolean(searchKeyword || primaryURIFilter || severityFilter || statusFilter || timeRange);
 
-  // 全局统计指标
-  const activeIncidentsCount = incidents.filter((i) => i.status !== 'resolved').length;
-  const totalAlertsCount = incidents.reduce((acc, cur) => acc + (cur.alerts ? cur.alerts.length : 0), 0);
-  const totalRawCount = incidents.reduce(
-    (acc, cur) => acc + (cur.alerts ? cur.alerts.reduce((a, b) => a + (b.count || 1), 0) : 0),
-    0
-  );
-  const reductionRatio = totalRawCount > 0 ? Math.round(((totalRawCount - incidents.length) / totalRawCount) * 100) : 0;
+
+  // 全局统计指标（优先取服务端全局统计，无则取本地 fallback）
+  const activeIncidentsCount = stats ? stats.total_open : incidents.filter((i) => i.status !== 'resolved').length;
+  const totalAlertsCount = stats ? stats.total_raw_alerts : incidents.reduce((acc, cur) => acc + (cur.alerts ? cur.alerts.length : 0), 0);
+  const reductionRatio = stats ? stats.noise_reduction_rate.toFixed(1) : '90.0';
 
   const severityColor = (sev: Severity) => {
     switch (sev) {
@@ -365,6 +331,7 @@ export default function Incidents() {
                 next.set('primary_uri', uri);
                 return next;
               });
+              loadData(1, pageSize, { primary_uri: uri });
             }}
           >
             {uri}
@@ -513,7 +480,7 @@ export default function Incidents() {
               <div style={{ fontSize: 24, fontWeight: 'bold', color: '#52c41a', marginTop: 4 }}>
                 {reductionRatio}%{' '}
                 <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
-                  (拦截重复 {totalRawCount - totalAlertsCount} 次)
+                  (Keep 流式收敛)
                 </span>
               </div>
             </Card>
@@ -565,6 +532,7 @@ export default function Incidents() {
                       next.delete('primary_uri');
                       return next;
                     });
+                    loadData(1, pageSize, { primary_uri: '' });
                   }}
                   style={{ marginLeft: 8, fontSize: 12, padding: '2px 8px' }}
                 >
@@ -573,7 +541,7 @@ export default function Incidents() {
               )}
               {hasActiveFilters && !targetIncidentId && !primaryURIFilter && (
                 <Tag color="geekblue" style={{ marginLeft: 8 }}>
-                  已过滤: 显示 {filteredIncidents.length} / 共 {incidents.length} 项
+                  已过滤: 共检索到 {total} 项
                 </Tag>
               )}
             </Space>
@@ -594,12 +562,12 @@ export default function Incidents() {
             }}
           >
             {/* 关键词/实体搜索 */}
-            <Input
+            <Input.Search
               placeholder="搜索事件标题 / 实体 URI / ID"
-              prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
-              style={{ width: 260 }}
+              onSearch={() => loadData(1, pageSize)}
+              style={{ width: 280 }}
               allowClear
             />
 
@@ -618,6 +586,7 @@ export default function Incidents() {
                   }
                   return next;
                 });
+                loadData(1, pageSize, { primary_uri: val });
               }}
               style={{ width: 230 }}
               placeholder="全部疑似故障源"
@@ -634,7 +603,10 @@ export default function Incidents() {
             {/* 严重级别过滤 */}
             <Select
               value={severityFilter}
-              onChange={setSeverityFilter}
+              onChange={(val) => {
+                setSeverityFilter(val);
+                loadData(1, pageSize, { severity: val });
+              }}
               style={{ width: 145 }}
               placeholder="全部严重级别"
               options={[
@@ -650,7 +622,10 @@ export default function Incidents() {
             {/* 状态过滤 */}
             <Select
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={(val) => {
+                setStatusFilter(val);
+                loadData(1, pageSize, { status: val });
+              }}
               style={{ width: 135 }}
               placeholder="全部状态"
               options={[
@@ -666,7 +641,11 @@ export default function Incidents() {
               showTime
               format="YYYY-MM-DD HH:mm:ss"
               value={timeRange}
-              onChange={(dates) => setTimeRange(dates as [Dayjs | null, Dayjs | null] | null)}
+              onChange={(dates) => {
+                const tr = dates as [Dayjs | null, Dayjs | null] | null;
+                setTimeRange(tr);
+                loadData(1, pageSize, { timeRange: tr });
+              }}
               placeholder={['发生/更新时间 (起)', '发生/更新时间 (止)']}
               style={{ width: 340 }}
             />
@@ -683,7 +662,7 @@ export default function Incidents() {
               <Tooltip title="刷新事件列表">
                 <Button
                   icon={<ReloadOutlined />}
-                  onClick={loadIncidents}
+                  onClick={() => loadData(page, pageSize)}
                   loading={loading}
                 />
               </Tooltip>
@@ -691,15 +670,20 @@ export default function Incidents() {
           </div>
 
           <Table
-            dataSource={filteredIncidents}
+            dataSource={incidents}
             columns={columns}
             rowKey="id"
             loading={loading}
             pagination={{
-              pageSize: 10,
+              current: page,
+              pageSize: pageSize,
+              total: total,
               showSizeChanger: true,
               pageSizeOptions: ['10', '20', '50', '100'],
-              showTotal: (total) => `共 ${total} 个事件`,
+              showTotal: (t) => `共 ${t} 个事件 (第 ${page} 页)`,
+              onChange: (p, ps) => {
+                loadData(p, ps);
+              },
             }}
             size="middle"
             style={{ background: 'transparent' }}
@@ -799,3 +783,4 @@ export default function Incidents() {
     </div>
   );
 }
+

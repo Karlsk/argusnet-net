@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,9 +22,11 @@ type AlertRepository interface {
 	SaveIncidentsBatch(ctx context.Context, incidents []*alert.Incident) error
 	GetIncident(ctx context.Context, id string) (*alert.Incident, error)
 	ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error)
+	ListIncidentsPaged(ctx context.Context, query alert.IncidentQueryParams) (*alert.IncidentPageResult, error)
 	GetIncidentStats(ctx context.Context) (*alert.IncidentStats, error)
 	ResolveIncident(ctx context.Context, id string) error
 	DeleteIncident(ctx context.Context, id string) error
+
 
 	// 规则专表接口
 	ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error)
@@ -250,49 +253,87 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 	return &inc, nil
 }
 
-// ListIncidents 查询事件列表。
-func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
-	if limit <= 0 {
-		limit = 50
+// ListIncidentsPaged 分页与多维过滤查询事件列表。
+func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.IncidentQueryParams) (*alert.IncidentPageResult, error) {
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	offset := (page - 1) * pageSize
+
+	var whereClauses []string
+	var args []any
+	argIdx := 1
+
+	if query.Status != "" {
+		whereClauses = append(whereClauses, fmt.Sprintf("status = $%d", argIdx))
+		args = append(args, string(query.Status))
+		argIdx++
+	}
+	if query.Severity != "" {
+		whereClauses = append(whereClauses, fmt.Sprintf("severity = $%d", argIdx))
+		args = append(args, string(query.Severity))
+		argIdx++
+	}
+	if query.PrimaryURI != "" {
+		whereClauses = append(whereClauses, fmt.Sprintf("primary_uri = $%d", argIdx))
+		args = append(args, query.PrimaryURI)
+		argIdx++
+	}
+	if query.Keyword != "" {
+		kwPattern := "%" + strings.TrimSpace(query.Keyword) + "%"
+		whereClauses = append(whereClauses, fmt.Sprintf("(title ILIKE $%d OR primary_uri ILIKE $%d OR id ILIKE $%d)", argIdx, argIdx, argIdx))
+		args = append(args, kwPattern)
+		argIdx++
+	}
+	if query.StartTime != nil {
+		whereClauses = append(whereClauses, fmt.Sprintf("created_at >= $%d", argIdx))
+		args = append(args, *query.StartTime)
+		argIdx++
+	}
+	if query.EndTime != nil {
+		whereClauses = append(whereClauses, fmt.Sprintf("created_at <= $%d", argIdx))
+		args = append(args, *query.EndTime)
+		argIdx++
 	}
 
-	var querySQL string
-	var rows pgx.Rows
-	var err error
-
-	if status != "" {
-		querySQL = `
-			SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
-			FROM incidents
-			WHERE status = $1
-			ORDER BY 
-				CASE severity 
-					WHEN 'critical' THEN 1
-					WHEN 'warning'  THEN 2
-					WHEN 'info'     THEN 3
-					ELSE 4
-				END ASC,
-				updated_at DESC
-			LIMIT $2
-		`
-		rows, err = r.pool.Query(ctx, querySQL, status, limit)
-	} else {
-		querySQL = `
-			SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
-			FROM incidents
-			ORDER BY 
-				CASE WHEN status = 'resolved' THEN 1 ELSE 0 END ASC,
-				CASE severity 
-					WHEN 'critical' THEN 1
-					WHEN 'warning'  THEN 2
-					WHEN 'info'     THEN 3
-					ELSE 4
-				END ASC,
-				updated_at DESC
-			LIMIT $1
-		`
-		rows, err = r.pool.Query(ctx, querySQL, limit)
+	whereSQL := ""
+	if len(whereClauses) > 0 {
+		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
+
+	// 1. 查询总数
+	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM incidents %s", whereSQL)
+	var total int
+	if err := r.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("count incidents: %w", err)
+	}
+
+	// 2. 查询当前页记录
+	querySQL := fmt.Sprintf(`
+		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
+		FROM incidents
+		%s
+		ORDER BY 
+			CASE WHEN status = 'resolved' THEN 1 ELSE 0 END ASC,
+			CASE severity 
+				WHEN 'critical' THEN 1
+				WHEN 'major'    THEN 2
+				WHEN 'minor'    THEN 3
+				WHEN 'warning'  THEN 4
+				WHEN 'info'     THEN 5
+				ELSE 6
+			END ASC,
+			updated_at DESC
+		LIMIT $%d OFFSET $%d
+	`, whereSQL, argIdx, argIdx+1)
+
+	queryArgs := append(args, pageSize, offset)
+	rows, err := r.pool.Query(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}
@@ -395,7 +436,29 @@ func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status
 		}
 	}
 
-	return incidents, nil
+	if incidents == nil {
+		incidents = []*alert.Incident{}
+	}
+
+	return &alert.IncidentPageResult{
+		Items:    incidents,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+// ListIncidents 查询事件列表。
+func (r *PGAlertRepository) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
+	res, err := r.ListIncidentsPaged(ctx, alert.IncidentQueryParams{
+		Page:     1,
+		PageSize: limit,
+		Status:   alert.IncidentStatus(status),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
 }
 
 // GetIncidentStats 查询未关闭事件的宏观统计与告警收敛降噪比。
@@ -842,47 +905,118 @@ func (m *MemAlertRepository) GetIncident(ctx context.Context, id string) (*alert
 	return inc, nil
 }
 
-func (m *MemAlertRepository) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
+func (m *MemAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.IncidentQueryParams) (*alert.IncidentPageResult, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	var result []*alert.Incident
-	for _, inc := range m.incidents {
-		if status != "" && string(inc.Status) != status {
-			continue
-		}
-		result = append(result, inc)
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
 	}
 
 	severityWeight := func(s alert.Severity) int {
 		switch s {
 		case alert.SeverityCritical:
 			return 1
-		case alert.SeverityWarning:
+		case alert.SeverityMajor:
 			return 2
-		case alert.SeverityInfo:
+		case alert.SeverityMinor:
 			return 3
-		default:
+		case alert.SeverityWarning:
 			return 4
+		case alert.SeverityInfo:
+			return 5
+		default:
+			return 6
 		}
 	}
 
-	sort.Slice(result, func(i, j int) bool {
-		iResolved := result[i].Status == alert.IncidentStatusResolved
-		jResolved := result[j].Status == alert.IncidentStatusResolved
+	kw := strings.ToLower(strings.TrimSpace(query.Keyword))
+
+	var filtered []*alert.Incident
+	for _, inc := range m.incidents {
+		if query.Status != "" && inc.Status != query.Status {
+			continue
+		}
+		if query.Severity != "" && inc.Severity != query.Severity {
+			continue
+		}
+		if query.PrimaryURI != "" && inc.PrimaryURI != query.PrimaryURI {
+			continue
+		}
+		if query.StartTime != nil && inc.CreatedAt.Before(*query.StartTime) {
+			continue
+		}
+		if query.EndTime != nil && inc.CreatedAt.After(*query.EndTime) {
+			continue
+		}
+		if kw != "" {
+			matchTitle := strings.Contains(strings.ToLower(inc.Title), kw)
+			matchURI := strings.Contains(strings.ToLower(inc.PrimaryURI), kw)
+			matchID := strings.Contains(strings.ToLower(inc.ID), kw)
+			matchAffected := false
+			for _, uri := range inc.AffectedURIs {
+				if strings.Contains(strings.ToLower(uri), kw) {
+					matchAffected = true
+					break
+				}
+			}
+			if !matchTitle && !matchURI && !matchID && !matchAffected {
+				continue
+			}
+		}
+		filtered = append(filtered, inc)
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		iResolved := filtered[i].Status == alert.IncidentStatusResolved
+		jResolved := filtered[j].Status == alert.IncidentStatusResolved
 		if iResolved != jResolved {
 			return !iResolved // 未解决的排在前面
 		}
-		if result[i].Severity != result[j].Severity {
-			return severityWeight(result[i].Severity) < severityWeight(result[j].Severity)
+		if filtered[i].Severity != filtered[j].Severity {
+			return severityWeight(filtered[i].Severity) < severityWeight(filtered[j].Severity)
 		}
-		return result[i].UpdatedAt.After(result[j].UpdatedAt)
+		return filtered[i].UpdatedAt.After(filtered[j].UpdatedAt)
 	})
 
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
+	total := len(filtered)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
 	}
-	return result, nil
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+
+	items := filtered[start:end]
+	if items == nil {
+		items = []*alert.Incident{}
+	}
+
+	return &alert.IncidentPageResult{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+func (m *MemAlertRepository) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
+	res, err := m.ListIncidentsPaged(ctx, alert.IncidentQueryParams{
+		Page:     1,
+		PageSize: limit,
+		Status:   alert.IncidentStatus(status),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
 }
 
 func (m *MemAlertRepository) GetIncidentStats(_ context.Context) (*alert.IncidentStats, error) {

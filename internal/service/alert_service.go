@@ -82,15 +82,28 @@ func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert
 	return incidents, nil
 }
 
-// ListIncidents 查询聚合事件列表（优先从 Repo 读取完整历史）。
-func (s *AlertService) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
+// ListIncidentsPaged 分页与多维过滤查询聚合事件列表（优先从 Repo 读取完整历史）。
+func (s *AlertService) ListIncidentsPaged(ctx context.Context, query alert.IncidentQueryParams) (*alert.IncidentPageResult, error) {
 	// 优先从持久化数据库读取
-	incidents, err := s.repo.ListIncidents(ctx, limit, status)
-	if err == nil && len(incidents) > 0 {
-		return incidents, nil
+	res, err := s.repo.ListIncidentsPaged(ctx, query)
+	if err == nil && (res.Total > 0 || len(res.Items) > 0) {
+		return res, nil
 	}
 	// Fallback 到内存
-	return s.aggregator.ListIncidents(limit, status), nil
+	return s.aggregator.ListIncidentsPaged(query), nil
+}
+
+// ListIncidents 查询聚合事件列表（兼容旧接口）。
+func (s *AlertService) ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error) {
+	res, err := s.ListIncidentsPaged(ctx, alert.IncidentQueryParams{
+		Page:     1,
+		PageSize: limit,
+		Status:   alert.IncidentStatus(status),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
 }
 
 // GetIncidentStats 获取未关闭事件宏观统计与收敛降噪指标。
@@ -104,7 +117,12 @@ func (s *AlertService) GetIncidentStats(ctx context.Context) (*alert.IncidentSta
 	return s.aggregator.GetStats(), nil
 }
 
-// ListAlerts 查询所有已归一化告警流（Alerts Feed）。
+// ListAlertsPaged 分页与多维检索查询所有已归一化告警流（Alerts Feed）。
+func (s *AlertService) ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error) {
+	return s.aggregator.ListAlertsPaged(query), nil
+}
+
+// ListAlerts 查询所有已归一化告警流（兼容旧包装器）。
 func (s *AlertService) ListAlerts(ctx context.Context, limit int, severity, providerID, keyword string) ([]*alert.NormalizedAlert, error) {
 	return s.aggregator.ListAlerts(limit, severity, providerID, keyword), nil
 }

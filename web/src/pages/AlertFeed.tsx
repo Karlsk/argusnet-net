@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Card,
   Table,
@@ -29,13 +29,13 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
-  fetchAlertsFeed,
-  fetchIncidents,
+  fetchAlertsFeedPaged,
   type NormalizedAlert,
   type Severity,
-  type Incident,
+  type AlertQueryParams,
 } from '../api/alert';
 import { fetchProviders, type DataProvider } from '../api/provider';
+import { useLocalStorage } from '../hooks/useLocalStorage';
 
 const { Text } = Typography;
 
@@ -56,7 +56,9 @@ function formatDateTime(dateStr?: string): string {
 export default function AlertFeed() {
   const navigate = useNavigate();
   const [alerts, setAlerts] = useState<NormalizedAlert[]>([]);
-  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [total, setTotal] = useState<number>(0);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(15);
   const [providers, setProviders] = useState<DataProvider[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -66,20 +68,49 @@ export default function AlertFeed() {
   const [providerFilter, setProviderFilter] = useState('');
   const [flappingOnly, setFlappingOnly] = useState(false);
 
-  // 自动刷新 (毫秒, 0 表示关闭)
-  const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(10000);
+  // 自动刷新 (毫秒, 0 表示关闭，持久化到 localStorage)
+  const [autoRefreshInterval, setAutoRefreshInterval] = useLocalStorage<number>(
+    'alert_feed_auto_refresh_interval',
+    10000
+  );
   const timerRef = useRef<any>(null);
 
-  const loadData = async (showLoading = true) => {
+  const loadData = useCallback(async (
+    targetPage = page,
+    targetPageSize = pageSize,
+    showLoading = true,
+    overrideFilters?: {
+      keyword?: string;
+      severity?: string;
+      provider?: string;
+      flapping?: boolean;
+    }
+  ) => {
     if (showLoading) setLoading(true);
     try {
-      const [feedData, incData, provData] = await Promise.all([
-        fetchAlertsFeed({ limit: 300 }),
-        fetchIncidents(100).catch(() => []),
+      const kw = overrideFilters && 'keyword' in overrideFilters ? overrideFilters.keyword : searchKeyword;
+      const sev = overrideFilters && 'severity' in overrideFilters ? overrideFilters.severity : severityFilter;
+      const prov = overrideFilters && 'provider' in overrideFilters ? overrideFilters.provider : providerFilter;
+      const flap = overrideFilters && 'flapping' in overrideFilters ? overrideFilters.flapping : flappingOnly;
+
+      const params: AlertQueryParams = {
+        page: targetPage,
+        page_size: targetPageSize,
+        severity: sev || undefined,
+        provider_id: prov || undefined,
+        keyword: kw ? kw.trim() : undefined,
+        flapping_only: flap || undefined,
+      };
+
+      const [pagedRes, provData] = await Promise.all([
+        fetchAlertsFeedPaged(params),
         fetchProviders().catch(() => []),
       ]);
-      setAlerts(feedData || []);
-      setIncidents(incData || []);
+
+      setAlerts(pagedRes.items || []);
+      setTotal(pagedRes.total || 0);
+      setPage(pagedRes.page || targetPage);
+      setPageSize(pagedRes.page_size || targetPageSize);
       setProviders(provData || []);
     } catch (err) {
       if (showLoading) {
@@ -88,10 +119,10 @@ export default function AlertFeed() {
     } finally {
       if (showLoading) setLoading(false);
     }
-  };
+  }, [page, pageSize, searchKeyword, severityFilter, providerFilter, flappingOnly]);
 
   useEffect(() => {
-    loadData(true);
+    loadData(1, pageSize, true);
   }, []);
 
   // 自动轮询
@@ -102,26 +133,13 @@ export default function AlertFeed() {
     }
     if (autoRefreshInterval > 0) {
       timerRef.current = setInterval(() => {
-        loadData(false);
+        loadData(page, pageSize, false);
       }, autoRefreshInterval);
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [autoRefreshInterval]);
-
-  // 根据 fingerprint 匹配关联的 Incident
-  const alertToIncidentMap = useMemo(() => {
-    const map = new Map<string, Incident>();
-    for (const inc of incidents) {
-      for (const a of inc.alerts || []) {
-        if (a.fingerprint) {
-          map.set(a.fingerprint, inc);
-        }
-      }
-    }
-    return map;
-  }, [incidents]);
+  }, [autoRefreshInterval, loadData, page, pageSize]);
 
   // 提取动态 Provider 选项列表（优先 provider_name）
   const providerOptions = useMemo(() => {
@@ -135,41 +153,14 @@ export default function AlertFeed() {
         map.set(name, name);
       }
     }
-    return Array.from(map.entries()).map(([val, label]) => ({
-      label,
-      value: val,
-    }));
+    return [
+      { label: '全部数据源 Provider', value: '' },
+      ...Array.from(map.entries()).map(([val, label]) => ({
+        label,
+        value: val,
+      })),
+    ];
   }, [providers, alerts]);
-
-  // 本地多维筛选
-  const filteredAlerts = useMemo(() => {
-    return alerts.filter((a) => {
-      if (severityFilter && a.severity !== severityFilter) {
-        return false;
-      }
-      if (providerFilter) {
-        const pMatch =
-          a.provider_name?.toLowerCase() === providerFilter.toLowerCase() ||
-          a.provider_id?.toLowerCase() === providerFilter.toLowerCase();
-        if (!pMatch) return false;
-      }
-      if (flappingOnly && (!a.flap_count || a.flap_count <= 0)) {
-        return false;
-      }
-      if (searchKeyword.trim()) {
-        const kw = searchKeyword.trim().toLowerCase();
-        const matchName = a.name?.toLowerCase().includes(kw);
-        const matchURI = a.entity_uri?.toLowerCase().includes(kw);
-        const matchFP = a.fingerprint?.toLowerCase().includes(kw);
-        const matchDesc = a.description?.toLowerCase().includes(kw);
-        const matchLabels = a.labels && Object.entries(a.labels).some(([k, v]) => `${k}:${v}`.toLowerCase().includes(kw));
-        if (!matchName && !matchURI && !matchFP && !matchDesc && !matchLabels) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [alerts, severityFilter, providerFilter, flappingOnly, searchKeyword]);
 
   const hasActiveFilters = Boolean(searchKeyword || severityFilter || providerFilter || flappingOnly);
 
@@ -177,8 +168,17 @@ export default function AlertFeed() {
   const criticalCount = alerts.filter((a) => a.severity === 'critical').length;
   const majorCount = alerts.filter((a) => a.severity === 'major').length;
   const flappingCount = alerts.filter((a) => a.flap_count && a.flap_count > 0).length;
-  const totalCount = alerts.length;
-  const rawSumCount = alerts.reduce((acc, cur) => acc + (cur.count || 1), 0);
+  const rawSumCount = alerts.reduce((sum, a) => sum + (a.count || 1), 0);
+  const totalCount = total;
+  const incidentCount = useMemo(() => {
+    const incSet = new Set<string>();
+    for (const a of alerts) {
+      if (a.incident_id) {
+        incSet.add(a.incident_id);
+      }
+    }
+    return incSet.size;
+  }, [alerts]);
 
   const severityColor = (sev: Severity) => {
     switch (sev) {
@@ -311,18 +311,17 @@ export default function AlertFeed() {
       key: 'incident',
       width: 200,
       render: (_: any, a: NormalizedAlert) => {
-        const matchedInc = alertToIncidentMap.get(a.fingerprint);
-        if (matchedInc) {
+        if (a.incident_id) {
           return (
-            <Tooltip title={`点击跳转并定位事件: ${matchedInc.title || matchedInc.id}`}>
+            <Tooltip title={`点击跳转并定位事件: ${a.incident_title || a.incident_id}`}>
               <Button
                 type="link"
                 size="small"
                 icon={<FireOutlined style={{ color: '#ff4d4f' }} />}
                 style={{ padding: 0, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}
-                onClick={() => navigate(`/incidents?id=${encodeURIComponent(matchedInc.id)}`)}
+                onClick={() => navigate(`/incidents?id=${encodeURIComponent(a.incident_id!)}`)}
               >
-                <span>{matchedInc.id.substring(0, 8)}...</span>
+                <span>{a.incident_id.substring(0, 8)}...</span>
                 <RightOutlined style={{ fontSize: 10 }} />
               </Button>
             </Tooltip>
@@ -386,7 +385,7 @@ export default function AlertFeed() {
             </div>
             <Button
               icon={<ReloadOutlined spin={loading} />}
-              onClick={() => loadData(true)}
+              onClick={() => loadData(page, pageSize, true)}
               loading={loading}
             >
               刷新
@@ -465,7 +464,7 @@ export default function AlertFeed() {
             >
               <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>已关联聚合事件 (Incidents)</div>
               <div style={{ fontSize: 24, fontWeight: 'bold', color: '#52c41a', marginTop: 4 }}>
-                {incidents.length}{' '}
+                {incidentCount}{' '}
                 <span style={{ fontSize: 13, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
                   个活跃故障群
                 </span>
@@ -484,7 +483,7 @@ export default function AlertFeed() {
               <span style={{ color: 'var(--text-primary)' }}>实时告警流大盘</span>
               {hasActiveFilters && (
                 <Tag color="geekblue" style={{ marginLeft: 8 }}>
-                  已过滤: 显示 {filteredAlerts.length} / 共 {alerts.length} 条
+                  已过滤: 共检索到 {total} 条
                 </Tag>
               )}
             </Space>
@@ -505,37 +504,46 @@ export default function AlertFeed() {
             }}
           >
             {/* 关键词/实体搜索 */}
-            <Input
+            <Input.Search
               placeholder="搜索告警名称 / 实体 URI / 指纹 / 描述"
-              prefix={<SearchOutlined style={{ color: 'var(--text-secondary)' }} />}
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
+              onSearch={() => loadData(1, pageSize, true)}
               style={{ width: 280 }}
               allowClear
             />
 
             {/* 严重级别过滤 */}
             <Select
-              placeholder="告警严重级"
+              placeholder="全部严重级别"
               value={severityFilter || undefined}
-              onChange={(val) => setSeverityFilter(val || '')}
-              style={{ width: 130 }}
+              onChange={(val) => {
+                const s = val || '';
+                setSeverityFilter(s);
+                loadData(1, pageSize, true, { severity: s });
+              }}
+              style={{ width: 140 }}
               allowClear
               options={[
-                { label: 'CRITICAL', value: 'critical' },
-                { label: 'MAJOR', value: 'major' },
-                { label: 'MINOR', value: 'minor' },
-                { label: 'WARNING', value: 'warning' },
-                { label: 'INFO', value: 'info' },
+                { label: '全部严重级别', value: '' },
+                { label: '🔴 CRITICAL', value: 'critical' },
+                { label: '🟠 MAJOR', value: 'major' },
+                { label: '🟡 MINOR', value: 'minor' },
+                { label: '🔵 WARNING', value: 'warning' },
+                { label: '⚪ INFO', value: 'info' },
               ]}
             />
 
             {/* 数据源 Provider 过滤 */}
             <Select
-              placeholder="数据源 Provider"
+              placeholder="全部数据源 Provider"
               value={providerFilter || undefined}
-              onChange={(val) => setProviderFilter(val || '')}
-              style={{ width: 200 }}
+              onChange={(val) => {
+                const p = val || '';
+                setProviderFilter(p);
+                loadData(1, pageSize, true, { provider: p });
+              }}
+              style={{ width: 220 }}
               allowClear
               options={providerOptions}
             />
@@ -544,7 +552,10 @@ export default function AlertFeed() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Switch
                 checked={flappingOnly}
-                onChange={(checked) => setFlappingOnly(checked)}
+                onChange={(checked) => {
+                  setFlappingOnly(checked);
+                  loadData(1, pageSize, true, { flapping: checked });
+                }}
                 size="small"
               />
               <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>仅看震荡 Flapping</span>
@@ -559,24 +570,46 @@ export default function AlertFeed() {
                   setSeverityFilter('');
                   setProviderFilter('');
                   setFlappingOnly(false);
+                  loadData(1, pageSize, true, {
+                    keyword: '',
+                    severity: '',
+                    provider: '',
+                    flapping: false,
+                  });
                 }}
               >
                 重置
               </Button>
             )}
+
+            {/* 靠右对齐的纯图标刷新按钮 */}
+            <div style={{ marginLeft: 'auto' }}>
+              <Tooltip title="刷新告警流">
+                <Button
+                  icon={<ReloadOutlined />}
+                  onClick={() => loadData(page, pageSize, true)}
+                  loading={loading}
+                />
+              </Tooltip>
+            </div>
           </div>
 
           {/* 表格 */}
           <Table
-            dataSource={filteredAlerts}
+            dataSource={alerts}
             columns={columns}
             rowKey="fingerprint"
             loading={loading}
             pagination={{
-              pageSize: 15,
+              current: page,
+              pageSize: pageSize,
+              total: total,
               showSizeChanger: true,
               pageSizeOptions: ['15', '30', '50', '100'],
-              showTotal: (total) => `共 ${total} 条告警流`,
+              showTotal: (t) => `共 ${t} 条告警流 (第 ${page} 页)`,
+              onChange: (p, ps) => {
+                loadData(p, ps, true);
+              },
             }}
             size="middle"
             style={{ background: 'transparent' }}

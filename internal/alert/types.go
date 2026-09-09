@@ -53,9 +53,11 @@ type NormalizedAlert struct {
 	StartedAt    time.Time         `json:"started_at"`             // 首次发生时间
 	LastSeenAt   time.Time         `json:"last_seen_at"`           // 最近一次收到时间
 	Count        int               `json:"count"`                  // 窗口期内重复触发次数
-	FlapCount    int               `json:"flap_count"`             // 状态翻转/震荡频次
-	Labels       map[string]string `json:"labels"`                 // 归一化标签集
-	Description  string            `json:"description"`            // 描述
+	FlapCount     int               `json:"flap_count"`              // 状态翻转/震荡频次
+	Labels        map[string]string `json:"labels"`                  // 归一化标签集
+	Description   string            `json:"description"`             // 描述
+	IncidentID    string            `json:"incident_id,omitempty"`    // 所属聚合事件 ID (如已聚合收敛)
+	IncidentTitle string            `json:"incident_title,omitempty"` // 所属聚合事件摘要 (如已聚合收敛)
 }
 
 // FilterRule 告警前置过滤与静默丢弃规则 (第 0 阶段)
@@ -178,4 +180,46 @@ type IncidentStats struct {
 	TotalRawAlerts     int     `json:"total_raw_alerts"`      // 关联收敛的原始/归一化告警总数
 	NoiseReductionRate float64 `json:"noise_reduction_rate"`  // 告警收敛降噪百分比 (0.0 ~ 100.0)
 }
+
+// IncidentQueryParams 事件列表分页与多维检索查询参数
+type IncidentQueryParams struct {
+	Page       int            `json:"page"`                 // 当前页码 (从 1 开始)
+	PageSize   int            `json:"page_size"`            // 每页大小
+	Status     IncidentStatus `json:"status,omitempty"`     // 状态过滤 (open/analyzing/resolved)
+	Severity   Severity       `json:"severity,omitempty"`   // 严重级别过滤 (critical/warning/info)
+	PrimaryURI string         `json:"primary_uri,omitempty"` // 首要故障源 URI 过滤
+	Keyword    string         `json:"keyword,omitempty"`    // 关键字全局搜索 (标题、URI、ID)
+	StartTime  *time.Time     `json:"start_time,omitempty"` // 开始时间范围
+	EndTime    *time.Time     `json:"end_time,omitempty"`   // 结束时间范围
+}
+
+// IncidentPageResult 事件分页结果集合
+type IncidentPageResult struct {
+	Items    []*Incident `json:"items"`     // 当前页事件列表
+	Total    int         `json:"total"`     // 符合条件的总记录数
+	Page     int         `json:"page"`      // 当前页码
+	PageSize int         `json:"page_size"` // 每页大小
+}
+
+// AlertQueryParams 告警流分页与多维检索查询参数
+type AlertQueryParams struct {
+	Page         int        `json:"page"`                    // 当前页码 (从 1 开始)
+	PageSize     int        `json:"page_size"`               // 每页大小
+	Severity     Severity   `json:"severity,omitempty"`      // 级别过滤 (critical/major/minor/warning/info)
+	ProviderID   string     `json:"provider_id,omitempty"`   // 来源 Provider ID 或名称过滤
+	Keyword      string     `json:"keyword,omitempty"`       // 搜索关键词 (名称/URI/指纹/描述/标签)
+	FlappingOnly bool       `json:"flapping_only,omitempty"` // 是否只看震荡告警 (flap_count > 0)
+	StartTime    *time.Time `json:"start_time,omitempty"`    // 开始时间范围
+	EndTime      *time.Time `json:"end_time,omitempty"`      // 结束时间范围
+}
+
+// AlertPageResult 告警流分页结果集合
+type AlertPageResult struct {
+	Items    []*NormalizedAlert `json:"items"`     // 当前页告警列表
+	Total    int                `json:"total"`     // 符合条件的总记录数
+	Page     int                `json:"page"`      // 当前页码
+	PageSize int                `json:"page_size"` // 每页大小
+}
+
+
 

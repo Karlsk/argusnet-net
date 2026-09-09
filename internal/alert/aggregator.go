@@ -327,27 +327,117 @@ func (a *AlertAggregator) appendAlertToIncident(inc *Incident, norm *NormalizedA
 	}
 }
 
-// ListIncidents 列出所有聚合事件（支持数量限制与状态过滤）。
-func (a *AlertAggregator) ListIncidents(limit int, status string) []*Incident {
+// ListIncidentsPaged 分页并多维过滤查询聚合事件
+func (a *AlertAggregator) ListIncidentsPaged(query IncidentQueryParams) *IncidentPageResult {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
-	var result []*Incident
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+
+	severityWeight := func(s Severity) int {
+		switch s {
+		case SeverityCritical:
+			return 1
+		case SeverityMajor:
+			return 2
+		case SeverityMinor:
+			return 3
+		case SeverityWarning:
+			return 4
+		case SeverityInfo:
+			return 5
+		default:
+			return 6
+		}
+	}
+
+	kw := strings.ToLower(strings.TrimSpace(query.Keyword))
+
+	var filtered []*Incident
 	for _, inc := range a.incidents {
-		if status != "" && string(inc.Status) != status {
+		if query.Status != "" && inc.Status != query.Status {
 			continue
 		}
-		result = append(result, inc)
+		if query.Severity != "" && inc.Severity != query.Severity {
+			continue
+		}
+		if query.PrimaryURI != "" && inc.PrimaryURI != query.PrimaryURI {
+			continue
+		}
+		if query.StartTime != nil && inc.CreatedAt.Before(*query.StartTime) {
+			continue
+		}
+		if query.EndTime != nil && inc.CreatedAt.After(*query.EndTime) {
+			continue
+		}
+		if kw != "" {
+			matchTitle := strings.Contains(strings.ToLower(inc.Title), kw)
+			matchURI := strings.Contains(strings.ToLower(inc.PrimaryURI), kw)
+			matchID := strings.Contains(strings.ToLower(inc.ID), kw)
+			matchAffected := false
+			for _, uri := range inc.AffectedURIs {
+				if strings.Contains(strings.ToLower(uri), kw) {
+					matchAffected = true
+					break
+				}
+			}
+			if !matchTitle && !matchURI && !matchID && !matchAffected {
+				continue
+			}
+		}
+		filtered = append(filtered, inc)
 	}
 
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].UpdatedAt.After(result[j].UpdatedAt)
+	sort.Slice(filtered, func(i, j int) bool {
+		iResolved := filtered[i].Status == IncidentStatusResolved
+		jResolved := filtered[j].Status == IncidentStatusResolved
+		if iResolved != jResolved {
+			return !iResolved
+		}
+		if filtered[i].Severity != filtered[j].Severity {
+			return severityWeight(filtered[i].Severity) < severityWeight(filtered[j].Severity)
+		}
+		return filtered[i].UpdatedAt.After(filtered[j].UpdatedAt)
 	})
 
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
+	total := len(filtered)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
 	}
-	return result
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+
+	items := filtered[start:end]
+	if items == nil {
+		items = []*Incident{}
+	}
+
+	return &IncidentPageResult{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}
+}
+
+// ListIncidents 列出所有聚合事件（支持数量限制与状态过滤）。
+func (a *AlertAggregator) ListIncidents(limit int, status string) []*Incident {
+	res := a.ListIncidentsPaged(IncidentQueryParams{
+		Page:     1,
+		PageSize: limit,
+		Status:   IncidentStatus(status),
+	})
+	return res.Items
 }
 
 // GetStats 汇总当前内存中所有活跃事件的宏观统计指标与降噪成效。
@@ -396,32 +486,63 @@ func (a *AlertAggregator) GetStats() *IncidentStats {
 	return stats
 }
 
-// ListAlerts 查询所有已归一化告警流（Alerts Feed）。
-func (a *AlertAggregator) ListAlerts(limit int, severity, providerID, keyword string) []*NormalizedAlert {
+// ListAlertsPaged 分页与多维检索查询所有已归一化告警流（Alerts Feed）。
+func (a *AlertAggregator) ListAlertsPaged(query AlertQueryParams) *AlertPageResult {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+
+	// 构建 fingerprint -> (incident_id, incident_title) 映射
+	type incInfo struct {
+		id    string
+		title string
+	}
+	fpToInc := make(map[string]incInfo)
+	for _, inc := range a.incidents {
+		for _, alt := range inc.Alerts {
+			if alt != nil && alt.Fingerprint != "" {
+				fpToInc[alt.Fingerprint] = incInfo{id: inc.ID, title: inc.Title}
+			}
+		}
+	}
 
 	alertMap := make(map[string]*NormalizedAlert)
 	for fp, alt := range a.activeAlerts {
 		if alt != nil {
-			alertMap[fp] = alt
+			cp := *alt
+			if info, ok := fpToInc[fp]; ok {
+				cp.IncidentID = info.id
+				cp.IncidentTitle = info.title
+			}
+			alertMap[fp] = &cp
 		}
 	}
 	for _, inc := range a.incidents {
 		for _, alt := range inc.Alerts {
 			if alt != nil {
 				if existing, ok := alertMap[alt.Fingerprint]; !ok || alt.LastSeenAt.After(existing.LastSeenAt) {
-					alertMap[alt.Fingerprint] = alt
+					cp := *alt
+					cp.IncidentID = inc.ID
+					cp.IncidentTitle = inc.Title
+					alertMap[alt.Fingerprint] = &cp
 				}
 			}
 		}
 	}
 
-	kw := strings.ToLower(strings.TrimSpace(keyword))
-	sev := strings.ToLower(strings.TrimSpace(severity))
-	pid := strings.ToLower(strings.TrimSpace(providerID))
+	kw := strings.ToLower(strings.TrimSpace(query.Keyword))
+	sev := strings.ToLower(strings.TrimSpace(string(query.Severity)))
+	pid := strings.ToLower(strings.TrimSpace(query.ProviderID))
 
-	var result []*NormalizedAlert
+	var filtered []*NormalizedAlert
 	for _, alt := range alertMap {
 		if sev != "" && strings.ToLower(string(alt.Severity)) != sev {
 			continue
@@ -429,26 +550,71 @@ func (a *AlertAggregator) ListAlerts(limit int, severity, providerID, keyword st
 		if pid != "" && strings.ToLower(alt.ProviderID) != pid && strings.ToLower(alt.ProviderName) != pid {
 			continue
 		}
+		if query.FlappingOnly && alt.FlapCount <= 0 {
+			continue
+		}
+		if query.StartTime != nil && alt.LastSeenAt.Before(*query.StartTime) {
+			continue
+		}
+		if query.EndTime != nil && alt.LastSeenAt.After(*query.EndTime) {
+			continue
+		}
 		if kw != "" {
 			matchName := strings.Contains(strings.ToLower(alt.Name), kw)
 			matchURI := strings.Contains(strings.ToLower(alt.EntityURI), kw)
 			matchFP := strings.Contains(strings.ToLower(alt.Fingerprint), kw)
 			matchDesc := strings.Contains(strings.ToLower(alt.Description), kw)
-			if !matchName && !matchURI && !matchFP && !matchDesc {
+			matchLabels := false
+			for k, v := range alt.Labels {
+				if strings.Contains(strings.ToLower(k+":"+v), kw) {
+					matchLabels = true
+					break
+				}
+			}
+			if !matchName && !matchURI && !matchFP && !matchDesc && !matchLabels {
 				continue
 			}
 		}
-		result = append(result, alt)
+		filtered = append(filtered, alt)
 	}
 
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].LastSeenAt.After(result[j].LastSeenAt)
+	sort.Slice(filtered, func(i, j int) bool {
+		return filtered[i].LastSeenAt.After(filtered[j].LastSeenAt)
 	})
 
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
+	total := len(filtered)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
 	}
-	return result
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+
+	items := filtered[start:end]
+	if items == nil {
+		items = []*NormalizedAlert{}
+	}
+
+	return &AlertPageResult{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}
+}
+
+// ListAlerts 查询所有已归一化告警流（兼容旧包装器）。
+func (a *AlertAggregator) ListAlerts(limit int, severity, providerID, keyword string) []*NormalizedAlert {
+	res := a.ListAlertsPaged(AlertQueryParams{
+		Page:       1,
+		PageSize:   limit,
+		Severity:   Severity(severity),
+		ProviderID: providerID,
+		Keyword:    keyword,
+	})
+	return res.Items
 }
 
 // GetIncident 获取单个事件详情。
