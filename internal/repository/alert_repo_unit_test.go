@@ -95,3 +95,58 @@ func TestMemAlertRepository(t *testing.T) {
 	assert.Len(t, savedCfg.ProviderDedupRules, 1)
 	assert.Equal(t, 8, savedCfg.ProviderDedupRules[0].DedupWindowMinutes)
 }
+
+func TestMemAlertRepository_HasRCAFilter(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewMemAlertRepository()
+
+	inc1 := &alert.Incident{
+		ID:           "inc-has-rca",
+		Title:        "故障1 (已分析)",
+		Severity:     alert.SeverityCritical,
+		PrimaryURI:   "device:core-01",
+		Status:       alert.IncidentStatusOpen,
+		HasRCAReport: true,
+		RCAReportCount: 2,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	inc2 := &alert.Incident{
+		ID:           "inc-no-rca",
+		Title:        "故障2 (未分析)",
+		Severity:     alert.SeverityWarning,
+		PrimaryURI:   "device:agg-01",
+		Status:       alert.IncidentStatusOpen,
+		HasRCAReport: false,
+		RCAReportCount: 0,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+
+	require.NoError(t, repo.SaveIncident(ctx, inc1))
+	require.NoError(t, repo.SaveIncident(ctx, inc2))
+
+	// 查全部
+	allRes, err := repo.ListIncidentsPaged(ctx, alert.IncidentQueryParams{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, allRes.Total)
+
+	// 过滤已诊断 has_rca=true
+	hasRCATrue := true
+	analyzedRes, err := repo.ListIncidentsPaged(ctx, alert.IncidentQueryParams{HasRCA: &hasRCATrue})
+	require.NoError(t, err)
+	assert.Equal(t, 1, analyzedRes.Total)
+	assert.Equal(t, "inc-has-rca", analyzedRes.Items[0].ID)
+	assert.True(t, analyzedRes.Items[0].HasRCAReport)
+	assert.Equal(t, 2, analyzedRes.Items[0].RCAReportCount)
+
+	// 过滤未诊断 has_rca=false
+	hasRCAFalse := false
+	notAnalyzedRes, err := repo.ListIncidentsPaged(ctx, alert.IncidentQueryParams{HasRCA: &hasRCAFalse})
+	require.NoError(t, err)
+	assert.Equal(t, 1, notAnalyzedRes.Total)
+	assert.Equal(t, "inc-no-rca", notAnalyzedRes.Items[0].ID)
+	assert.False(t, notAnalyzedRes.Items[0].HasRCAReport)
+	assert.Equal(t, 0, notAnalyzedRes.Items[0].RCAReportCount)
+}
+

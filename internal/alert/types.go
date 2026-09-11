@@ -178,6 +178,8 @@ type Incident struct {
 	WindowStart  time.Time          `json:"window_start"`           // 聚合窗口起始时间
 	WindowEnd    time.Time          `json:"window_end"`             // 聚合窗口结束时间
 	Status       IncidentStatus     `json:"status"`                 // open / analyzing / resolved
+	HasRCAReport bool               `json:"has_rca_report"`         // 是否已有 RCA 排障诊断报告
+	RCAReportCount int              `json:"rca_report_count"`       // 关联的 RCA 排障报告总数
 }
 
 // IncidentStats 聚合事件宏观统计指标
@@ -201,6 +203,7 @@ type IncidentQueryParams struct {
 	Keyword    string         `json:"keyword,omitempty"`    // 关键字全局搜索 (标题、URI、ID)
 	StartTime  *time.Time     `json:"start_time,omitempty"` // 开始时间范围
 	EndTime    *time.Time     `json:"end_time,omitempty"`   // 结束时间范围
+	HasRCA     *bool          `json:"has_rca,omitempty"`    // 是否已有 RCA 排障诊断报告过滤 (true: 已诊断, false: 待诊断)
 }
 
 // IncidentPageResult 事件分页结果集合

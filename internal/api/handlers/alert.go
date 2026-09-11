@@ -193,6 +193,12 @@ func (h *AlertHandler) ListIncidents(c *gin.Context) {
 		}
 	}
 
+	if rcaStr := c.Query("has_rca"); rcaStr != "" {
+		if b, err := strconv.ParseBool(rcaStr); err == nil {
+			query.HasRCA = &b
+		}
+	}
+
 	result, err := h.alertSvc.ListIncidentsPaged(c.Request.Context(), query)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())

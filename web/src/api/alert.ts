@@ -52,6 +52,8 @@ export interface Incident {
   window_start: string;
   window_end: string;
   status: IncidentStatus;
+  has_rca_report?: boolean;
+  rca_report_count?: number;
 }
 
 export interface FilterRule {
@@ -128,6 +130,7 @@ export interface IncidentQueryParams {
   keyword?: string;
   start_time?: string;
   end_time?: string;
+  has_rca?: boolean;
 }
 
 export interface IncidentPageResult {

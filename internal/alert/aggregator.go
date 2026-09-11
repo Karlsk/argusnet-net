@@ -493,6 +493,14 @@ func (a *AlertAggregator) ListIncidentsPaged(query IncidentQueryParams) *Inciden
 		if query.EndTime != nil && inc.CreatedAt.After(*query.EndTime) {
 			continue
 		}
+		if query.HasRCA != nil {
+			if *query.HasRCA && !inc.HasRCAReport {
+				continue
+			}
+			if !*query.HasRCA && inc.HasRCAReport {
+				continue
+			}
+		}
 		if kw != "" {
 			matchTitle := strings.Contains(strings.ToLower(inc.Title), kw)
 			matchURI := strings.Contains(strings.ToLower(inc.PrimaryURI), kw)

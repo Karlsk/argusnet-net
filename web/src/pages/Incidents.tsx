@@ -28,6 +28,7 @@ import {
   ClockCircleOutlined,
   ClearOutlined,
   DeleteOutlined,
+  FileSearchOutlined,
 } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {
@@ -78,6 +79,7 @@ export default function Incidents() {
   const [primaryURIFilter, setPrimaryURIFilter] = useState<string>(targetPrimaryURI || '');
   const [severityFilter, setSeverityFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [rcaFilter, setRcaFilter] = useState<string>('');
   const [timeRange, setTimeRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
   const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>(targetIncidentId ? [targetIncidentId] : []);
 
@@ -138,6 +140,7 @@ export default function Incidents() {
       primary_uri?: string;
       severity?: string;
       status?: string;
+      rca?: string;
       timeRange?: [Dayjs | null, Dayjs | null] | null;
     }
   ) => {
@@ -147,7 +150,12 @@ export default function Incidents() {
       const pri = overrideFilters && 'primary_uri' in overrideFilters ? overrideFilters.primary_uri : primaryURIFilter;
       const sev = overrideFilters && 'severity' in overrideFilters ? overrideFilters.severity : severityFilter;
       const st = overrideFilters && 'status' in overrideFilters ? overrideFilters.status : statusFilter;
+      const rca = overrideFilters && 'rca' in overrideFilters ? overrideFilters.rca : rcaFilter;
       const tr = overrideFilters && 'timeRange' in overrideFilters ? overrideFilters.timeRange : timeRange;
+
+      let hasRCAVal: boolean | undefined = undefined;
+      if (rca === 'analyzed') hasRCAVal = true;
+      if (rca === 'not_analyzed') hasRCAVal = false;
 
       const params: IncidentQueryParams = {
         page: targetPage,
@@ -158,6 +166,7 @@ export default function Incidents() {
         keyword: kw ? kw.trim() : undefined,
         start_time: tr && tr[0] ? tr[0].toISOString() : undefined,
         end_time: tr && tr[1] ? tr[1].toISOString() : undefined,
+        has_rca: hasRCAVal,
       };
 
       const [pagedRes, statsRes] = await Promise.all([
@@ -177,13 +186,20 @@ export default function Incidents() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, searchKeyword, primaryURIFilter, severityFilter, statusFilter, timeRange]);
+  }, [page, pageSize, searchKeyword, primaryURIFilter, severityFilter, statusFilter, rcaFilter, timeRange]);
 
   useEffect(() => {
     loadData(1, pageSize);
   }, []);
 
   const handleOpenRCA = async (inc: Incident) => {
+    // 若已知已有排障报告，直接进入 RCA 抽屉展示诊断报告
+    if (inc.has_rca_report) {
+      setSelectedIncident(inc);
+      setRcaOpen(true);
+      return;
+    }
+
     try {
       const history = await fetchRCAReportsList(inc.id);
       if (history && history.length > 0) {
@@ -245,6 +261,7 @@ export default function Incidents() {
     setPrimaryURIFilter('');
     setSeverityFilter('');
     setStatusFilter('');
+    setRcaFilter('');
     setTimeRange(null);
     setExpandedRowKeys([]);
     if (searchParams.get('id') || searchParams.get('primary_uri')) {
@@ -255,11 +272,12 @@ export default function Incidents() {
       primary_uri: '',
       severity: '',
       status: '',
+      rca: '',
       timeRange: null,
     });
   };
 
-  const hasActiveFilters = Boolean(searchKeyword || primaryURIFilter || severityFilter || statusFilter || timeRange);
+  const hasActiveFilters = Boolean(searchKeyword || primaryURIFilter || severityFilter || statusFilter || rcaFilter || timeRange);
 
 
   // 全局统计指标（优先取服务端全局统计，无则取本地 fallback）
@@ -353,14 +371,54 @@ export default function Incidents() {
       ),
     },
     {
-      title: '状态',
-      dataIndex: 'status',
-      key: 'status',
-      width: 110,
-      render: (st: string) => {
-        if (st === 'resolved') return <Tag color="default">RESOLVED</Tag>;
-        if (st === 'analyzing') return <Tag color="processing">ANALYZING</Tag>;
-        return <Tag color="error">OPEN</Tag>;
+      title: '状态 / RCA 诊断',
+      key: 'status_rca',
+      width: 170,
+      render: (_: any, r: Incident) => {
+        const hasRCA = r.has_rca_report;
+        const reportCount = r.rca_report_count || 0;
+        return (
+          <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+            <div>
+              {r.status === 'resolved' && <Tag color="default">RESOLVED</Tag>}
+              {r.status === 'analyzing' && <Tag color="processing">ANALYZING</Tag>}
+              {r.status !== 'resolved' && r.status !== 'analyzing' && <Tag color="error">OPEN</Tag>}
+            </div>
+            <div>
+              {hasRCA ? (
+                <Tooltip title={`已完成根因分析推导，累计生成 ${reportCount} 个排障诊断版本`}>
+                  <Tag
+                    color="cyan"
+                    icon={<CheckCircleOutlined />}
+                    style={{
+                      margin: 0,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      border: '1px solid rgba(19, 194, 194, 0.4)',
+                    }}
+                    onClick={() => handleOpenRCA(r)}
+                  >
+                    已诊断 {reportCount > 0 ? `(${reportCount})` : ''}
+                  </Tag>
+                </Tooltip>
+              ) : (
+                <Tooltip title="尚未进行过 RCA 根因排查">
+                  <Tag
+                    color="warning"
+                    icon={<ClockCircleOutlined />}
+                    style={{
+                      margin: 0,
+                      fontSize: 11,
+                      border: '1px dashed rgba(250, 140, 22, 0.4)',
+                    }}
+                  >
+                    待诊断
+                  </Tag>
+                </Tooltip>
+              )}
+            </div>
+          </Space>
+        );
       },
     },
     {
@@ -377,44 +435,66 @@ export default function Incidents() {
     {
       title: '操作',
       key: 'action',
-      width: 180,
-      render: (_: any, r: Incident) => (
-        <Space size="small">
-          <Button
-            type="primary"
-            size="small"
-            icon={<AimOutlined />}
-            onClick={() => handleOpenRCA(r)}
-            style={{ background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)', borderColor: '#1677ff' }}
-          >
-            RCA 分析
-          </Button>
-          {r.status !== 'resolved' && (
+      width: 190,
+      render: (_: any, r: Incident) => {
+        const hasRCA = r.has_rca_report;
+        return (
+          <Space size="small">
+            {hasRCA ? (
+              <Button
+                type="primary"
+                size="small"
+                icon={<FileSearchOutlined />}
+                onClick={() => handleOpenRCA(r)}
+                style={{
+                  background: 'linear-gradient(135deg, #13c2c2 0%, #52c41a 100%)',
+                  borderColor: '#13c2c2',
+                  boxShadow: '0 2px 4px rgba(19, 194, 194, 0.25)',
+                }}
+              >
+                查看报告
+              </Button>
+            ) : (
+              <Button
+                type="primary"
+                size="small"
+                icon={<AimOutlined />}
+                onClick={() => handleOpenRCA(r)}
+                style={{
+                  background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)',
+                  borderColor: '#1677ff',
+                }}
+              >
+                开始排查
+              </Button>
+            )}
+            {r.status !== 'resolved' && (
+              <Popconfirm
+                title="确定将此聚合事件标记为已解决？"
+                onConfirm={() => handleResolveIncident(r.id)}
+                okText="解决"
+                cancelText="取消"
+              >
+                <Button type="link" size="small" icon={<CheckCircleOutlined />}>
+                  解决
+                </Button>
+              </Popconfirm>
+            )}
             <Popconfirm
-              title="确定将此聚合事件标记为已解决？"
-              onConfirm={() => handleResolveIncident(r.id)}
-              okText="解决"
+              title="确定物理删除此聚合事件？"
+              description="删除后将一并清理关联的 RCA 排障报告与告警收敛关系，且不可恢复。"
+              onConfirm={() => handleDeleteIncident(r.id)}
+              okText="删除"
               cancelText="取消"
+              okButtonProps={{ danger: true }}
             >
-              <Button type="link" size="small" icon={<CheckCircleOutlined />}>
-                解决
+              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                删除
               </Button>
             </Popconfirm>
-          )}
-          <Popconfirm
-            title="确定物理删除此聚合事件？"
-            description="删除后将一并清理关联的 RCA 排障报告与告警收敛关系，且不可恢复。"
-            onConfirm={() => handleDeleteIncident(r.id)}
-            okText="删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true }}
-          >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+          </Space>
+        );
+      },
     },
   ];
 
@@ -636,6 +716,22 @@ export default function Incidents() {
               ]}
             />
 
+            {/* RCA 诊断状态过滤 */}
+            <Select
+              value={rcaFilter}
+              onChange={(val) => {
+                setRcaFilter(val);
+                loadData(1, pageSize, { rca: val });
+              }}
+              style={{ width: 155 }}
+              placeholder="全部诊断状态"
+              options={[
+                { label: '全部诊断状态', value: '' },
+                { label: '🔍 已诊断 (有报告)', value: 'analyzed' },
+                { label: '⏳ 待诊断 (无报告)', value: 'not_analyzed' },
+              ]}
+            />
+
             {/* 时间范围过滤 */}
             <DatePicker.RangePicker
               showTime
@@ -778,6 +874,7 @@ export default function Incidents() {
         onClose={() => {
           setRcaOpen(false);
           setSelectedIncident(null);
+          loadData(page, pageSize);
         }}
       />
     </div>

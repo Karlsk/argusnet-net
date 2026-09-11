@@ -178,7 +178,8 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 // GetIncident 根据 ID 查询单个 Incident 及其收敛告警列表。
 func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.Incident, error) {
 	incidentSQL := `
-		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
+		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at,
+		       COALESCE((SELECT COUNT(*) FROM rca_reports r WHERE r.incident_id = incidents.id), 0) AS rca_report_count
 		FROM incidents
 		WHERE id = $1
 	`
@@ -199,6 +200,7 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 		&inc.WindowEnd,
 		&inc.CreatedAt,
 		&inc.UpdatedAt,
+		&inc.RCAReportCount,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -209,6 +211,7 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 
 	inc.Severity = alert.Severity(sev)
 	inc.Status = alert.IncidentStatus(st)
+	inc.HasRCAReport = inc.RCAReportCount > 0
 
 	alertsSQL := `
 		SELECT alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
@@ -328,6 +331,13 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 		args = append(args, *query.EndTime)
 		argIdx++
 	}
+	if query.HasRCA != nil {
+		if *query.HasRCA {
+			whereClauses = append(whereClauses, "EXISTS (SELECT 1 FROM rca_reports r WHERE r.incident_id = incidents.id)")
+		} else {
+			whereClauses = append(whereClauses, "NOT EXISTS (SELECT 1 FROM rca_reports r WHERE r.incident_id = incidents.id)")
+		}
+	}
 
 	whereSQL := ""
 	if len(whereClauses) > 0 {
@@ -343,7 +353,8 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 
 	// 2. 查询当前页记录
 	querySQL := fmt.Sprintf(`
-		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at
+		SELECT id, title, severity, primary_uri, affected_uris, COALESCE(rule_id, ''), COALESCE(group_key, ''), status, window_start, window_end, created_at, updated_at,
+		       COALESCE((SELECT COUNT(*) FROM rca_reports r WHERE r.incident_id = incidents.id), 0) AS rca_report_count
 		FROM incidents
 		%s
 		ORDER BY 
@@ -388,12 +399,14 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 			&inc.WindowEnd,
 			&inc.CreatedAt,
 			&inc.UpdatedAt,
+			&inc.RCAReportCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 
 		inc.Severity = alert.Severity(sev)
 		inc.Status = alert.IncidentStatus(st)
+		inc.HasRCAReport = inc.RCAReportCount > 0
 		inc.Alerts = make([]*alert.NormalizedAlert, 0)
 
 		incidents = append(incidents, &inc)
@@ -1024,6 +1037,14 @@ func (m *MemAlertRepository) ListIncidentsPaged(ctx context.Context, query alert
 		}
 		if query.EndTime != nil && inc.CreatedAt.After(*query.EndTime) {
 			continue
+		}
+		if query.HasRCA != nil {
+			if *query.HasRCA && !inc.HasRCAReport {
+				continue
+			}
+			if !*query.HasRCA && inc.HasRCAReport {
+				continue
+			}
 		}
 		if kw != "" {
 			matchTitle := strings.Contains(strings.ToLower(inc.Title), kw)
