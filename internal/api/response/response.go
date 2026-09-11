@@ -19,6 +19,7 @@ const (
 	CodeSuccess          ErrorCode = 0      // 成功
 	CodeBadRequest       ErrorCode = 400001 // 请求参数错误
 	CodeUnauthorized     ErrorCode = 401001 // 未认证
+	CodeForbidden        ErrorCode = 403001 // 权限不足，拒绝访问
 	CodeNotFound         ErrorCode = 404001 // 资源未找到
 	CodeRateLimitExceed  ErrorCode = 429001 // 请求限流
 	CodeInternalError    ErrorCode = 500001 // 服务内部错误

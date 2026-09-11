@@ -24,6 +24,29 @@ type Config struct {
 	Observability ObservabilityConfig `mapstructure:"observability"` // V2: 可观测性（OTel 追踪）
 	SOP           SOPConfig           `mapstructure:"sop"`           // SOP 故障排障与自愈服务
 	Alert         AlertConfig         `mapstructure:"alert"`         // 告警接入与治理配置
+	Auth          AuthConfig          `mapstructure:"auth"`          // 用户鉴权与 OAuth2/JWT 配置
+}
+
+// AuthConfig 用户认证与 JWT 配置
+type AuthConfig struct {
+	Enabled        bool         `mapstructure:"enabled"`
+	JWTSecret      string       `mapstructure:"jwt_secret"`
+	JWTExpireHours int          `mapstructure:"jwt_expire_hours"`
+	DevMode        bool         `mapstructure:"dev_mode"`
+	APIKeys        []string     `mapstructure:"api_keys"`
+	OAuth2         OAuth2Config `mapstructure:"oauth2"`
+}
+
+// OAuth2Config OAuth2 Client 配置
+type OAuth2Config struct {
+	Provider     string   `mapstructure:"provider"`
+	ClientID     string   `mapstructure:"client_id"`
+	ClientSecret string   `mapstructure:"client_secret"`
+	AuthURL      string   `mapstructure:"auth_url"`
+	TokenURL     string   `mapstructure:"token_url"`
+	UserInfoURL  string   `mapstructure:"user_info_url"`
+	RedirectURL  string   `mapstructure:"redirect_url"`
+	Scopes       []string `mapstructure:"scopes"`
 }
 
 // AlertConfig 告警接入配置。
@@ -152,6 +175,11 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("sop.base_url", "http://127.0.0.1:7801")
 	v.SetDefault("sop.workflow_id", "nightgate_analysis")
 	v.SetDefault("sop.timeout_seconds", 60)
+	v.SetDefault("auth.enabled", true)
+	v.SetDefault("auth.jwt_secret", "network-digital-twin-default-secret-key-32b")
+	v.SetDefault("auth.jwt_expire_hours", 24)
+	v.SetDefault("auth.dev_mode", true) // 默认开启开发模式快速体验
+	v.SetDefault("auth.oauth2.scopes", []string{"openid", "profile", "email"})
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
@@ -221,6 +249,38 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("SOP_API_KEY"); v != "" {
 		cfg.SOP.APIKey = v
+	}
+	// 认证与 OAuth2 环境变量覆盖
+	if v := envStr("AUTH_ENABLED"); v == "true" {
+		cfg.Auth.Enabled = true
+	} else if v == "false" {
+		cfg.Auth.Enabled = false
+	}
+	if v := envStr("AUTH_JWT_SECRET"); v != "" {
+		cfg.Auth.JWTSecret = v
+	}
+	if v := envStr("AUTH_DEV_MODE"); v == "true" {
+		cfg.Auth.DevMode = true
+	} else if v == "false" {
+		cfg.Auth.DevMode = false
+	}
+	if v := envStr("OAUTH2_CLIENT_ID"); v != "" {
+		cfg.Auth.OAuth2.ClientID = v
+	}
+	if v := envStr("OAUTH2_CLIENT_SECRET"); v != "" {
+		cfg.Auth.OAuth2.ClientSecret = v
+	}
+	if v := envStr("OAUTH2_AUTH_URL"); v != "" {
+		cfg.Auth.OAuth2.AuthURL = v
+	}
+	if v := envStr("OAUTH2_TOKEN_URL"); v != "" {
+		cfg.Auth.OAuth2.TokenURL = v
+	}
+	if v := envStr("OAUTH2_USER_INFO_URL"); v != "" {
+		cfg.Auth.OAuth2.UserInfoURL = v
+	}
+	if v := envStr("OAUTH2_REDIRECT_URL"); v != "" {
+		cfg.Auth.OAuth2.RedirectURL = v
 	}
 }
 

@@ -15,6 +15,17 @@ const client = axios.create({
 });
 
 /**
+ * 请求拦截器 — 自动附加本地存储的 JWT Token
+ */
+client.interceptors.request.use((config) => {
+  const token = localStorage.getItem('auth_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+/**
  * 响应拦截器 — 解包后端统一格式 {code, message, data}
  * 
  * code === 0 → 返回 data
@@ -38,6 +49,17 @@ client.interceptors.response.use(
   },
   (error) => {
     if (error.response) {
+      // 捕获 401 未认证
+      if (error.response.status === 401) {
+        localStorage.removeItem('auth_token');
+        localStorage.removeItem('auth_user');
+        const currentPath = window.location.pathname;
+        if (currentPath !== '/login' && !currentPath.startsWith('/oauth/callback')) {
+          const redirect = encodeURIComponent(currentPath + window.location.search);
+          window.location.href = `/login?redirect=${redirect}`;
+        }
+      }
+
       const body = error.response.data as ApiResponse;
       return Promise.reject(new Error(body?.message || error.message));
     }

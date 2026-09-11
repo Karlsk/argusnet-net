@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Layout, Menu, Typography, Space, Button, Tooltip } from 'antd';
+import { Layout, Menu, Typography, Space, Button, Tooltip, Avatar, Dropdown, Tag } from 'antd';
 import {
   DashboardOutlined,
   ApartmentOutlined,
@@ -15,11 +15,17 @@ import {
   PlayCircleOutlined,
   FilterOutlined,
   ApiOutlined,
+  UserOutlined,
+  LogoutOutlined,
+  KeyOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
 import { useTheme } from '../../hooks/useTheme';
 import { TwinLogo } from '../Common/TwinLogo';
+import { getCachedUser, fetchCurrentUser, logout, type User } from '../../api/auth';
+import ChangePasswordModal from '../Auth/ChangePasswordModal';
 
 const { Sider, Header, Content } = Layout;
 const { Text } = Typography;
@@ -88,6 +94,11 @@ const menuItems = [
     label: '同步控制',
   },
   {
+    key: '/users',
+    icon: <TeamOutlined />,
+    label: '用户管理',
+  },
+  {
     key: '/settings',
     icon: <SettingOutlined />,
     label: '系统设置',
@@ -99,7 +110,15 @@ export default function AppLayout() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(getCachedUser());
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const { resolvedMode, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    fetchCurrentUser().then((u) => {
+      if (u) setCurrentUser(u);
+    });
+  }, []);
 
   useEffect(() => {
     const poll = async () => {
@@ -180,7 +199,7 @@ export default function AppLayout() {
           <Text style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
             网络智能运维平台
           </Text>
-          <Space size={12}>
+          <Space size={16}>
             <Tooltip title={resolvedMode === 'dark' ? '切换浅色模式' : '切换深色模式'}>
               <Button
                 type="text"
@@ -201,6 +220,77 @@ export default function AppLayout() {
                     : '服务离线'}
               </Text>
             </Space>
+
+            {/* 用户身份与退出菜单 */}
+            {currentUser && (
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'user-info',
+                      label: (
+                        <div style={{ padding: '4px 0' }}>
+                          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{currentUser.name}</div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>@{currentUser.username}</div>
+                        </div>
+                      ),
+                      disabled: true,
+                    },
+                    {
+                      key: 'change-password',
+                      icon: <KeyOutlined />,
+                      label: '修改密码',
+                      onClick: () => setChangePasswordOpen(true),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'logout',
+                      icon: <LogoutOutlined />,
+                      danger: true,
+                      label: '退出登录',
+                      onClick: logout,
+                    },
+                  ],
+                }}
+                placement="bottomRight"
+                arrow
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    cursor: 'pointer',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                >
+                  <Avatar
+                    size="small"
+                    icon={<UserOutlined />}
+                    src={currentUser.avatar || undefined}
+                    style={{ backgroundColor: '#1677ff' }}
+                  />
+                  <Text style={{ color: 'var(--text-primary)', fontSize: 13, fontWeight: 500 }}>
+                    {currentUser.name || currentUser.username}
+                  </Text>
+                  <Tag
+                    color={
+                      currentUser.role === 'admin'
+                        ? 'gold'
+                        : currentUser.role === 'operator'
+                          ? 'cyan'
+                          : 'default'
+                    }
+                    style={{ margin: 0, fontSize: 11, padding: '0 6px', textTransform: 'capitalize' }}
+                  >
+                    {currentUser.role}
+                  </Tag>
+                </div>
+              </Dropdown>
+            )}
           </Space>
         </Header>
 
@@ -213,6 +303,12 @@ export default function AppLayout() {
           <Outlet />
         </Content>
       </Layout>
+
+      {/* 修改密码弹窗 */}
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onCancel={() => setChangePasswordOpen(false)}
+      />
     </Layout>
   );
 }

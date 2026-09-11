@@ -436,6 +436,20 @@ func main() {
 	sopClient := sop.NewHTTPClient(cfg.SOP)
 	rcaSvc := service.NewRCAService(alertRepo, rcaRepo, sopClient)
 
+	// 11.5 初始化 UserRepository 与 AuthService
+	var userRepo repository.UserRepository
+	if pgPool != nil {
+		userRepo = repository.NewPGUserRepository(pgPool)
+		slog.Info("postgresql user repository enabled")
+	} else {
+		userRepo = repository.NewMemUserRepository()
+		slog.Info("memory user repository enabled (fallback)")
+	}
+	authSvc := service.NewAuthService(cfg.Auth, userRepo)
+	if err := authSvc.EnsureDefaultAdmin(ctx); err != nil {
+		slog.Warn("ensure default admin user failed", "err", err)
+	}
+
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
 	apiServer.RegisterRoutes(&api.HandlerDeps{
@@ -450,6 +464,8 @@ func main() {
 		ProviderRepo:     providerRepo,
 		ProviderMgr:      providerMgr,
 		DeviceConfigRepo: deviceConfigRepo,
+		AuthSvc:          authSvc,
+		AuthConfig:       cfg.Auth,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

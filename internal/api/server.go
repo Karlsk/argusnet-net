@@ -17,6 +17,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/api/handlers"
 	"gitlab.com/pml/network-digital-twin/internal/api/middleware"
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
@@ -78,10 +79,15 @@ type HandlerDeps struct {
 	ProviderRepo     repository.ProviderRepository
 	ProviderMgr      *service.ProviderManager
 	DeviceConfigRepo repository.DeviceConfigRepository
+	AuthSvc          *service.AuthService
+	AuthConfig       config.AuthConfig
 }
 
 // RegisterRoutes 注册全部 API 路由。
 func (s *Server) RegisterRoutes(deps *HandlerDeps) {
+	// 挂载认证鉴权中间件到 /api/v1 路由组（对 /health, /metrics, /swagger, /auth/* 等自动放行）
+	s.router.Use(middleware.Auth(deps.AuthConfig))
+
 	// 健康检查（不在 /api/v1 下）
 	s.engine.GET("/health", handlers.Health)
 
@@ -100,6 +106,25 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	alertH := handlers.NewAlertHandler(deps.AlertSvc)
 	rcaH := handlers.NewRCAHandler(deps.RCASvc)
 	mcpH := handlers.NewMCPHandler()
+
+	// Auth 认证路由
+	if deps.AuthSvc != nil {
+		authH := handlers.NewAuthHandler(deps.AuthSvc)
+		s.router.GET("/auth/config", authH.GetConfig)
+		s.router.GET("/auth/login-url", authH.GetLoginURL)
+		s.router.POST("/auth/login", authH.Login)
+		s.router.POST("/auth/callback", authH.Callback)
+		s.router.POST("/auth/dev-login", authH.DevLogin)
+		s.router.GET("/auth/me", authH.GetCurrentUser)
+		s.router.POST("/auth/change-password", authH.ChangePassword)
+
+		// 用户管理接口（仅管理员角色可操作）
+		s.router.GET("/users", authH.ListUsers)
+		s.router.POST("/users", authH.CreateUser)
+		s.router.PUT("/users/:id/password", authH.ResetPassword)
+		s.router.PUT("/users/:id/role", authH.UpdateRole)
+		s.router.DELETE("/users/:id", authH.DeleteUser)
+	}
 
 	// V1 API 路由
 	// MCP Tools

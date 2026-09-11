@@ -58,10 +58,27 @@ observability:
 # ==================== SOP 诊断与排障服务 ====================
 sop:
   enabled: true # 是否启用外部 SOP 排障服务调用 (false 时使用内置规则引擎)
-  base_url: "http://172.17.1.227:5173" # 外部 AIOps 诊断服务地址
+  base_url: "http://127.0.0.1:7801" # 外部 AIOps 诊断服务地址
   workflow_id: "nightgate_analysis"
-  timeout_seconds: 120 # 诊断分析超时时间
+  timeout_seconds: 60 # 诊断分析超时时间
   api_key: "" # 认证 Token (可选)
+
+# ==================== 用户鉴权与 OAuth2/JWT 配置 ====================
+auth:
+  enabled: true # 是否启用登录认证校验 (false 时所有 API 开放免登)
+  jwt_secret: "network-digital-twin-default-secret-key-32b"
+  jwt_expire_hours: 24
+  dev_mode: false # 开发与体验模式 (允许在登录页一键快速切换模拟角色)
+  api_keys: ["twin-secret-api-key"] # 外部 Agent/MCP 静态白名单 Key
+  oauth2:
+    provider: "generic" # generic / github / gitlab / feishu / keycloak
+    client_id: ""
+    client_secret: ""
+    auth_url: ""
+    token_url: ""
+    user_info_url: ""
+    redirect_url: "http://localhost:5173/oauth/callback"
+    scopes: ["openid", "profile", "email"]
 
 # ==================== 告警接入与治理 ====================
 alert:

@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AppLayout from './components/Layout/AppLayout';
+import AuthRoute from './components/Auth/AuthRoute';
 import Dashboard from './pages/Dashboard';
 import Topology from './pages/Topology';
 import Snapshots from './pages/Snapshots';
@@ -12,25 +13,36 @@ import AlertSimulator from './pages/AlertSimulator';
 import AlertFeed from './pages/AlertFeed';
 import Providers from './pages/Providers';
 import Settings from './pages/Settings';
+import Users from './pages/Users';
+import Login from './pages/Login';
+import OAuthCallback from './pages/OAuthCallback';
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route element={<AppLayout />}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/topology" element={<Topology />} />
-          <Route path="/incidents" element={<Incidents />} />
-          <Route path="/alerts" element={<Navigate to="/alerts/feed" replace />} />
-          <Route path="/alerts/feed" element={<AlertFeed />} />
-          <Route path="/alerts/filter" element={<AlertFilter />} />
-          <Route path="/alerts/dedup" element={<AlertDedup />} />
-          <Route path="/alerts/correlation" element={<AlertCorrelation />} />
-          <Route path="/alerts/simulator" element={<AlertSimulator />} />
-          <Route path="/providers" element={<Providers />} />
-          <Route path="/snapshots" element={<Snapshots />} />
-          <Route path="/sync" element={<Sync />} />
-          <Route path="/settings" element={<Settings />} />
+        {/* 公开认证路由 */}
+        <Route path="/login" element={<Login />} />
+        <Route path="/oauth/callback" element={<OAuthCallback />} />
+
+        {/* 鉴权保护的应用主路由 */}
+        <Route element={<AuthRoute />}>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/topology" element={<Topology />} />
+            <Route path="/incidents" element={<Incidents />} />
+            <Route path="/alerts" element={<Navigate to="/alerts/feed" replace />} />
+            <Route path="/alerts/feed" element={<AlertFeed />} />
+            <Route path="/alerts/filter" element={<AlertFilter />} />
+            <Route path="/alerts/dedup" element={<AlertDedup />} />
+            <Route path="/alerts/correlation" element={<AlertCorrelation />} />
+            <Route path="/alerts/simulator" element={<AlertSimulator />} />
+            <Route path="/providers" element={<Providers />} />
+            <Route path="/snapshots" element={<Snapshots />} />
+            <Route path="/sync" element={<Sync />} />
+            <Route path="/users" element={<Users />} />
+            <Route path="/settings" element={<Settings />} />
+          </Route>
         </Route>
       </Routes>
     </BrowserRouter>
