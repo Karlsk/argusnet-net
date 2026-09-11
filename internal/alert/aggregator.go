@@ -57,6 +57,122 @@ func (a *AlertAggregator) UpdateConfig(cfg AggregatorConfig) {
 	a.cfg = cfg
 }
 
+// DismissAlert 将指定告警实例标记为 Dismiss（软屏蔽）。
+// identifier 可以是告警唯一实例 ID (优先)，也可兼容传入 Fingerprint。
+// by 是操作人标识（可为空字符串）。
+func (a *AlertAggregator) DismissAlert(identifier, by string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var target *NormalizedAlert
+	// 1. 优先按告警唯一 ID 在 activeAlerts 中查找
+	for _, alt := range a.activeAlerts {
+		if alt != nil && alt.ID == identifier {
+			target = alt
+			break
+		}
+	}
+	// 2. 按告警唯一 ID 在 incident.Alerts 中查找
+	if target == nil {
+		for _, inc := range a.incidents {
+			for _, a2 := range inc.Alerts {
+				if a2 != nil && a2.ID == identifier {
+					target = a2
+					break
+				}
+			}
+			if target != nil {
+				break
+			}
+		}
+	}
+	// 3. 兜底兼容: 按指纹 Fingerprint 查找
+	if target == nil {
+		if alt, ok := a.activeAlerts[identifier]; ok {
+			target = alt
+		} else {
+			for _, inc := range a.incidents {
+				for _, a2 := range inc.Alerts {
+					if a2 != nil && a2.Fingerprint == identifier {
+						target = a2
+						break
+					}
+				}
+				if target != nil {
+					break
+				}
+			}
+		}
+	}
+
+	if target == nil {
+		return ErrAlertNotFound
+	}
+
+	now := time.Now()
+	target.DismissedAt = &now
+	target.DismissedBy = by
+	slog.Info("alert dismissed", "id", target.ID, "fingerprint", target.Fingerprint, "by", by)
+	return nil
+}
+
+// RestoreAlert 取消指定告警的 Dismiss 状态，使其重新出现在 Feed 中。
+// identifier 支持告警唯一实例 ID (优先) 或 Fingerprint。
+func (a *AlertAggregator) RestoreAlert(identifier string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var target *NormalizedAlert
+	// 1. 优先按 ID 在 activeAlerts 中查找
+	for _, alt := range a.activeAlerts {
+		if alt != nil && alt.ID == identifier {
+			target = alt
+			break
+		}
+	}
+	// 2. 按 ID 在 incident.Alerts 中查找
+	if target == nil {
+		for _, inc := range a.incidents {
+			for _, a2 := range inc.Alerts {
+				if a2 != nil && a2.ID == identifier {
+					target = a2
+					break
+				}
+			}
+			if target != nil {
+				break
+			}
+		}
+	}
+	// 3. 兜底兼容: 按指纹 Fingerprint 查找
+	if target == nil {
+		if alt, ok := a.activeAlerts[identifier]; ok {
+			target = alt
+		} else {
+			for _, inc := range a.incidents {
+				for _, a2 := range inc.Alerts {
+					if a2 != nil && a2.Fingerprint == identifier {
+						target = a2
+						break
+					}
+				}
+				if target != nil {
+					break
+				}
+			}
+		}
+	}
+
+	if target == nil {
+		return ErrAlertNotFound
+	}
+
+	target.DismissedAt = nil
+	target.DismissedBy = ""
+	slog.Info("alert restored", "id", target.ID, "fingerprint", target.Fingerprint)
+	return nil
+}
+
 // Ingest 批量接收原始告警，执行归一化、去重与 Incident 聚合。
 func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*Incident, error) {
 	a.mu.Lock()
@@ -538,12 +654,44 @@ func (a *AlertAggregator) ListAlertsPaged(query AlertQueryParams) *AlertPageResu
 		}
 	}
 
+	var activeTotal, dismissedTotal int
+	for _, alt := range alertMap {
+		if alt.DismissedAt != nil {
+			dismissedTotal++
+		} else {
+			activeTotal++
+		}
+	}
+
 	kw := strings.ToLower(strings.TrimSpace(query.Keyword))
 	sev := strings.ToLower(strings.TrimSpace(string(query.Severity)))
 	pid := strings.ToLower(strings.TrimSpace(query.ProviderID))
 
+	dismissedFilter := strings.ToLower(strings.TrimSpace(query.Dismissed))
+	if query.DismissedOnly {
+		dismissedFilter = "only"
+	} else if query.IncludeDismissed && dismissedFilter == "" {
+		dismissedFilter = "all"
+	}
+	if dismissedFilter == "" {
+		dismissedFilter = "false" // 默认仅活跃告警
+	}
+
 	var filtered []*NormalizedAlert
 	for _, alt := range alertMap {
+		// 三态过滤: "only"/"true"(仅已忽略), "all"(全部), "false"(仅活跃)
+		switch dismissedFilter {
+		case "only", "true":
+			if alt.DismissedAt == nil {
+				continue
+			}
+		case "all":
+			// 全部展示
+		default:
+			if alt.DismissedAt != nil {
+				continue
+			}
+		}
 		if sev != "" && strings.ToLower(string(alt.Severity)) != sev {
 			continue
 		}
@@ -598,10 +746,12 @@ func (a *AlertAggregator) ListAlertsPaged(query AlertQueryParams) *AlertPageResu
 	}
 
 	return &AlertPageResult{
-		Items:    items,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
+		Items:          items,
+		Total:          total,
+		ActiveTotal:    activeTotal,
+		DismissedTotal: dismissedTotal,
+		Page:           page,
+		PageSize:       pageSize,
 	}
 }
 

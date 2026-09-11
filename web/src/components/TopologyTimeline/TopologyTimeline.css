@@ -1,0 +1,222 @@
+/* ============================================================
+ * TopologyTimeline.css — 现代磨砂时空时序播放控制器
+ * ============================================================ */
+
+.topo-timeline-wrapper {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 90%;
+  max-width: 960px;
+  z-index: 100;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.topo-timeline-bar {
+  background: rgba(15, 23, 42, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 12px 20px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 20px rgba(59, 130, 246, 0.15);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topo-timeline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.topo-timeline-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.topo-timeline-badge {
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #60a5fa;
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-weight: 600;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.topo-timeline-badge.realtime {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+
+.topo-timeline-time {
+  color: #cbd5e1;
+  font-family: 'JetBrains Mono', monospace, Consolas, sans-serif;
+  font-size: 13px;
+  letter-spacing: 0.3px;
+}
+
+.topo-timeline-desc {
+  color: #94a3b8;
+  font-size: 12px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topo-timeline-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.topo-timeline-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.25);
+  border-color: #3b82f6;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.3);
+}
+
+.topo-timeline-btn.primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: white;
+  padding: 4px 16px;
+  font-weight: 600;
+}
+
+.topo-timeline-btn.primary:hover {
+  background: #1d4ed8;
+}
+
+.topo-timeline-slider-box {
+  position: relative;
+  width: 100%;
+  padding: 4px 0 2px;
+}
+
+/* 进度条定制 */
+.topo-timeline-slider-box .ant-slider {
+  margin: 10px 8px;
+}
+
+.topo-timeline-slider-box .ant-slider-rail {
+  background-color: rgba(255, 255, 255, 0.15) !important;
+  height: 6px;
+  border-radius: 4px;
+}
+
+.topo-timeline-slider-box .ant-slider-track {
+  background: linear-gradient(90deg, #3b82f6, #60a5fa) !important;
+  height: 6px;
+  border-radius: 4px;
+}
+
+.topo-timeline-slider-box .ant-slider-handle {
+  width: 16px !important;
+  height: 16px !important;
+  margin-top: -5px !important;
+  border-color: #60a5fa !important;
+  background-color: #ffffff !important;
+  box-shadow: 0 0 8px rgba(96, 165, 250, 0.8) !important;
+}
+
+.topo-timeline-slider-box .ant-slider-dot {
+  width: 8px;
+  height: 8px;
+  top: -1px;
+  background-color: #475569;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.topo-timeline-slider-box .ant-slider-dot-active {
+  border-color: #60a5fa;
+  background-color: #3b82f6;
+}
+
+/* 事件标记 Pins */
+.topo-timeline-event-marker {
+  position: absolute;
+  top: -8px;
+  transform: translateX(-50%);
+  cursor: pointer;
+  z-index: 10;
+  transition: transform 0.2s ease;
+}
+
+.topo-timeline-event-marker:hover {
+  transform: translateX(-50%) scale(1.3);
+}
+
+.topo-timeline-pin-badge {
+  font-size: 14px;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.6));
+}
+
+.topo-timeline-event-card {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.topo-timeline-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #64748b;
+  padding-top: 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.topo-diff-summary {
+  display: flex;
+  gap: 10px;
+}
+
+.topo-diff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.topo-diff-pill.added {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+}
+
+.topo-diff-pill.removed {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+}
+
+.topo-diff-pill.modified {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+}

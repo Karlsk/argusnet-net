@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // AlertNormalizer 负责将多源异构 RawAlert 转换为带有统一 EntityURI 的 NormalizedAlert。
@@ -53,6 +55,7 @@ func (n *AlertNormalizer) NormalizeWithDedupRule(raw RawAlert, dedupRule *Provid
 	)
 
 	return &NormalizedAlert{
+		ID:           "alt-" + uuid.New().String(),
 		Fingerprint:  fingerprint,
 		ProviderID:   raw.ProviderID,
 		ProviderName: raw.ProviderName,

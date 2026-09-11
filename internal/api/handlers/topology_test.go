@@ -20,17 +20,41 @@ import (
 // ── mock analysisService ──
 
 type mockAnalysisService struct {
-	result *service.TopologyResult
-	err    error
+	result       *service.TopologyResult
+	err          error
+	timelineRes  *service.TopologyTimelineResult
+	timelineErr  error
 	// 捕获调用参数
-	lastLabel string
-	lastLimit int
+	lastLabel    string
+	lastLimit    int
+	lastSnapshot string
 }
 
 func (m *mockAnalysisService) QueryTopology(ctx context.Context, label string, limit int) (*service.TopologyResult, error) {
 	m.lastLabel = label
 	m.lastLimit = limit
 	return m.result, m.err
+}
+
+func (m *mockAnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*service.TopologyResult, error) {
+	m.lastLabel = label
+	m.lastLimit = limit
+	m.lastSnapshot = snapshotName
+	return m.result, m.err
+}
+
+func (m *mockAnalysisService) GetTopologyTimeline(ctx context.Context, startTime, endTime string, limit int) (*service.TopologyTimelineResult, error) {
+	if m.timelineRes != nil || m.timelineErr != nil {
+		return m.timelineRes, m.timelineErr
+	}
+	return &service.TopologyTimelineResult{
+		Timeline: []service.TimelineItem{
+			{SnapshotName: "snap-1", NodeCount: 10},
+		},
+		Events: []service.TimelineEvent{
+			{ID: "inc-1", Title: "test incident"},
+		},
+	}, nil
 }
 
 // ── mock deviceService（供 TopologyHandler.QueryTopologyLive 使用）──
@@ -57,6 +81,7 @@ func newTopologyTestRouter(a *mockAnalysisService, d *mockTopologyDeviceService)
 	engine := gin.New()
 	h := NewTopologyHandler(a, d)
 	engine.GET("/api/v1/topology", h.QueryTopology)
+	engine.GET("/api/v1/topology/timeline", h.QueryTopologyTimeline)
 	engine.GET("/api/v1/topology/live", h.QueryTopologyLive)
 	return engine
 }
@@ -196,3 +221,47 @@ func TestQueryTopologyLive_ServiceError(t *testing.T) {
 	assert.Equal(t, response.CodeTopologyQueryFailed, body.Code)
 	assert.Contains(t, body.Message, "not found")
 }
+
+func TestQueryTopology_WithSnapshot(t *testing.T) {
+	mock := &mockAnalysisService{
+		result: &service.TopologyResult{Nodes: []map[string]any{{"uri": "node-1"}}, Count: 1},
+	}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology?label=Device&limit=20&snapshot=fullsync-20260909", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "fullsync-20260909", mock.lastSnapshot)
+
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+
+	dataMap, ok := body.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "fullsync-20260909", dataMap["snapshot"])
+}
+
+func TestQueryTopologyTimeline_Success(t *testing.T) {
+	mock := &mockAnalysisService{}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/timeline?limit=30", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeSuccess, body.Code)
+
+	dataMap, ok := body.Data.(map[string]any)
+	require.True(t, ok)
+	assert.NotNil(t, dataMap["timeline"])
+	assert.NotNil(t, dataMap["events"])
+}
+

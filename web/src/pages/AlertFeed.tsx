@@ -14,11 +14,11 @@ import {
   Typography,
   message,
   Switch,
+  Segmented,
 } from 'antd';
 import {
   AlertOutlined,
   ReloadOutlined,
-  SearchOutlined,
   ClearOutlined,
   ThunderboltOutlined,
   ApiOutlined,
@@ -26,10 +26,15 @@ import {
   SyncOutlined,
   RightOutlined,
   InfoCircleOutlined,
+  StopOutlined,
+  UndoOutlined,
+  EyeInvisibleOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
   fetchAlertsFeedPaged,
+  dismissAlert,
+  restoreAlert,
   type NormalizedAlert,
   type Severity,
   type AlertQueryParams,
@@ -67,6 +72,12 @@ export default function AlertFeed() {
   const [severityFilter, setSeverityFilter] = useState('');
   const [providerFilter, setProviderFilter] = useState('');
   const [flappingOnly, setFlappingOnly] = useState(false);
+  // Dismiss 三态过滤: 'false'(仅活跃,默认), 'true'(仅已忽略), 'all'(全部)
+  const [dismissedFilter, setDismissedFilter] = useState<'false' | 'true' | 'all'>('false');
+  const [activeTotal, setActiveTotal] = useState(0);
+  const [dismissedTotal, setDismissedTotal] = useState(0);
+  // 正在 dismiss/restore 操作中的指纹集合
+  const [dismissingFPs, setDismissingFPs] = useState<Set<string>>(new Set());
 
   // 自动刷新 (毫秒, 0 表示关闭，持久化到 localStorage)
   const [autoRefreshInterval, setAutoRefreshInterval] = useLocalStorage<number>(
@@ -84,6 +95,7 @@ export default function AlertFeed() {
       severity?: string;
       provider?: string;
       flapping?: boolean;
+      dismissed?: 'false' | 'true' | 'all';
     }
   ) => {
     if (showLoading) setLoading(true);
@@ -92,6 +104,9 @@ export default function AlertFeed() {
       const sev = overrideFilters && 'severity' in overrideFilters ? overrideFilters.severity : severityFilter;
       const prov = overrideFilters && 'provider' in overrideFilters ? overrideFilters.provider : providerFilter;
       const flap = overrideFilters && 'flapping' in overrideFilters ? overrideFilters.flapping : flappingOnly;
+      const dis = overrideFilters && 'dismissed' in overrideFilters
+        ? overrideFilters.dismissed
+        : dismissedFilter;
 
       const params: AlertQueryParams = {
         page: targetPage,
@@ -100,6 +115,7 @@ export default function AlertFeed() {
         provider_id: prov || undefined,
         keyword: kw ? kw.trim() : undefined,
         flapping_only: flap || undefined,
+        dismissed: dis || undefined,
       };
 
       const [pagedRes, provData] = await Promise.all([
@@ -109,6 +125,8 @@ export default function AlertFeed() {
 
       setAlerts(pagedRes.items || []);
       setTotal(pagedRes.total || 0);
+      setActiveTotal(pagedRes.active_total ?? 0);
+      setDismissedTotal(pagedRes.dismissed_total ?? 0);
       setPage(pagedRes.page || targetPage);
       setPageSize(pagedRes.page_size || targetPageSize);
       setProviders(provData || []);
@@ -119,7 +137,49 @@ export default function AlertFeed() {
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [page, pageSize, searchKeyword, severityFilter, providerFilter, flappingOnly]);
+  }, [page, pageSize, searchKeyword, severityFilter, providerFilter, flappingOnly, dismissedFilter]);
+
+  // 处理 Dismiss 操作 (以实例唯一 ID 优先，兼容指纹)
+  const handleDismiss = useCallback(async (identifier: string) => {
+    setDismissingFPs(prev => new Set(prev).add(identifier));
+    try {
+      await dismissAlert(identifier);
+      message.success('告警已忽略');
+      setActiveTotal(prev => Math.max(0, prev - 1));
+      setDismissedTotal(prev => prev + 1);
+      if (dismissedFilter === 'all') {
+        setAlerts(prev => prev.map(a => ((a.id && a.id === identifier) || a.fingerprint === identifier) ? { ...a, dismissed_at: new Date().toISOString() } : a));
+      } else {
+        setAlerts(prev => prev.filter(a => (a.id ? a.id !== identifier : a.fingerprint !== identifier)));
+        setTotal(prev => Math.max(0, prev - 1));
+      }
+    } catch (err) {
+      message.error(`忽略失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDismissingFPs(prev => { const s = new Set(prev); s.delete(identifier); return s; });
+    }
+  }, [dismissedFilter]);
+
+  // 处理 Restore 操作 (以实例唯一 ID 优先，兼容指纹)
+  const handleRestore = useCallback(async (identifier: string) => {
+    setDismissingFPs(prev => new Set(prev).add(identifier));
+    try {
+      await restoreAlert(identifier);
+      message.success('已恢复告警');
+      setActiveTotal(prev => prev + 1);
+      setDismissedTotal(prev => Math.max(0, prev - 1));
+      if (dismissedFilter === 'all') {
+        setAlerts(prev => prev.map(a => ((a.id && a.id === identifier) || a.fingerprint === identifier) ? { ...a, dismissed_at: undefined, dismissed_by: undefined } : a));
+      } else {
+        setAlerts(prev => prev.filter(a => (a.id ? a.id !== identifier : a.fingerprint !== identifier)));
+        setTotal(prev => Math.max(0, prev - 1));
+      }
+    } catch (err) {
+      message.error(`恢复失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDismissingFPs(prev => { const s = new Set(prev); s.delete(identifier); return s; });
+    }
+  }, [dismissedFilter]);
 
   useEffect(() => {
     loadData(1, pageSize, true);
@@ -162,7 +222,7 @@ export default function AlertFeed() {
     ];
   }, [providers, alerts]);
 
-  const hasActiveFilters = Boolean(searchKeyword || severityFilter || providerFilter || flappingOnly);
+  const hasActiveFilters = Boolean(searchKeyword || severityFilter || providerFilter || flappingOnly || dismissedFilter !== 'false');
 
   // 统计指标
   const criticalCount = alerts.filter((a) => a.severity === 'critical').length;
@@ -203,11 +263,28 @@ export default function AlertFeed() {
       width: 240,
       render: (name: string, record: NormalizedAlert) => (
         <div>
-          <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 14 }}>
-            {name}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontWeight: 600,
+                color: record.dismissed_at ? 'var(--text-secondary)' : 'var(--text-primary)',
+                fontSize: 14,
+                textDecoration: record.dismissed_at ? 'line-through' : undefined,
+              }}
+            >
+              {name}
+            </span>
+            {record.dismissed_at && (
+              <Tag color="default" style={{ fontSize: 11, margin: 0 }}>
+                已忽略
+              </Tag>
+            )}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, fontFamily: 'monospace' }}>
-            FP: {record.fingerprint ? `${record.fingerprint.substring(0, 12)}...` : '-'}
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, fontFamily: 'monospace', display: 'flex', gap: 8 }}>
+            {record.id && record.id !== record.fingerprint && (
+              <span>ID: {record.id.length > 14 ? `${record.id.substring(0, 14)}...` : record.id}</span>
+            )}
+            <span>FP: {record.fingerprint ? `${record.fingerprint.substring(0, 10)}...` : '-'}</span>
           </div>
         </div>
       ),
@@ -343,6 +420,47 @@ export default function AlertFeed() {
         );
       },
     },
+    {
+      title: '操作',
+      key: 'action',
+      width: 90,
+      render: (_: any, a: NormalizedAlert) => {
+        const targetKey = a.id || a.fingerprint;
+        const isBusy = dismissingFPs.has(targetKey);
+        if (a.dismissed_at) {
+          // 已 Dismiss → 显示「恢复」按钮
+          return (
+            <Tooltip title={`已于 ${formatDateTime(a.dismissed_at)} 忽略，点击恢复`}>
+              <Button
+                size="small"
+                type="text"
+                icon={<UndoOutlined style={{ color: '#52c41a' }} />}
+                loading={isBusy}
+                onClick={() => handleRestore(targetKey)}
+                style={{ color: '#52c41a' }}
+              >
+                恢复
+              </Button>
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip title="忽略此告警（Dismiss），使其不再显示在默认视图中，可随时恢复">
+            <Button
+              size="small"
+              type="text"
+              icon={<StopOutlined style={{ color: '#8c8c8c' }} />}
+              loading={isBusy}
+              onClick={() => handleDismiss(targetKey)}
+              style={{ color: '#8c8c8c' }}
+              danger
+            >
+              忽略
+            </Button>
+          </Tooltip>
+        );
+      },
+    },
   ];
 
   return (
@@ -358,7 +476,7 @@ export default function AlertFeed() {
             gap: 12,
           }}
         >
-          <div>
+          <div style={{margin: 10}}>
             <h2 style={{ margin: 0, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
               <AlertOutlined style={{ color: '#1677ff' }} />
               告警动态流 (Alerts Feed)
@@ -394,7 +512,7 @@ export default function AlertFeed() {
         </div>
 
         {/* 统计指标卡片 */}
-        <Row gutter={[16, 16]}>
+        <Row gutter={[16, 16]} style={{marginLeft: 10, marginRight: 10}}>
           <Col span={6}>
             <Card
               size="small"
@@ -481,6 +599,16 @@ export default function AlertFeed() {
             <Space>
               <SyncOutlined style={{ color: 'var(--color-primary, #1677ff)' }} />
               <span style={{ color: 'var(--text-primary)' }}>实时告警流大盘</span>
+              {dismissedFilter === 'true' && (
+                <Tag color="default" icon={<StopOutlined />} style={{ marginLeft: 8 }}>
+                  仅展示已忽略告警 ({dismissedTotal})
+                </Tag>
+              )}
+              {dismissedFilter === 'all' && (
+                <Tag color="warning" icon={<EyeInvisibleOutlined />} style={{ marginLeft: 8 }}>
+                  含已忽略告警 (全部)
+                </Tag>
+              )}
               {hasActiveFilters && (
                 <Tag color="geekblue" style={{ marginLeft: 8 }}>
                   已过滤: 共检索到 {total} 条
@@ -503,6 +631,42 @@ export default function AlertFeed() {
               alignItems: 'center',
             }}
           >
+            {/* 状态分段控制器 (仅活跃/仅已忽略/全部) */}
+            <Segmented
+              value={dismissedFilter}
+              onChange={(val) => {
+                const next = val as 'false' | 'true' | 'all';
+                setDismissedFilter(next);
+                loadData(1, pageSize, true, { dismissed: next });
+              }}
+              options={[
+                {
+                  label: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px' }}>
+                      <ThunderboltOutlined style={{ color: '#1677ff' }} />
+                      活跃 ({activeTotal})
+                    </span>
+                  ),
+                  value: 'false',
+                },
+                {
+                  label: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px' }}>
+                      <StopOutlined style={{ color: '#8c8c8c' }} />
+                      已忽略 ({dismissedTotal})
+                    </span>
+                  ),
+                  value: 'true',
+                },
+                {
+                  label: <span style={{ padding: '0 4px' }}>全部</span>,
+                  value: 'all',
+                },
+              ]}
+            />
+
+            <div style={{ width: 1, height: 20, background: 'var(--border-color, rgba(255,255,255,0.12))', margin: '0 2px' }} />
+
             {/* 关键词/实体搜索 */}
             <Input.Search
               placeholder="搜索告警名称 / 实体 URI / 指纹 / 描述"
@@ -570,11 +734,13 @@ export default function AlertFeed() {
                   setSeverityFilter('');
                   setProviderFilter('');
                   setFlappingOnly(false);
+                  setDismissedFilter('false');
                   loadData(1, pageSize, true, {
                     keyword: '',
                     severity: '',
                     provider: '',
                     flapping: false,
+                    dismissed: 'false',
                   });
                 }}
               >
@@ -598,8 +764,16 @@ export default function AlertFeed() {
           <Table
             dataSource={alerts}
             columns={columns}
-            rowKey="fingerprint"
+            rowKey={(record) => record.id || record.fingerprint}
             loading={loading}
+            onRow={(record) => ({
+              style: record.dismissed_at
+                ? {
+                    opacity: 0.65,
+                    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+                  }
+                : undefined,
+            })}
             pagination={{
               current: page,
               pageSize: pageSize,
@@ -630,10 +804,25 @@ export default function AlertFeed() {
                         🏷️ 告警元数据标签 (Labels):
                       </div>
                       {record.labels && Object.keys(record.labels).length > 0 ? (
-                        <Space wrap>
+                        <Space wrap style={{ overflow: 'hidden' }}>
                           {Object.entries(record.labels).map(([k, v]) => (
-                            <Tag key={k} color="blue">
-                              <strong>{k}</strong>: {v}
+                            <Tag
+                              key={k}
+                              color="blue"
+                              style={{
+                                maxWidth: 240,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                              }}
+                              title={`${k}: ${v}`}
+                            >
+                              <strong>{k}</strong>:&nbsp;
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {String(v)}
+                              </span>
                             </Tag>
                           ))}
                         </Space>

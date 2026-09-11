@@ -224,6 +224,14 @@ function getIcon(label: string, node?: TopologyNode): string {
  * ============================================================ */
 export type TopoMode = 'physical' | 'logical';
 
+export interface DiffHighlight {
+  addedNodeIds?: string[];
+  removedNodeIds?: string[];
+  modifiedNodeIds?: string[];
+  addedEdgeIds?: string[];
+  removedEdgeIds?: string[];
+}
+
 export interface TopologyGraphProps {
   nodes: TopologyNode[];
   onNodeClick?: (node: TopologyNode | null) => void;
@@ -232,10 +240,16 @@ export interface TopologyGraphProps {
   onSegmentLists?: (map: Map<string, TopologyNode[]>) => void;
   /** 搜索关键词，匹配节点 name/hostname/uri 并高亮居中 */
   searchKeyword?: string;
+  /** 是否处于时空回放模式（锁定已有节点坐标，增量平滑动画） */
+  isPlayback?: boolean;
+  /** 回放或 Diff 模式下的差异高亮 */
+  diffHighlight?: DiffHighlight;
 }
 
 export interface TopologyGraphHandle {
   fit: () => void;
+  getPositions: () => Map<string, { x: number; y: number }>;
+  resetLayout: () => void;
 }
 
 /* ============================================================
@@ -451,11 +465,14 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
     topoMode = 'physical',
     onSegmentLists,
     searchKeyword = '',
+    isPlayback = false,
+    diffHighlight,
   },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+  const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
 
   const [tooltip, setTooltip] = useState<TooltipState>({
     visible: false, x: 0, y: 0, node: null, label: '', color: DEFAULT_COLOR,
@@ -463,8 +480,63 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
   const [legendItems, setLegendItems] = useState<{ label: string; color: string }[]>([]);
   const [hiddenLabels, setHiddenLabels] = useState<Set<string>>(new Set());
 
+  const runForceLayout = useCallback(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.nodes().length === 0) return;
+    const nodeCount = cy.nodes().length;
+    let layoutConfig: any;
+    if (nodeCount <= 10) {
+      layoutConfig = {
+        name: 'circle',
+        animate: true,
+        animationDuration: 700,
+        padding: 80,
+        radius: Math.max(200, nodeCount * 60),
+        startAngle: (3 / 2) * Math.PI,
+        clockwise: true,
+        fit: true,
+      };
+    } else if (nodeCount <= 60) {
+      layoutConfig = {
+        name: 'fcose',
+        animate: true,
+        animationDuration: 900,
+        padding: 60,
+        idealEdgeLength: 120,
+        nodeRepulsion: 6000,
+        edgeElasticity: 0.45,
+        gravity: 0.3,
+        fit: true,
+        randomize: false,
+      };
+    } else {
+      layoutConfig = {
+        name: 'concentric',
+        animate: true,
+        animationDuration: 1000,
+        padding: 80,
+        concentric: (node: any) => node.degree(),
+        levelWidth: () => 2,
+        minNodeSpacing: 60,
+        fit: true,
+        clockwise: true,
+        startAngle: (3 / 2) * Math.PI,
+      };
+    }
+    const layout = cy.layout(layoutConfig);
+    layout.on('layoutstop', () => {
+      cy.fit(undefined, 60);
+      cy.nodes().forEach((n) => {
+        savedPositionsRef.current.set(n.id(), { ...n.position() });
+      });
+    });
+    layout.run();
+  }, []);
+
   useImperativeHandle(ref, () => ({
     fit: () => cyRef.current?.fit(undefined, 60),
+    getPositions: () => new Map(savedPositionsRef.current),
+    resetLayout: () => runForceLayout(),
   }));
 
   /* ── 初始化 Cytoscape ── */
@@ -604,6 +676,57 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
             height: 56,
           },
         },
+        /* ─ 回放与 Diff 差量动效 ─ */
+        {
+          selector: 'node.diff-added',
+          style: {
+            'border-color': '#10b981',
+            'border-width': 4,
+            'border-opacity': 1,
+            'overlay-color': '#10b981',
+            'overlay-padding': 6,
+            'overlay-opacity': 0.35,
+          },
+        },
+        {
+          selector: 'node.diff-removed',
+          style: {
+            'border-color': '#ef4444',
+            'border-width': 3,
+            'border-style': 'dashed',
+            'border-opacity': 0.8,
+            opacity: 0.45,
+          },
+        },
+        {
+          selector: 'node.diff-modified',
+          style: {
+            'border-color': '#f59e0b',
+            'border-width': 4,
+            'border-opacity': 1,
+            'overlay-color': '#f59e0b',
+            'overlay-padding': 6,
+            'overlay-opacity': 0.35,
+          },
+        },
+        {
+          selector: 'edge.diff-added',
+          style: {
+            'line-color': '#10b981',
+            'target-arrow-color': '#10b981',
+            width: 3.5,
+          },
+        },
+        {
+          selector: 'edge.diff-removed',
+          style: {
+            'line-color': '#ef4444',
+            'target-arrow-color': '#ef4444',
+            'line-style': 'dashed',
+            width: 2.5,
+            opacity: 0.35,
+          },
+        },
       ],
       layout: { name: 'preset' },
       minZoom: 0.1,
@@ -720,52 +843,78 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
 
     // 重新布局
     if (cy.nodes().length === 0) return;
-    const nodeCount = cy.nodes().length;
-    let layoutConfig: any;
-    if (nodeCount <= 10) {
-      layoutConfig = {
-        name: 'circle',
-        animate: true,
-        animationDuration: 700,
-        padding: 80,
-        radius: Math.max(200, nodeCount * 60),
-        startAngle: (3 / 2) * Math.PI,
-        clockwise: true,
-        fit: true,
-      };
-    } else if (nodeCount <= 60) {
-      layoutConfig = {
-        name: 'fcose',
-        animate: true,
-        animationDuration: 900,
-        padding: 60,
-        idealEdgeLength: 120,
-        nodeRepulsion: 6000,
-        edgeElasticity: 0.45,
-        gravity: 0.3,
-        fit: true,
-        randomize: false,
-      };
-    } else {
-      layoutConfig = {
-        name: 'concentric',
-        animate: true,
-        animationDuration: 1000,
-        padding: 80,
-        concentric: (node: any) => node.degree(),
-        levelWidth: () => 2,
-        minNodeSpacing: 60,
-        fit: true,
-        clockwise: true,
-        startAngle: (3 / 2) * Math.PI,
-      };
-    }
 
-    const layout = cy.layout(layoutConfig);
-    layout.on('layoutstop', () => cy.fit(undefined, 60));
-    layout.run();
+    if (isPlayback && savedPositionsRef.current.size > 0) {
+      // ── 回放模式：坐标锚定与增量布局 ─────────────────────
+      cy.nodes().forEach((n) => {
+        const id = n.id();
+        const saved = savedPositionsRef.current.get(id);
+        if (saved) {
+          n.position(saved);
+        } else {
+          // 新增节点：找已锚定的相邻节点摆放在附近
+          const connected = n.connectedEdges();
+          let neighborPos: { x: number; y: number } | undefined = undefined;
+          for (let i = 0; i < connected.length; i++) {
+            const e = connected[i];
+            const otherId = e.source().id() === id ? e.target().id() : e.source().id();
+            const p = savedPositionsRef.current.get(otherId);
+            if (p) {
+              neighborPos = p;
+              break;
+            }
+          }
+          if (neighborPos) {
+            const newPos = { x: neighborPos.x + 60, y: neighborPos.y + 60 };
+            n.position(newPos);
+            savedPositionsRef.current.set(id, newPos);
+          } else {
+            const newPos = { x: 300 + (Math.random() - 0.5) * 160, y: 300 + (Math.random() - 0.5) * 160 };
+            n.position(newPos);
+            savedPositionsRef.current.set(id, newPos);
+          }
+        }
+      });
+
+      const layout = cy.layout({
+        name: 'preset',
+        animate: true,
+        animationDuration: 400,
+        fit: false,
+      });
+      layout.run();
+    } else {
+      // ── 常规模式：根据节点数执行同心圆/FCoSE/圆环布局 ──
+      runForceLayout();
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, topoMode]);
+  }, [nodes, topoMode, isPlayback]);
+
+  /* ── 差异高亮响应 ── */
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+
+    cy.elements().removeClass('diff-added diff-removed diff-modified');
+
+    if (!diffHighlight) return;
+
+    diffHighlight.addedNodeIds?.forEach((id) => {
+      cy.getElementById(id).addClass('diff-added');
+    });
+    diffHighlight.removedNodeIds?.forEach((id) => {
+      cy.getElementById(id).addClass('diff-removed');
+    });
+    diffHighlight.modifiedNodeIds?.forEach((id) => {
+      cy.getElementById(id).addClass('diff-modified');
+    });
+    diffHighlight.addedEdgeIds?.forEach((id) => {
+      cy.getElementById(id).addClass('diff-added');
+    });
+    diffHighlight.removedEdgeIds?.forEach((id) => {
+      cy.getElementById(id).addClass('diff-removed');
+    });
+  }, [diffHighlight]);
 
   /* ── 边标签显示控制 ── */
   useEffect(() => {

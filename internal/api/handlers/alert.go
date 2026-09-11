@@ -112,6 +112,15 @@ func (h *AlertHandler) ListAlerts(c *gin.Context) {
 		query.FlappingOnly = true
 	}
 
+	if d := c.Query("dismissed"); d != "" {
+		query.Dismissed = d
+	}
+	if d := c.Query("dismissed_only"); d == "true" || d == "1" {
+		query.DismissedOnly = true
+	}
+	if id := c.Query("include_dismissed"); id == "true" || id == "1" {
+		query.IncludeDismissed = true
+	}
 	if st := c.Query("start_time"); st != "" {
 		if t, err := time.Parse(time.RFC3339, st); err == nil {
 			query.StartTime = &t
@@ -327,4 +336,66 @@ func (h *AlertHandler) UpdateConfig(c *gin.Context) {
 	}
 
 	response.OK(c, h.alertSvc.GetConfig(c.Request.Context()))
+}
+
+// DismissAlert 软屏蔽指定告警（从 Feed 默认视图隐藏）
+// @Summary 软屏蔽指定告警
+// @Description 将指定 ID 或指纹的告警标记为 Dismissed，使其不再出现在默认 Feed 视图中。操作可逆，通过 RestoreAlert 恢复
+// @Tags Alerts
+// @Produce json
+// @Param id path string true "告警实例唯一 ID 或指纹 (SHA256)"
+// @Param by query string false "操作人标识"
+// @Success 200 {object} response.Response
+// @Router /api/v1/alerts/{id}/dismiss [post]
+func (h *AlertHandler) DismissAlert(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		id = c.Param("fingerprint")
+	}
+	if id == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing alert id")
+		return
+	}
+	by := c.Query("by")
+
+	if err := h.alertSvc.DismissAlert(c.Request.Context(), id, by); err != nil {
+		if errors.Is(err, alert.ErrAlertNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "alert not found")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "dismissed", "id": id, "fingerprint": id})
+}
+
+// RestoreAlert 取消告警的 Dismiss 状态，使其重新出现在 Feed 中
+// @Summary 恢复已屏蔽告警
+// @Description 取消指定 ID 或指纹告警的 Dismissed 标记，使其重新出现在默认 Feed 视图中
+// @Tags Alerts
+// @Produce json
+// @Param id path string true "告警实例唯一 ID 或指纹 (SHA256)"
+// @Success 200 {object} response.Response
+// @Router /api/v1/alerts/{id}/restore [post]
+func (h *AlertHandler) RestoreAlert(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		id = c.Param("fingerprint")
+	}
+	if id == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "missing alert id")
+		return
+	}
+
+	if err := h.alertSvc.RestoreAlert(c.Request.Context(), id); err != nil {
+		if errors.Is(err, alert.ErrAlertNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "alert not found")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "restored", "id": id, "fingerprint": id})
 }

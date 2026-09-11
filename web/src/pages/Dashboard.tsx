@@ -65,7 +65,7 @@ export default function Dashboard() {
     noise_reduction_rate: 0,
   });
   const [providers, setProviders] = useState<DataProvider[]>([]);
-  const [lastSyncLog, setLastSyncLog] = useState<SyncLog | null>(null);
+  const [_lastSyncLog, setLastSyncLog] = useState<SyncLog | null>(null);
   const [governanceConfig, setGovernanceConfig] = useState<AlertGovernanceConfig | null>(null);
 
   const loadAllData = async () => {

@@ -118,6 +118,8 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.PUT("/alerts/config", alertH.UpdateConfig)
 	s.router.GET("/alerts/feed", alertH.ListAlerts)
 	s.router.GET("/alerts", alertH.ListAlerts)
+	s.router.POST("/alerts/:id/dismiss", alertH.DismissAlert)
+	s.router.POST("/alerts/:id/restore", alertH.RestoreAlert)
 	s.router.GET("/incidents", alertH.ListIncidents)
 	s.router.GET("/incidents/stats", alertH.GetIncidentStats)
 	s.router.GET("/incidents/:id", alertH.GetIncident)
@@ -173,6 +175,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 
 	// Topology
 	s.router.GET("/topology", topologyH.QueryTopology)
+	s.router.GET("/topology/timeline", topologyH.QueryTopologyTimeline)
 	s.router.GET("/topology/live", topologyH.QueryTopologyLive)
 
 	// Device / Monitor

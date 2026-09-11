@@ -5,7 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
+	"time"
 
+	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
@@ -16,25 +19,95 @@ type TopologyResult struct {
 	Count int              // 节点数量
 }
 
-// AnalysisService 分析服务编排层。
-// 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力。
-type AnalysisService struct {
-	graph graph.GraphDB
-	lock  *snapshot.GraphLock
-}
+// AnalysisOption 分析服务选项函数。
+type AnalysisOption func(*AnalysisService)
 
-// NewAnalysisService 创建 AnalysisService 实例。
-func NewAnalysisService(gdb graph.GraphDB, lock *snapshot.GraphLock) *AnalysisService {
-	return &AnalysisService{
-		graph: gdb,
-		lock:  lock,
+// WithAnalysisSnapshotManager 注入 SnapshotManager 用于加载快照。
+func WithAnalysisSnapshotManager(mgr *snapshot.SnapshotManager) AnalysisOption {
+	return func(s *AnalysisService) {
+		s.snapMgr = mgr
 	}
 }
 
-// QueryTopology 查询网络拓扑数据。
-// 内部管理 RLock，构建 Cypher 并调用 graph.Query。
+// alertTimelineProvider 时间轴事件提供者接口。
+type alertTimelineProvider interface {
+	ListIncidents(ctx context.Context, limit int, status string) ([]*alert.Incident, error)
+}
+
+// WithAnalysisAlertService 注入告警/故障服务用于时间轴事件打点。
+func WithAnalysisAlertService(svc alertTimelineProvider) AnalysisOption {
+	return func(s *AnalysisService) {
+		s.alertSvc = svc
+	}
+}
+
+// TimelineItem 快照时序关键帧信息。
+type TimelineItem struct {
+	SnapshotName string    `json:"snapshot_name"`
+	Timestamp    time.Time `json:"timestamp"`
+	NodeCount    int       `json:"node_count"`
+	RelCount     int       `json:"rel_count"`
+	Description  string    `json:"description,omitempty"`
+	IsCurrent    bool      `json:"is_current"`
+}
+
+// TimelineEvent 时间轴关键事件点（如告警或故障）。
+type TimelineEvent struct {
+	ID          string    `json:"id"`
+	Type        string    `json:"type"` // "incident" | "alert"
+	Title       string    `json:"title"`
+	Severity    string    `json:"severity"`
+	Timestamp   time.Time `json:"timestamp"`
+	RelatedNode string    `json:"related_node,omitempty"`
+}
+
+// TopologyTimelineResult 时间轴聚合数据结果。
+type TopologyTimelineResult struct {
+	Timeline []TimelineItem  `json:"timeline"`
+	Events   []TimelineEvent `json:"events"`
+}
+
+// AnalysisService 分析服务编排层。
+// 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力。
+type AnalysisService struct {
+	graph    graph.GraphDB
+	lock     *snapshot.GraphLock
+	snapMgr  *snapshot.SnapshotManager
+	alertSvc alertTimelineProvider
+}
+
+// NewAnalysisService 创建 AnalysisService 实例。
+func NewAnalysisService(gdb graph.GraphDB, lock *snapshot.GraphLock, opts ...AnalysisOption) *AnalysisService {
+	s := &AnalysisService{
+		graph: gdb,
+		lock:  lock,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// QueryTopology 查询网络拓扑数据（查询默认实时 default 数据库）。
 // label 为空时默认 "Device"，limit <= 0 时默认 100。
 func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit int) (*TopologyResult, error) {
+	return s.QueryTopologyWithSnapshot(ctx, "default", label, limit)
+}
+
+// QueryTopologyWithSnapshot 查询指定快照（或默认库）的网络拓扑数据。
+// 当 snapshotName 不为空且不为 "default" 时，若注入了 SnapshotManager 则先 EnsureLoaded，然后按指定快照 DB 查询。
+func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*TopologyResult, error) {
+	dbName := "default"
+	if snapshotName != "" {
+		dbName = snapshotName
+	}
+
+	if dbName != "default" && s.snapMgr != nil {
+		if err := s.snapMgr.EnsureLoaded(ctx, dbName); err != nil {
+			return nil, fmt.Errorf("ensure snapshot %q loaded: %w", dbName, err)
+		}
+	}
+
 	s.lock.RLock()
 	defer s.lock.RUnlock()
 
@@ -52,8 +125,8 @@ func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit
 			"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri LIMIT %d",
 		label, limit,
 	)
-	rows, err := s.graph.Query(ctx, "default", cypher, map[string]any{
-		"_db": "default",
+	rows, err := s.graph.Query(ctx, dbName, cypher, map[string]any{
+		"_db": dbName,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query topology: %w", err)
@@ -124,6 +197,95 @@ func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit
 		results = append(results, item.props)
 	}
 
-	slog.Info("query_topology completed", "label", label, "count", len(results))
+	slog.Info("query_topology completed", "db", dbName, "label", label, "count", len(results))
 	return &TopologyResult{Nodes: results, Count: len(results)}, nil
+}
+
+// GetTopologyTimeline 获取拓扑回放时间轴数据，聚合有序快照列表与关键事件。
+func (s *AnalysisService) GetTopologyTimeline(ctx context.Context, startTime, endTime string, limit int) (*TopologyTimelineResult, error) {
+	res := &TopologyTimelineResult{
+		Timeline: make([]TimelineItem, 0),
+		Events:   make([]TimelineEvent, 0),
+	}
+
+	var startT, endT time.Time
+	if startTime != "" {
+		if t, err := time.Parse(time.RFC3339, startTime); err == nil {
+			startT = t
+		}
+	}
+	if endTime != "" {
+		if t, err := time.Parse(time.RFC3339, endTime); err == nil {
+			endT = t
+		}
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+
+	if s.snapMgr != nil {
+		metas, err := s.snapMgr.List(ctx)
+		if err == nil {
+			active := s.snapMgr.ActiveSnapshot()
+			// 按 CreatedAt 升序排序
+			sort.Slice(metas, func(i, j int) bool {
+				return metas[i].CreatedAt.Before(metas[j].CreatedAt)
+			})
+
+			for _, m := range metas {
+				if !startT.IsZero() && m.CreatedAt.Before(startT) {
+					continue
+				}
+				if !endT.IsZero() && m.CreatedAt.After(endT) {
+					continue
+				}
+				res.Timeline = append(res.Timeline, TimelineItem{
+					SnapshotName: m.Name,
+					Timestamp:    m.CreatedAt,
+					NodeCount:    m.NodeCount,
+					RelCount:     m.RelCount,
+					Description:  m.Description,
+					IsCurrent:    m.Name == active || (active == "" && m.Name == "default"),
+				})
+			}
+			if len(res.Timeline) > limit {
+				// 截取最近 limit 个
+				res.Timeline = res.Timeline[len(res.Timeline)-limit:]
+			}
+		} else {
+			slog.Warn("list snapshots for timeline failed", "error", err)
+		}
+	}
+
+	// 聚合告警/故障事件
+	if s.alertSvc != nil {
+		incidents, err := s.alertSvc.ListIncidents(ctx, 100, "")
+		if err == nil {
+			for _, inc := range incidents {
+				if inc == nil {
+					continue
+				}
+				ts := inc.CreatedAt
+				if ts.IsZero() {
+					ts = inc.WindowStart
+				}
+				if !startT.IsZero() && ts.Before(startT) {
+					continue
+				}
+				if !endT.IsZero() && ts.After(endT) {
+					continue
+				}
+				res.Events = append(res.Events, TimelineEvent{
+					ID:          inc.ID,
+					Type:        "incident",
+					Title:       inc.Title,
+					Severity:    string(inc.Severity),
+					Timestamp:   ts,
+					RelatedNode: inc.PrimaryURI,
+				})
+			}
+		}
+	}
+
+	return res, nil
 }

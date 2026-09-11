@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
@@ -158,6 +159,34 @@ func (s *AlertService) UpdateConfig(ctx context.Context, cfg alert.AggregatorCon
 	s.aggregator.UpdateConfig(cfg)
 	if err := s.repo.SaveGovernanceConfig(ctx, cfg); err != nil {
 		slog.Warn("save governance config to repo failed", "error", err)
+	}
+	return nil
+}
+
+// DismissAlert 软屏蔽指定告警实例，使其不再出现在默认 Feed 视图中。
+// identifier 优先支持告警唯一实例 ID，兼容支持指纹；by 为操作人标识（可选）。
+func (s *AlertService) DismissAlert(ctx context.Context, identifier, by string) error {
+	if err := s.aggregator.DismissAlert(identifier, by); err != nil {
+		return err
+	}
+	if s.repo != nil {
+		if err := s.repo.DismissAlert(ctx, identifier, by, time.Now()); err != nil {
+			slog.Warn("persist alert dismiss to repo failed", "identifier", identifier, "error", err)
+		}
+	}
+	return nil
+}
+
+// RestoreAlert 取消指定告警的 Dismiss 状态，使其重新出现在 Feed 中。
+// identifier 优先支持告警唯一实例 ID，兼容支持指纹。
+func (s *AlertService) RestoreAlert(ctx context.Context, identifier string) error {
+	if err := s.aggregator.RestoreAlert(identifier); err != nil {
+		return err
+	}
+	if s.repo != nil {
+		if err := s.repo.RestoreAlert(ctx, identifier); err != nil {
+			slog.Warn("persist alert restore to repo failed", "identifier", identifier, "error", err)
+		}
 	}
 	return nil
 }

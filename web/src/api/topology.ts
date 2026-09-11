@@ -1,26 +1,46 @@
 import client from './client';
-import type { TopologyData } from './types';
+import type { TopologyData, TopologyTimelineData } from './types';
 
-/** 查询图拓扑 — GET /api/v1/topology */
+/** 查询图拓扑 — GET /api/v1/topology，可指定 snapshot 历史快照 */
 export async function fetchTopology(
   label: string = 'Device',
-  limit: number = 100
+  limit: number = 100,
+  snapshot?: string
 ): Promise<TopologyData> {
-  const { data } = await client.get<TopologyData>('/api/v1/topology', {
-    params: { label, limit },
-  });
+  const params: Record<string, unknown> = { label, limit };
+  if (snapshot) {
+    params.snapshot = snapshot;
+  }
+  const { data } = await client.get<TopologyData>('/api/v1/topology', { params });
   return data;
 }
 
-/** 查询全部标签的拓扑节点（多 Label 批量查询） */
+/** 查询全部标签的拓扑节点（多 Label 批量查询），支持历史快照 */
 export async function fetchAllTopology(
   labels: string[],
-  limit: number = 200
+  limit: number = 200,
+  snapshot?: string
 ): Promise<TopologyData> {
   const results = await Promise.all(
-    labels.map((label) => fetchTopology(label, limit))
+    labels.map((label) => fetchTopology(label, limit, snapshot))
   );
 
   const allNodes = results.flatMap((r) => r.nodes);
-  return { nodes: allNodes, count: allNodes.length };
+  return {
+    nodes: allNodes,
+    count: allNodes.length,
+    snapshot,
+  };
+}
+
+/** 获取拓扑回放时间轴数据 — GET /api/v1/topology/timeline */
+export async function fetchTopologyTimeline(params?: {
+  start_time?: string;
+  end_time?: string;
+  limit?: number;
+}): Promise<TopologyTimelineData> {
+  const { data } = await client.get<TopologyTimelineData>('/api/v1/topology/timeline', {
+    params,
+  });
+  return data;
 }

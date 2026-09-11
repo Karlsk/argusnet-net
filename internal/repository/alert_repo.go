@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,10 @@ type AlertRepository interface {
 	SaveCorrelationRulesBatch(ctx context.Context, rules []alert.CorrelationRule) error
 	ListProviderDedupRules(ctx context.Context) ([]*alert.ProviderDedupRule, error)
 	SaveProviderDedupRulesBatch(ctx context.Context, rules []alert.ProviderDedupRule) error
+
+	// 告警软屏蔽与恢复接口 (identifier 支持告警唯一实例 ID 或指纹)
+	DismissAlert(ctx context.Context, identifier string, dismissedBy string, dismissedAt time.Time) error
+	RestoreAlert(ctx context.Context, identifier string) error
 
 	// 聚合配置接口
 	GetGovernanceConfig(ctx context.Context) (*alert.AggregatorConfig, error)
@@ -93,10 +98,11 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 
 	upsertAlertSQL := `
 		INSERT INTO incident_alerts (
-			incident_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity,
-			count, flap_count, labels, description, started_at, last_seen_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			incident_id, alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity,
+			count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		ON CONFLICT (incident_id, fingerprint) DO UPDATE SET
+			alert_id = COALESCE(EXCLUDED.alert_id, incident_alerts.alert_id),
 			provider_id = EXCLUDED.provider_id,
 			provider_name = EXCLUDED.provider_name,
 			severity = EXCLUDED.severity,
@@ -104,7 +110,9 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 			flap_count = EXCLUDED.flap_count,
 			labels = EXCLUDED.labels,
 			description = EXCLUDED.description,
-			last_seen_at = EXCLUDED.last_seen_at
+			last_seen_at = EXCLUDED.last_seen_at,
+			dismissed_at = COALESCE(EXCLUDED.dismissed_at, incident_alerts.dismissed_at),
+			dismissed_by = COALESCE(EXCLUDED.dismissed_by, incident_alerts.dismissed_by)
 	`
 
 	for _, inc := range incidents {
@@ -133,9 +141,14 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 			if a == nil {
 				continue
 			}
+			alertID := a.ID
+			if alertID == "" {
+				alertID = a.Fingerprint
+			}
 			labelsJSON, _ := json.Marshal(a.Labels)
 			_, err := tx.Exec(ctx, upsertAlertSQL,
 				inc.ID,
+				alertID,
 				a.Fingerprint,
 				a.ProviderID,
 				a.ProviderName,
@@ -150,6 +163,8 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 				a.Description,
 				a.StartedAt,
 				a.LastSeenAt,
+				a.DismissedAt,
+				a.DismissedBy,
 			)
 			if err != nil {
 				return fmt.Errorf("upsert incident alert %s: %w", a.Fingerprint, err)
@@ -196,7 +211,7 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 	inc.Status = alert.IncidentStatus(st)
 
 	alertsSQL := `
-		SELECT fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at
+		SELECT alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
 		FROM incident_alerts
 		WHERE incident_id = $1
 		ORDER BY last_seen_at DESC
@@ -209,13 +224,16 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 
 	for rows.Next() {
 		var a alert.NormalizedAlert
+		var alertID *string
 		var aSev string
 		var labelsJSON []byte
 		var desc *string
 		var provID *string
 		var provName *string
+		var dismissedBy *string
 
 		if err := rows.Scan(
+			&alertID,
 			&a.Fingerprint,
 			&provID,
 			&provName,
@@ -230,10 +248,17 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 			&desc,
 			&a.StartedAt,
 			&a.LastSeenAt,
+			&a.DismissedAt,
+			&dismissedBy,
 		); err != nil {
 			return nil, fmt.Errorf("scan incident alert: %w", err)
 		}
 
+		if alertID != nil && *alertID != "" {
+			a.ID = *alertID
+		} else {
+			a.ID = a.Fingerprint
+		}
 		if provID != nil {
 			a.ProviderID = *provID
 		}
@@ -243,6 +268,9 @@ func (r *PGAlertRepository) GetIncident(ctx context.Context, id string) (*alert.
 		a.Severity = alert.Severity(aSev)
 		if desc != nil {
 			a.Description = *desc
+		}
+		if dismissedBy != nil {
+			a.DismissedBy = *dismissedBy
 		}
 		if len(labelsJSON) > 0 {
 			_ = json.Unmarshal(labelsJSON, &a.Labels)
@@ -375,27 +403,32 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 	// 批量查询所有匹配事件关联的 alerts
 	if len(incidentIDs) > 0 {
 		alertsSQL := `
-			SELECT incident_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at
+			SELECT incident_id, alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity, count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
 			FROM incident_alerts
 			WHERE incident_id = ANY($1)
 			ORDER BY last_seen_at DESC
 		`
 		aRows, err := r.pool.Query(ctx, alertsSQL, incidentIDs)
-		if err == nil {
+		if err != nil {
+			slog.Warn("query incident alerts failed", "error", err)
+		} else {
 			defer aRows.Close()
 			alertMap := make(map[string][]*alert.NormalizedAlert)
 
 			for aRows.Next() {
 				var incID string
+				var alertID *string
 				var a alert.NormalizedAlert
 				var aSev string
 				var labelsJSON []byte
 				var desc *string
 				var provID *string
 				var provName *string
+				var dismissedBy *string
 
 				if err := aRows.Scan(
 					&incID,
+					&alertID,
 					&a.Fingerprint,
 					&provID,
 					&provName,
@@ -410,7 +443,14 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 					&desc,
 					&a.StartedAt,
 					&a.LastSeenAt,
+					&a.DismissedAt,
+					&dismissedBy,
 				); err == nil {
+					if alertID != nil && *alertID != "" {
+						a.ID = *alertID
+					} else {
+						a.ID = a.Fingerprint
+					}
 					if provID != nil {
 						a.ProviderID = *provID
 					}
@@ -420,6 +460,9 @@ func (r *PGAlertRepository) ListIncidentsPaged(ctx context.Context, query alert.
 					a.Severity = alert.Severity(aSev)
 					if desc != nil {
 						a.Description = *desc
+					}
+					if dismissedBy != nil {
+						a.DismissedBy = *dismissedBy
 					}
 					if len(labelsJSON) > 0 {
 						_ = json.Unmarshal(labelsJSON, &a.Labels)
@@ -855,6 +898,34 @@ func (r *PGAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert.
 	return nil
 }
 
+// DismissAlert 软屏蔽某条告警（优先按 alert_id 精准匹配，兼容 fingerprint）。
+func (r *PGAlertRepository) DismissAlert(ctx context.Context, identifier string, dismissedBy string, dismissedAt time.Time) error {
+	query := `
+		UPDATE incident_alerts
+		SET dismissed_at = $1, dismissed_by = $2
+		WHERE alert_id = $3 OR (alert_id IS NULL AND fingerprint = $3)
+	`
+	_, err := r.pool.Exec(ctx, query, dismissedAt, dismissedBy, identifier)
+	if err != nil {
+		return fmt.Errorf("dismiss alert %s in pg: %w", identifier, err)
+	}
+	return nil
+}
+
+// RestoreAlert 恢复已被软屏蔽的告警。
+func (r *PGAlertRepository) RestoreAlert(ctx context.Context, identifier string) error {
+	query := `
+		UPDATE incident_alerts
+		SET dismissed_at = NULL, dismissed_by = NULL
+		WHERE alert_id = $1 OR (alert_id IS NULL AND fingerprint = $1)
+	`
+	_, err := r.pool.Exec(ctx, query, identifier)
+	if err != nil {
+		return fmt.Errorf("restore alert %s in pg: %w", identifier, err)
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // 内存 Fallback 实现: MemAlertRepository
 // ---------------------------------------------------------------------------
@@ -1160,5 +1231,33 @@ func (m *MemAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.config = &cfg
+	return nil
+}
+
+func (m *MemAlertRepository) DismissAlert(_ context.Context, identifier string, dismissedBy string, dismissedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, inc := range m.incidents {
+		for _, a := range inc.Alerts {
+			if (a.ID != "" && a.ID == identifier) || a.Fingerprint == identifier {
+				a.DismissedAt = &dismissedAt
+				a.DismissedBy = dismissedBy
+			}
+		}
+	}
+	return nil
+}
+
+func (m *MemAlertRepository) RestoreAlert(_ context.Context, identifier string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, inc := range m.incidents {
+		for _, a := range inc.Alerts {
+			if (a.ID != "" && a.ID == identifier) || a.Fingerprint == identifier {
+				a.DismissedAt = nil
+				a.DismissedBy = ""
+			}
+		}
+	}
 	return nil
 }

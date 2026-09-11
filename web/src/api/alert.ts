@@ -17,6 +17,7 @@ export interface RawAlert {
 }
 
 export interface NormalizedAlert {
+  id?: string;
   fingerprint: string;
   provider_id?: string;
   provider_name?: string;
@@ -33,6 +34,10 @@ export interface NormalizedAlert {
   description?: string;
   incident_id?: string;
   incident_title?: string;
+  /** 软屏蔽时间，有值表示已被 Dismiss */
+  dismissed_at?: string;
+  /** Dismiss 操作人 */
+  dismissed_by?: string;
 }
 
 export interface Incident {
@@ -375,6 +380,8 @@ export async function submitRCAFeedback(
   }
 }
 
+export type DismissedFilter = 'false' | 'true' | 'all' | 'only';
+
 export interface AlertQueryParams {
   page?: number;
   page_size?: number;
@@ -385,6 +392,12 @@ export interface AlertQueryParams {
   keyword?: string;
   flapping?: boolean;
   flapping_only?: boolean;
+  /** true 时返回包含已 Dismiss 的全部告警 (兼容保留) */
+  include_dismissed?: boolean;
+  /** 仅返回被 Dismiss 的告警 */
+  dismissed_only?: boolean;
+  /** 三态过滤: 'false'(默认仅活跃), 'true'/'only'(仅已忽略), 'all'(全部未忽略+已忽略) */
+  dismissed?: DismissedFilter | string;
   start_time?: string;
   end_time?: string;
 }
@@ -392,6 +405,8 @@ export interface AlertQueryParams {
 export interface AlertPageResult {
   items: NormalizedAlert[];
   total: number;
+  active_total?: number;
+  dismissed_total?: number;
   page: number;
   page_size: number;
 }
@@ -410,12 +425,15 @@ export async function fetchAlertsFeedPaged(params: AlertQueryParams = {}): Promi
   if (params.keyword) query.set('keyword', params.keyword);
   if (params.flapping !== undefined) query.set('flapping', String(params.flapping));
   if (params.flapping_only !== undefined) query.set('flapping_only', String(params.flapping_only));
+  if (params.dismissed) query.set('dismissed', params.dismissed);
+  if (params.dismissed_only) query.set('dismissed_only', 'true');
+  if (params.include_dismissed) query.set('include_dismissed', 'true');
   if (params.start_time) query.set('start_time', params.start_time);
   if (params.end_time) query.set('end_time', params.end_time);
 
   const url = `/api/v1/alerts/feed${query.toString() ? `?${query.toString()}` : ''}`;
   const { data } = await client.get<AlertPageResult>(url);
-  return data || { items: [], total: 0, page: 1, page_size: 20 };
+  return data || { items: [], total: 0, active_total: 0, dismissed_total: 0, page: 1, page_size: 20 };
 }
 
 /**
@@ -438,7 +456,19 @@ export async function fetchAlertsFeed(params?: {
   });
   return res.items || [];
 }
+/**
+ * 软屏蔽指定告警 — POST /api/v1/alerts/{id}/dismiss
+ * 被屏蔽的告警不再出现在默认 Feed 视图，操作可逆。支持告警实例唯一 ID (优先) 或指纹。
+ */
+export async function dismissAlert(id: string, by?: string): Promise<void> {
+  const params = by ? `?by=${encodeURIComponent(by)}` : '';
+  await client.post(`/api/v1/alerts/${encodeURIComponent(id)}/dismiss${params}`);
+}
 
-
-
-
+/**
+ * 取消告警的 Dismiss 状态，使其重新出现在 Feed 中 — POST /api/v1/alerts/{id}/restore
+ * 支持告警实例唯一 ID (优先) 或指纹。
+ */
+export async function restoreAlert(id: string): Promise<void> {
+  await client.post(`/api/v1/alerts/${encodeURIComponent(id)}/restore`);
+}

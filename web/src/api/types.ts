@@ -11,6 +11,7 @@ export interface ApiResponse<T = unknown> {
 export interface TopologyData {
   nodes: TopologyNode[];
   count: number;
+  snapshot?: string;
 }
 
 /** 拓扑节点（Neo4j 返回的 map） */
@@ -115,3 +116,30 @@ export interface AuditEntry {
 export interface HealthData {
   status: string;
 }
+
+/** 拓扑回放时间轴关键帧 */
+export interface TopologyTimelineItem {
+  snapshot_name: string;
+  timestamp: string;
+  node_count: number;
+  rel_count: number;
+  description?: string;
+  is_current: boolean;
+}
+
+/** 拓扑回放时间轴关键事件打点 */
+export interface TopologyTimelineEvent {
+  id: string;
+  type: string; // incident | alert
+  title: string;
+  severity: string;
+  timestamp: string;
+  related_node?: string;
+}
+
+/** 拓扑时间轴数据响应 */
+export interface TopologyTimelineData {
+  timeline: TopologyTimelineItem[];
+  events: TopologyTimelineEvent[];
+}
+

@@ -377,8 +377,7 @@ func main() {
 	scheduler := service.NewSyncScheduler(syncSvc)
 	defer scheduler.Stop()
 	configMgr.SetScheduler(scheduler)
-// 8.5 初始化 AnalysisService 和 SnapshotService
-	analysisSvc := service.NewAnalysisService(gdb, lock)
+	// 8.5 初始化 SnapshotService
 	snapshotSvc := service.NewSnapshotService(snapMgr)
 
 	// 10. 初始化 DeviceService（只读，不需要 GraphLock）
@@ -397,6 +396,13 @@ func main() {
 	if err := alertSvc.InitFromRepo(ctx); err != nil {
 		slog.Warn("init alert service from repo failed", "error", err)
 	}
+
+	// 10.2 初始化 AnalysisService (支持快照拓扑与时间轴聚合)
+	analysisSvc := service.NewAnalysisService(
+		gdb, lock,
+		service.WithAnalysisSnapshotManager(snapMgr),
+		service.WithAnalysisAlertService(alertSvc),
+	)
 
 
 

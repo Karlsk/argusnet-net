@@ -1,11 +1,41 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { Select, InputNumber, Button, Drawer, Spin, Tag, Switch, Divider, message, Popover, Tooltip, Tabs } from 'antd';
-import { ReloadOutlined, FullscreenOutlined, FullscreenExitOutlined, ExpandOutlined, SearchOutlined, SettingOutlined, FileTextOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import {
+  Select,
+  InputNumber,
+  Button,
+  Drawer,
+  Spin,
+  Tag,
+  Switch,
+  Divider,
+  message,
+  Popover,
+  Tooltip,
+  Tabs,
+} from 'antd';
+import {
+  ReloadOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
+  ExpandOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  FileTextOutlined,
+  InfoCircleOutlined,
+  HistoryOutlined,
+} from '@ant-design/icons';
+import dayjs from 'dayjs';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
-import type { TopoMode, TopologyGraphHandle } from '../components/TopologyGraph/TopologyGraph';
-import { fetchAllTopology } from '../api/topology';
-import type { TopologyNode, TopologyData } from '../api/types';
+import type { TopoMode, TopologyGraphHandle, DiffHighlight } from '../components/TopologyGraph/TopologyGraph';
+import TopologyTimeline from '../components/TopologyTimeline/TopologyTimeline';
+import { fetchAllTopology, fetchTopologyTimeline } from '../api/topology';
+import type {
+  TopologyNode,
+  TopologyData,
+  TopologyTimelineItem,
+  TopologyTimelineEvent,
+} from '../api/types';
 import { DeviceConfigViewer } from '../components/DeviceConfig/DeviceConfigViewer';
 
 const TOPO_TYPE_OPTIONS = [
@@ -41,16 +71,83 @@ export default function Topology() {
   const [searchKeyword, setSearchKeyword] = useState('');
   const [advOpen, setAdvOpen] = useState(false);
 
+  // ── 时空回放状态 ─────────────────────────────────────────
+  const [isPlayback, setIsPlayback] = useState(false);
+  const [timeline, setTimeline] = useState<TopologyTimelineItem[]>([]);
+  const [timelineEvents, setTimelineEvents] = useState<TopologyTimelineEvent[]>([]);
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
+  const [diffHighlight, setDiffHighlight] = useState<DiffHighlight | undefined>(undefined);
+  const [diffSummary, setDiffSummary] = useState<{
+    addedNodes: number;
+    removedNodes: number;
+    modifiedNodes: number;
+    addedRels: number;
+    removedRels: number;
+  } | undefined>(undefined);
+
+  const prevNodesRef = useRef<TopologyNode[]>([]);
+
   /** Cytoscape 实例句柄，用于适应画布 */
   const graphRef = useRef<TopologyGraphHandle>(null);
   /** 图容器 div，用于全屏 */
   const graphContainerRef = useRef<HTMLDivElement>(null);
 
-  const doQuery = async () => {
+  // ── 拓扑查询方法 ─────────────────────────────────────────
+  const doQuery = async (snapshotName?: string) => {
     setLoading(true);
     try {
       const labels = LABEL_MAP[selectedType] || ['Device'];
-      const result = await fetchAllTopology(labels, limit);
+      const result = await fetchAllTopology(labels, limit, snapshotName);
+
+      // 计算前后两帧差异（差量动效）
+      if (isPlayback && prevNodesRef.current.length > 0) {
+        const currentUris = new Set<string>(
+          result.nodes.map((n) => n.uri).filter((u): u is string => Boolean(u))
+        );
+        const prevUris = new Set<string>(
+          prevNodesRef.current.map((n) => n.uri).filter((u): u is string => Boolean(u))
+        );
+
+        const addedNodeIds = Array.from(currentUris).filter((u) => !prevUris.has(u));
+        const removedNodeIds = Array.from(prevUris).filter((u) => !currentUris.has(u));
+
+        const prevMap = new Map<string, TopologyNode>(
+          prevNodesRef.current
+            .filter((n): n is TopologyNode & { uri: string } => Boolean(n.uri))
+            .map((n) => [n.uri, n])
+        );
+        const currentMap = new Map<string, TopologyNode>(
+          result.nodes
+            .filter((n): n is TopologyNode & { uri: string } => Boolean(n.uri))
+            .map((n) => [n.uri, n])
+        );
+
+        const modifiedNodeIds = Array.from(currentUris).filter((u) => {
+          const prevItem = prevMap.get(u);
+          const currItem = currentMap.get(u);
+          if (!prevItem || !currItem) return false;
+          return (
+            JSON.stringify(prevItem.status) !== JSON.stringify(currItem.status) ||
+            JSON.stringify(prevItem.config_hash) !== JSON.stringify(currItem.config_hash)
+          );
+        });
+
+        setDiffHighlight({ addedNodeIds, removedNodeIds, modifiedNodeIds });
+        setDiffSummary({
+          addedNodes: addedNodeIds.length,
+          removedNodes: removedNodeIds.length,
+          modifiedNodes: modifiedNodeIds.length,
+          addedRels: 0,
+          removedRels: 0,
+        });
+      } else {
+        setDiffHighlight(undefined);
+        setDiffSummary(undefined);
+      }
+
+      prevNodesRef.current = result.nodes;
       setData(result);
     } catch (err: unknown) {
       message.error(`查询失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -59,10 +156,80 @@ export default function Topology() {
     }
   };
 
+  // 视图类型改变时重新查当前拓扑
   useEffect(() => {
-    doQuery();
+    if (!isPlayback) {
+      doQuery();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedType]);
+
+  // ── 进入 / 退出回放模式 ────────────────────────────────────
+  const handleTogglePlayback = async () => {
+    if (isPlayback) {
+      // 退出回放
+      setIsPlayback(false);
+      setIsPlaying(false);
+      setDiffHighlight(undefined);
+      setDiffSummary(undefined);
+      doQuery(); // 恢复实时拓扑
+      message.info('已退出回放模式，恢复实时网络态');
+    } else {
+      // 进入回放：拉取时间轴
+      setLoading(true);
+      try {
+        const res = await fetchTopologyTimeline({ limit: 50 });
+        if (!res.timeline || res.timeline.length === 0) {
+          message.warning('暂无可用历史快照，无法启动回放');
+          return;
+        }
+        setTimeline(res.timeline);
+        setTimelineEvents(res.events || []);
+        setIsPlayback(true);
+        // 默认定位到最开始或倒数第二个快照（便于向前播放）
+        const targetIdx = Math.max(0, res.timeline.length - 1);
+        setCurrentIdx(targetIdx);
+        message.success(`已加载 ${res.timeline.length} 帧快照时序链，进入时空回放模式`);
+      } catch (err: unknown) {
+        message.error(`加载时间轴失败：${err instanceof Error ? err.message : '未知错误'}`);
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
+  // 切换快照帧索引时加载对应拓扑
+  const handleIndexChange = (newIdx: number) => {
+    if (!timeline[newIdx]) return;
+    setCurrentIdx(newIdx);
+    const snap = timeline[newIdx];
+    // 如果是最后一帧且是实时快照，查 default，否则按快照名称查
+    const snapName = snap.is_current ? undefined : snap.snapshot_name;
+    doQuery(snapName);
+  };
+
+  // 自动播放定时器
+  useEffect(() => {
+    if (!isPlaying || !isPlayback || timeline.length <= 1) return;
+    const intervalMs = Math.round(1800 / playbackSpeed);
+    const timer = setInterval(() => {
+      setCurrentIdx((prev) => {
+        if (prev >= timeline.length - 1) {
+          setIsPlaying(false);
+          message.info('已播放至最新时序帧');
+          return prev;
+        }
+        const next = prev + 1;
+        const snap = timeline[next];
+        const snapName = snap?.is_current ? undefined : snap?.snapshot_name;
+        doQuery(snapName);
+        return next;
+      });
+    }, intervalMs);
+
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, isPlayback, timeline, playbackSpeed]);
 
   const handleSegmentLists = useCallback((map: Map<string, TopologyNode[]>) => {
     setSegmentListMap(map);
@@ -91,7 +258,7 @@ export default function Topology() {
     ? segmentListMap.get((selectedNode.tunnel_id as string) || '') || []
     : [];
 
-  /** 当前选中节点是否为 Tunnel 节点（逻辑拓扑中 Tunnel 作为节点展示） */
+  /** 当前选中节点是否为 Tunnel 节点 */
   const isTunnelNode =
     selectedNode &&
     ((selectedNode._labels as string[])?.includes('Tunnel') ||
@@ -104,17 +271,21 @@ export default function Topology() {
         (selectedType === 'physical' && !((selectedNode._labels as string[]) || []).includes('Link')))
   );
 
+  const currentSnapshotItem = timeline[currentIdx];
+
   return (
-    <div className="page-content" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div className="page-content" style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
       {/* 工具栏 */}
       <div className="toolbar">
         <Select
           value={selectedType}
           onChange={(v) => setSelectedType(v as any)}
           options={TOPO_TYPE_OPTIONS}
-          style={{ width: 180 }}
+          style={{ width: 160 }}
           size="middle"
+          disabled={isPlayback}
         />
+
         {/* 高级设置 Popover */}
         <Popover
           open={advOpen}
@@ -146,8 +317,12 @@ export default function Topology() {
               <Divider style={{ margin: '12px 0', borderColor: 'var(--border-color)' }} />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: 2 }}>显示连线文本</div>
-                  <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>在连线上显示接口/关系名称</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: 2 }}>
+                    显示连线文本
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
+                    在连线上显示接口/关系名称
+                  </div>
                 </div>
                 <Switch checked={showEdgeLabels} onChange={setShowEdgeLabels} size="small" />
               </div>
@@ -162,9 +337,31 @@ export default function Topology() {
             />
           </Tooltip>
         </Popover>
-        <Button type="primary" icon={<ReloadOutlined />} onClick={doQuery} loading={loading}>
-          查询
+
+        <Button
+          type="primary"
+          icon={<ReloadOutlined />}
+          onClick={() => (isPlayback ? handleIndexChange(currentIdx) : doQuery())}
+          loading={loading}
+        >
+          刷新
         </Button>
+
+        {/* 核心：时空回放模式切换按钮 */}
+        <Button
+          type={isPlayback ? 'primary' : 'default'}
+          danger={isPlayback}
+          icon={<HistoryOutlined />}
+          onClick={handleTogglePlayback}
+          style={{
+            fontWeight: 600,
+            borderColor: isPlayback ? '#ef4444' : '#3b82f6',
+            color: isPlayback ? '#ffffff' : '#3b82f6',
+          }}
+        >
+          {isPlayback ? '退出回放模式' : '时序拓扑回放'}
+        </Button>
+
         {/* 搜索框 */}
         <div className="topo-search-wrap" style={{ marginLeft: '8px' }}>
           <SearchOutlined className="topo-search-icon" />
@@ -175,6 +372,7 @@ export default function Topology() {
             onChange={(e) => setSearchKeyword(e.target.value)}
           />
         </div>
+
         <div style={{ flex: 1 }} />
         <Tag color="blue">{data.count} 节点</Tag>
         <Button icon={<ExpandOutlined />} size="small" title="适应画布" onClick={handleFit} />
@@ -191,6 +389,60 @@ export default function Topology() {
         <Spin spinning={loading} size="large" style={{ position: 'absolute', top: '50%', left: '50%', zIndex: 10 }}>
           <div />
         </Spin>
+
+        {/* 回放模式顶部浮动指示条 */}
+        {isPlayback && currentSnapshotItem && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 16,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 30,
+              background: 'rgba(15, 23, 42, 0.85)',
+              backdropFilter: 'blur(12px)',
+              border: '1px solid rgba(59, 130, 246, 0.4)',
+              borderRadius: 24,
+              padding: '6px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+              fontSize: 13,
+              color: '#f1f5f9',
+            }}
+          >
+            <span
+              style={{
+                display: 'inline-block',
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: '#38bdf8',
+                boxShadow: '0 0 8px #38bdf8',
+              }}
+            />
+            <span>
+              回放时点:{' '}
+              <strong style={{ color: '#60a5fa', fontFamily: 'monospace' }}>
+                {dayjs(currentSnapshotItem.timestamp).format('YYYY-MM-DD HH:mm:ss')}
+              </strong>
+            </span>
+            <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+              {currentSnapshotItem.snapshot_name}
+            </Tag>
+            <Button
+              type="link"
+              size="small"
+              onClick={handleTogglePlayback}
+              style={{ color: '#94a3b8', padding: 0 }}
+            >
+              返回实时
+            </Button>
+          </div>
+        )}
+
+        {/* 拓扑渲染画布 */}
         <TopologyGraph
           ref={graphRef}
           nodes={data.nodes}
@@ -199,7 +451,25 @@ export default function Topology() {
           topoMode={selectedType as TopoMode}
           onSegmentLists={handleSegmentLists}
           searchKeyword={searchKeyword}
+          isPlayback={isPlayback}
+          diffHighlight={diffHighlight}
         />
+
+        {/* 底部时序播放控制器 */}
+        {isPlayback && (
+          <TopologyTimeline
+            timeline={timeline}
+            currentIndex={currentIdx}
+            onIndexChange={handleIndexChange}
+            isPlaying={isPlaying}
+            onTogglePlay={() => setIsPlaying(!isPlaying)}
+            speed={playbackSpeed}
+            onSpeedChange={setPlaybackSpeed}
+            events={timelineEvents}
+            diffSummary={diffSummary}
+            onExit={handleTogglePlayback}
+          />
+        )}
       </div>
 
       {/* 属性与配置抽屉 */}
@@ -281,7 +551,7 @@ export default function Topology() {
                 </div>
               ))}
 
-              {/* SegmentList 详情（逻辑拓扑中点击 Tunnel 节点时显示路径详情） */}
+              {/* SegmentList 详情 */}
               {isTunnelNode && currentSegLists.length > 0 && (
                 <>
                   <Divider
