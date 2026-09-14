@@ -423,10 +423,10 @@ export default function Dashboard() {
                 <Button
                   type="link"
                   size="small"
-                  onClick={() => navigate('/alerts')}
+                  onClick={() => navigate('/incidents')}
                   style={{ padding: 0 }}
                 >
-                  查看全部事件 <ArrowRightOutlined />
+                  更多... <ArrowRightOutlined />
                 </Button>
               }
               style={{
@@ -463,7 +463,7 @@ export default function Dashboard() {
                         cursor: 'pointer',
                         transition: 'background 0.2s',
                       }}
-                      onClick={() => navigate('/alerts')}
+                      onClick={() => navigate(`/incidents?id=${encodeURIComponent(inc.id)}`)}
                     >
                       <div style={{ flex: 1, minWidth: 0, paddingRight: 16 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
@@ -487,7 +487,16 @@ export default function Dashboard() {
                           <span>最近活跃: {new Date(inc.updated_at || inc.window_end).toLocaleTimeString()}</span>
                         </div>
                       </div>
-                      <Button size="small" type="primary" ghost style={{ borderRadius: 4 }}>
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        style={{ borderRadius: 4 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/incidents?id=${encodeURIComponent(inc.id)}`);
+                        }}
+                      >
                         排障分析
                       </Button>
                     </div>
