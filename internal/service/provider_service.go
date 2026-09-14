@@ -148,6 +148,14 @@ func (m *ProviderManager) runKafkaWorker(ctx context.Context, p provider.DataPro
 		return
 	}
 
+	// 消费位移策略：默认从最早未消费(oldest)；若明确指定为 latest 则从最新消费
+	isLatest := kCfg.InitialOffset == "latest"
+	if isLatest {
+		saramaCfg.Consumer.Offsets.Initial = sarama.OffsetNewest
+	} else {
+		saramaCfg.Consumer.Offsets.Initial = sarama.OffsetOldest
+	}
+
 	consumerGroup, err := sarama.NewConsumerGroup(brokers, kCfg.GroupID, saramaCfg)
 	if err != nil {
 		slog.Error("create kafka consumer group failed", "provider_id", p.ID, "error", err)
@@ -159,8 +167,10 @@ func (m *ProviderManager) runKafkaWorker(ctx context.Context, p provider.DataPro
 	_ = m.repo.UpdateStatus(context.Background(), p.ID, "HEALTHY", nil, "")
 
 	handler := &providerKafkaHandler{
-		provider: p,
-		manager:  m,
+		provider:      p,
+		manager:       m,
+		initialOffset: kCfg.InitialOffset,
+		resetToLatest: isLatest,
 	}
 
 	for {
@@ -180,11 +190,27 @@ func (m *ProviderManager) runKafkaWorker(ctx context.Context, p provider.DataPro
 
 // providerKafkaHandler Sarama ConsumerGroupHandler 实现
 type providerKafkaHandler struct {
-	provider provider.DataProvider
-	manager  *ProviderManager
+	provider      provider.DataProvider
+	manager       *ProviderManager
+	initialOffset string
+	resetToLatest bool
 }
 
-func (h *providerKafkaHandler) Setup(_ sarama.ConsumerGroupSession) error   { return nil }
+func (h *providerKafkaHandler) Setup(session sarama.ConsumerGroupSession) error {
+	if h.resetToLatest {
+		for topic, partitions := range session.Claims() {
+			for _, partition := range partitions {
+				session.ResetOffset(topic, partition, sarama.OffsetNewest, "")
+			}
+		}
+		h.resetToLatest = false
+		slog.Info("kafka consumer group initial offset reset to latest",
+			"provider_id", h.provider.ID,
+			"provider_name", h.provider.Name,
+		)
+	}
+	return nil
+}
 func (h *providerKafkaHandler) Cleanup(_ sarama.ConsumerGroupSession) error { return nil }
 
 func (h *providerKafkaHandler) ConsumeClaim(

@@ -79,6 +79,7 @@ export const Providers: React.FC = () => {
       brokers: '172.17.1.224:9092',
       topic: 'network-alerts',
       group_id: 'network-twin-alerts',
+      initial_offset: 'oldest',
     });
     setModalVisible(true);
   };
@@ -106,6 +107,7 @@ export const Providers: React.FC = () => {
       brokers: cfg.brokers || '',
       topic: cfg.topic || '',
       group_id: cfg.group_id || '',
+      initial_offset: cfg.initial_offset || 'oldest',
       sasl_user: cfg.sasl_user || '',
       sasl_pass: cfg.sasl_pass || '',
     });
@@ -173,6 +175,7 @@ export const Providers: React.FC = () => {
         brokers: values.brokers,
         topic: values.topic,
         group_id: values.group_id,
+        initial_offset: values.initial_offset || 'oldest',
       };
       if (values.sasl_user) configObj.sasl_user = values.sasl_user;
       if (values.sasl_pass) configObj.sasl_pass = values.sasl_pass;
@@ -198,7 +201,7 @@ export const Providers: React.FC = () => {
       loadData();
     } catch (err: any) {
       if (err.errorFields) return;
-      message.error(`保存失败: ${err.message}`);
+      message.error(`保存失败: ${err.message || '未知异常'}`);
     } finally {
       setSubmitting(false);
     }
@@ -217,11 +220,20 @@ export const Providers: React.FC = () => {
     }
 
     if (p.provider_type === 'kafka') {
+      const isLatest = cfg.initial_offset === 'latest';
       return (
         <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
           <div><Text strong style={{ color: 'var(--text-primary)' }}>Topic:</Text> <Tag color="blue">{cfg.topic || '-'}</Tag></div>
           <div style={{ marginTop: 4 }}><Text strong style={{ color: 'var(--text-primary)' }}>Brokers:</Text> {cfg.brokers || '-'}</div>
           <div style={{ marginTop: 4 }}><Text strong style={{ color: 'var(--text-primary)' }}>Group:</Text> {cfg.group_id || '-'}</div>
+          <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Text strong style={{ color: 'var(--text-primary)' }}>位移策略:</Text>
+            {isLatest ? (
+              <Tag color="orange">⚡ 仅收最新 (Latest)</Tag>
+            ) : (
+              <Tag color="cyan">📦 全量追溯 (Earliest)</Tag>
+            )}
+          </div>
         </div>
       );
     }
@@ -489,6 +501,34 @@ export const Providers: React.FC = () => {
 
             <Form.Item name="group_id" label="Consumer Group ID">
               <Input placeholder="例如: network-twin-alerts" />
+            </Form.Item>
+
+            <Form.Item
+              name="initial_offset"
+              label="消费位移策略 (Offset Strategy)"
+              rules={[{ required: true, message: '请选择消费位移策略' }]}
+              extra="控制断连重连或初次接入时，是否接收历史积压消息。生产环境大流量监控告警推荐“仅收最新”以防海量告警风暴。"
+            >
+              <Radio.Group style={{ width: '100%' }}>
+                <Space direction="vertical" style={{ width: '100%' }}>
+                  <Radio value="oldest" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                    <div>
+                      <Text strong>📦 全量追溯 (Earliest - 默认)</Text>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        从最早未确认位移开始消费，完整回放所有积压事件（保障数据完整，适合变更回放）
+                      </div>
+                    </div>
+                  </Radio>
+                  <Radio value="latest" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                    <div>
+                      <Text strong>⚡ 仅收最新 (Latest - 防风暴推荐)</Text>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        忽略断连期间的历史积压，启动时自动跳至最新位点，仅接收实时事件（适合高频监控告警）
+                      </div>
+                    </div>
+                  </Radio>
+                </Space>
+              </Radio.Group>
             </Form.Item>
 
             <Row gutter={12}>

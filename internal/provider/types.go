@@ -26,11 +26,12 @@ const (
 
 // KafkaConfig Kafka 专属配置
 type KafkaConfig struct {
-	Brokers  string `json:"brokers"`
-	Topic    string `json:"topic"`
-	GroupID  string `json:"group_id"`
-	SASLUser string `json:"sasl_user,omitempty"`
-	SASLPass string `json:"sasl_pass,omitempty"`
+	Brokers       string `json:"brokers"`
+	Topic         string `json:"topic"`
+	GroupID       string `json:"group_id"`
+	InitialOffset string `json:"initial_offset,omitempty"` // "latest" (仅收最新) 或 "oldest" (全量追溯，默认)
+	SASLUser      string `json:"sasl_user,omitempty"`
+	SASLPass      string `json:"sasl_pass,omitempty"`
 }
 
 // DataProvider 数据源提供商实体

@@ -7,6 +7,7 @@ export interface KafkaConfig {
   brokers: string;
   topic: string;
   group_id: string;
+  initial_offset?: 'oldest' | 'latest';
   sasl_user?: string;
   sasl_pass?: string;
 }

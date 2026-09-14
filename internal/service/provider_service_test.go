@@ -43,3 +43,14 @@ func TestProviderManager_StartAndStop(t *testing.T) {
 	// 3. Stop
 	mgr.StopAll()
 }
+
+func TestProvider_KafkaConfigInitialOffset(t *testing.T) {
+	raw := `{"brokers":"127.0.0.1:9092","topic":"test-topic","group_id":"grp1","initial_offset":"latest"}`
+	var cfg provider.KafkaConfig
+	err := json.Unmarshal([]byte(raw), &cfg)
+	require.NoError(t, err)
+	require.Equal(t, "latest", cfg.InitialOffset)
+	require.Equal(t, "127.0.0.1:9092", cfg.Brokers)
+	require.Equal(t, "test-topic", cfg.Topic)
+	require.Equal(t, "grp1", cfg.GroupID)
+}
