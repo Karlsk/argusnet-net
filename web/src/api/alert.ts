@@ -239,7 +239,12 @@ export async function runRCAAnalysisStream(
     const url = `/api/v1/rca/analyze/stream?incident_id=${encodeURIComponent(incident.id)}${
       force ? '&force=true' : ''
     }`;
-    const response = await fetch(url);
+    const token = localStorage.getItem('auth_token');
+    const headers: HeadersInit = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const response = await fetch(url, { headers });
     if (!response.ok || !response.body) {
       throw new Error(`SSE stream failed with status ${response.status}`);
     }
@@ -328,12 +333,10 @@ export interface RCAReportSummary {
  * 获取指定 Incident 的所有历史排障诊断版本列表
  */
 export async function fetchRCAReportsList(incidentId: string): Promise<RCAReportSummary[]> {
-  const resp = await fetch(`/api/v1/rca/reports?incident_id=${encodeURIComponent(incidentId)}`);
-  if (!resp.ok) {
-    throw new Error(`fetch reports failed with status ${resp.status}`);
-  }
-  const json = await resp.json();
-  return json.data || [];
+  const { data } = await client.get<RCAReportSummary[]>('/api/v1/rca/reports', {
+    params: { incident_id: incidentId },
+  });
+  return data || [];
 }
 
 /**
@@ -343,25 +346,20 @@ export async function fetchRCAReportDetail(reportId: number): Promise<{
   result: RCAResult;
   nodes: RCASOPNode[];
 }> {
-  const resp = await fetch(`/api/v1/rca/reports/${reportId}`);
-  if (!resp.ok) {
-    throw new Error(`fetch report detail failed with status ${resp.status}`);
-  }
-  const json = await resp.json();
-  return json.data;
+  const { data } = await client.get<{
+    result: RCAResult;
+    nodes: RCASOPNode[];
+  }>(`/api/v1/rca/reports/${reportId}`);
+  return data;
 }
 
 /**
  * 中途取消正在运行中的 Incident 排障分析 — POST /api/v1/rca/analyze/cancel
  */
 export async function cancelRCAAnalysis(incidentId: string): Promise<void> {
-  const resp = await fetch(`/api/v1/rca/analyze/cancel?incident_id=${encodeURIComponent(incidentId)}`, {
-    method: 'POST',
+  await client.post('/api/v1/rca/analyze/cancel', null, {
+    params: { incident_id: incidentId },
   });
-  if (!resp.ok) {
-    const json = await resp.json().catch(() => ({}));
-    throw new Error(json.message || `cancel RCA failed with status ${resp.status}`);
-  }
 }
 
 /**
@@ -372,15 +370,10 @@ export async function submitRCAFeedback(
   rating: number,
   feedback?: string
 ): Promise<void> {
-  const resp = await fetch(`/api/v1/rca/reports/${reportId}/feedback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rating, feedback: feedback || '' }),
+  await client.post(`/api/v1/rca/reports/${reportId}/feedback`, {
+    rating,
+    feedback: feedback || '',
   });
-  if (!resp.ok) {
-    const json = await resp.json().catch(() => ({}));
-    throw new Error(json.message || `提交评价失败 (HTTP ${resp.status})`);
-  }
 }
 
 export type DismissedFilter = 'false' | 'true' | 'all' | 'only';

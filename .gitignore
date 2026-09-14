@@ -43,3 +43,4 @@ snapshots/
 # Build artifacts
 /pipeline-demo
 /kafka-test
+network-twin-app.tar.gz

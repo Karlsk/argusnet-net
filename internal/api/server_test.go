@@ -438,3 +438,30 @@ func TestMetricsEndpoint(t *testing.T) {
 	assert.Contains(t, w.Header().Get("Content-Type"), "text/plain",
 		"metrics endpoint should return text/plain content type")
 }
+
+func TestServer_EmbeddedWebUI(t *testing.T) {
+	srv := NewServer()
+	srv.RegisterRoutes(&HandlerDeps{})
+
+	// 1. 访问根路径 / 返回 index.html
+	reqRoot := httptest.NewRequest(http.MethodGet, "/", nil)
+	wRoot := httptest.NewRecorder()
+	srv.engine.ServeHTTP(wRoot, reqRoot)
+	assert.Equal(t, http.StatusOK, wRoot.Code)
+	assert.Contains(t, wRoot.Body.String(), "html")
+
+	// 2. 访问 SPA 客户端路由 /users 回退返回 index.html
+	reqSPA := httptest.NewRequest(http.MethodGet, "/users", nil)
+	wSPA := httptest.NewRecorder()
+	srv.engine.ServeHTTP(wSPA, reqSPA)
+	assert.Equal(t, http.StatusOK, wSPA.Code)
+	assert.Contains(t, wSPA.Body.String(), "html")
+
+	// 3. 访问未匹配的后端 API /api/v1/unknown 返回 404 JSON
+	reqAPI := httptest.NewRequest(http.MethodGet, "/api/v1/unknown-endpoint", nil)
+	wAPI := httptest.NewRecorder()
+	srv.engine.ServeHTTP(wAPI, reqAPI)
+	assert.Equal(t, http.StatusNotFound, wAPI.Code)
+	assert.Contains(t, wAPI.Body.String(), "endpoint not found")
+}
+

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.idea
+.vscode
+*.tmp
+*.log
+
+# 排除本地开发产生的巨大依赖与临时目录（防止传给 Docker Daemon 并保证在容器内干净编译）
+web/node_modules
+web/dist
+node_modules
+
+# 排除本地生成的测试数据与临时快照
+snapshots/*.yaml
+neo4j-vol
+postgres_data

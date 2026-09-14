@@ -6,10 +6,8 @@ services:
       - "7474:7474"
       - "7687:7687"
     volumes:
-      - ./neo4j-vol/data:/data
-      - ./neo4j-vol/logs:/logs
-      - ./neo4j-vol/import:/import
-      - ./neo4j-vol/plugins:/plugins
+      - neo4j_data:/data
+      - neo4j_logs:/logs
     environment:
       - NEO4J_AUTH=neo4j/password123
       - NEO4J_PLUGINS=["apoc"]
@@ -33,7 +31,7 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://localhost:9093,BROKER://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST}:9092,BROKER://localhost:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST:-localhost}:9092,BROKER://localhost:29092
       KAFKA_INTER_BROKER_LISTENER_NAME: BROKER
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,BROKER:PLAINTEXT
@@ -66,9 +64,11 @@ services:
       retries: 5
 
   app:
+    image: network-twin-app:latest
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+    container_name: network-twin-app
     depends_on:
       neo4j:
         condition: service_healthy
@@ -85,19 +85,18 @@ services:
       CONFIG_PATH: configs/config.yaml
       ONTOLOGY_DIR: /app/ontology
       SNAPSHOT_DIR: /app/snapshots
-      # 数据源层 (DataSource Layer)
+      # 数据源层与事件总线层
       KAFKA_ENABLED: "false"
-      KAFKA_BROKERS: "host.docker.internal:9092"
+      KAFKA_BROKERS: "kafka:9092"
       KAFKA_TOPIC: "sync-events"
       KAFKA_GROUP_ID: "network-twin"
-      # 事件总线层 (EventBus Layer)
-      EVENT_BUS_MODE: "channel"  # 或 "kafka"，Fallback 仅在此层生效
-      # PostgreSQL 元数据存储 (V2)
+      EVENT_BUS_MODE: "channel"
+      # PostgreSQL 元数据与用户仓储
       POSTGRES_ENABLED: "true"
       POSTGRES_URL: "postgres://twin:twin@postgres:5432/twin?sslmode=disable"
     volumes:
-      - ../ontology:/app/ontology:ro
       - snapshot_data:/app/snapshots
+    restart: unless-stopped
 
 volumes:
   neo4j_data:

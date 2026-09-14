@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
+	"gitlab.com/pml/network-digital-twin/internal/webfs"
 )
 
 // Server Gin HTTP API 服务器。
@@ -206,6 +208,35 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	// Device / Monitor
 	s.router.GET("/device/:connector/:query_type", deviceH.QueryDeviceInfo)
 	s.router.GET("/monitor/:connector/:query_type", deviceH.QueryMonitor)
+
+	// 挂载内嵌前端静态资源与 SPA 路由兜底
+	staticFS := webfs.GetFileSystem()
+	fileServer := http.FileServer(staticFS)
+
+	s.engine.NoRoute(func(c *gin.Context) {
+		path := c.Request.URL.Path
+
+		// 未匹配的后端 API 或 MCP 路由直接返回 404 JSON，避免返回 HTML
+		if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/mcp/") {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "endpoint not found")
+			return
+		}
+
+		// 检查对应静态资源是否存在（如 /assets/*.js, /favicon.ico 等）
+		relPath := strings.TrimPrefix(path, "/")
+		if relPath != "" && webfs.Exists(relPath) {
+			fileServer.ServeHTTP(c.Writer, c.Request)
+			return
+		}
+
+		// 其余前端页面路由（如 /login, /topology, /users, / 等）返回 index.html 由 React Router 解析
+		htmlData, err := webfs.ReadIndexHTML()
+		if err != nil {
+			c.String(http.StatusInternalServerError, "failed to load web ui")
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", htmlData)
+	})
 }
 
 // Run 启动 HTTP 服务器。
