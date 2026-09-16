@@ -324,6 +324,16 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		}
 	}
 
+	// 1.1 若未命中任何关联规则，且配置为「场景驱动模式 (StrategyIgnore)」，则直接跳过事件生成（仅在 Feed 留存）
+	if matchedRule == nil && a.cfg.UnmatchedAlertStrategy == StrategyIgnore {
+		slog.Debug("alert skipped incident creation due to unmatched strategy=ignore",
+			"name", norm.Name,
+			"entity", norm.EntityURI,
+			"severity", norm.Severity,
+		)
+		return nil
+	}
+
 	// 2. 确定时间窗口与收敛表达式
 	groupWindow := 5 * time.Minute
 	groupByExpr := "device"

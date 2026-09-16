@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Card,
   Button,
@@ -15,12 +15,17 @@ import {
   Popconfirm,
   message,
   Spin,
+  Radio,
+  Row,
+  Col,
 } from 'antd';
 import {
   BranchesOutlined,
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
+  ControlOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import {
   fetchAlertConfig,
@@ -36,6 +41,11 @@ export default function AlertCorrelation() {
   const [fullConfig, setFullConfig] = useState<AlertGovernanceConfig | null>(null);
   const [providers, setProviders] = useState<DataProvider[]>([]);
 
+  // 兜底事件生成策略状态
+  const [unmatchedStrategy, setUnmatchedStrategy] = useState<'fallback_incident' | 'ignore'>('fallback_incident');
+  // 使用 ref 同步记录最新值，防止同一点击的多次事件冒泡触发重复网络请求
+  const latestStrategyRef = useRef<'fallback_incident' | 'ignore'>('fallback_incident');
+
   // 规则列表状态
   const [rules, setRules] = useState<CorrelationRule[]>([]);
   const [editingRuleModalOpen, setEditingRuleModalOpen] = useState(false);
@@ -50,6 +60,9 @@ export default function AlertCorrelation() {
       ]);
       setFullConfig(cfg);
       setRules(cfg.rules || []);
+      const strat = cfg.unmatched_alert_strategy || 'fallback_incident';
+      setUnmatchedStrategy(strat);
+      latestStrategyRef.current = strat;
       setProviders(provs);
     } catch (err: unknown) {
       message.error(`加载配置失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -62,6 +75,28 @@ export default function AlertCorrelation() {
     loadConfig();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleChangeStrategy = async (val: 'fallback_incident' | 'ignore') => {
+    if (val === latestStrategyRef.current) {
+      return; // 同步拦截：当前已处于该策略，不发起重复请求
+    }
+    latestStrategyRef.current = val;
+    setUnmatchedStrategy(val);
+    try {
+      await updateAlertConfig({
+        ...(fullConfig || {}),
+        rules,
+        unmatched_alert_strategy: val,
+      });
+      message.success(
+        val === 'ignore'
+          ? '已切换为「场景驱动模式」：未命中规则的告警将仅在告警流留存，不生成事件。'
+          : '已切换为「全面收录模式」：未命中规则的告警将按实体独立生成兜底事件。'
+      );
+    } catch (err: unknown) {
+      message.error(`更新策略失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  };
 
   const handleOpenAddRule = () => {
     setEditingRuleId(null);
@@ -78,8 +113,15 @@ export default function AlertCorrelation() {
 
   const handleOpenEditRule = (record: CorrelationRule) => {
     setEditingRuleId(record.id);
+    ruleForm.resetFields();
     ruleForm.setFieldsValue({
-      ...record,
+      name: record.name,
+      description: record.description || '',
+      enabled: record.enabled,
+      incident_prefix: record.incident_prefix || '',
+      group_by: record.group_by || 'device',
+      window_minutes: record.window_minutes || 5,
+      alert_names: record.alert_names || [],
       provider_ids: record.provider_ids || [],
     });
     setEditingRuleModalOpen(true);
@@ -105,6 +147,7 @@ export default function AlertCorrelation() {
       await updateAlertConfig({
         ...(fullConfig || {}),
         rules: updatedList,
+        unmatched_alert_strategy: unmatchedStrategy,
       });
       message.success('规则已保存并应用！');
     } catch {
@@ -118,6 +161,7 @@ export default function AlertCorrelation() {
     await updateAlertConfig({
       ...(fullConfig || {}),
       rules: updatedList,
+      unmatched_alert_strategy: unmatchedStrategy,
     });
     message.success('规则已删除');
   };
@@ -128,6 +172,7 @@ export default function AlertCorrelation() {
     await updateAlertConfig({
       ...(fullConfig || {}),
       rules: updatedList,
+      unmatched_alert_strategy: unmatchedStrategy,
     });
     message.success(`规则已${enabled ? '启用' : '禁用'}`);
   };
@@ -283,6 +328,79 @@ export default function AlertCorrelation() {
       </div>
 
       <Spin spinning={loading}>
+        {/* 全局兜底收敛策略设置卡片 */}
+        <Card
+          bordered={false}
+          style={{ background: 'var(--bg-elevated)', marginBottom: 16 }}
+          title={
+            <Space>
+              <ControlOutlined style={{ color: '#1677ff' }} />
+              <span>未匹配规则兜底策略 (Fallback Policy)</span>
+              {unmatchedStrategy === 'ignore' ? (
+                <Tag color="orange" icon={<SafetyCertificateOutlined />}>严谨模式 (场景驱动)</Tag>
+              ) : (
+                <Tag color="blue">宽松模式 (全面收录)</Tag>
+              )}
+            </Space>
+          }
+        >
+          <div style={{ marginBottom: 14, color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.6 }}>
+            当外部监控数据源接入离散告警且<strong>未命中任何下方场景收敛规则</strong>时，系统采取的事件升级与过滤策略：
+          </div>
+          <Radio.Group
+            value={unmatchedStrategy}
+            onChange={(e) => handleChangeStrategy(e.target.value)}
+            style={{ width: '100%' }}
+          >
+            <Row gutter={[16, 16]}>
+              <Col xs={24} md={12}>
+                <div
+                  onClick={() => handleChangeStrategy('fallback_incident')}
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: 8,
+                    border: `1.5px solid ${unmatchedStrategy === 'fallback_incident' ? '#1677ff' : 'var(--border-color)'}`,
+                    background: unmatchedStrategy === 'fallback_incident' ? 'rgba(22, 119, 255, 0.05)' : 'transparent',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s',
+                  }}
+                >
+                  <Radio value="fallback_incident">
+                    <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>
+                      📦 全面收录模式（宽松 - 默认）
+                    </span>
+                  </Radio>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 8, paddingLeft: 24, lineHeight: 1.6 }}>
+                    未命中任何关联规则的告警，仍按单实体独立生成 Incident 事件。保障监控零遗漏，适合规则建设初期与全量演练阶段。
+                  </div>
+                </div>
+              </Col>
+              <Col xs={24} md={12}>
+                <div
+                  onClick={() => handleChangeStrategy('ignore')}
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: 8,
+                    border: `1.5px solid ${unmatchedStrategy === 'ignore' ? '#fa8c16' : 'var(--border-color)'}`,
+                    background: unmatchedStrategy === 'ignore' ? 'rgba(250, 140, 22, 0.05)' : 'transparent',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s',
+                  }}
+                >
+                  <Radio value="ignore">
+                    <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>
+                      🎯 场景驱动模式（严谨 - 推荐生产）
+                    </span>
+                  </Radio>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 8, paddingLeft: 24, lineHeight: 1.6 }}>
+                    仅命中下方规则的告警才会升级为 Incident 事件；未命中的散落告警仅在「告警动态流」中记录观察，不生成事件，杜绝噪音轰炸。
+                  </div>
+                </div>
+              </Col>
+            </Row>
+          </Radio.Group>
+        </Card>
+
         {/* 自定义关联规则列表卡片 */}
         <Card
           title={
@@ -304,7 +422,16 @@ export default function AlertCorrelation() {
           style={{ background: 'var(--bg-elevated)' }}
         >
           <div style={{ marginBottom: 16, color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.6 }}>
-            系统采用 <strong>场景规则驱动 (Rule-Driven)</strong> 的事件收敛模型。在滑动时间窗口内，命中关联收敛规则的告警将按照规则指定的拓扑维度（设备/端口/切片）自动聚合为单一 Incident；未命中任何规则的告警将按精准实体独立生成事件。
+            系统采用 <strong>场景规则驱动 (Rule-Driven)</strong> 的事件收敛模型。在滑动时间窗口内，命中关联收敛规则的告警将按照规则指定的拓扑维度（设备/端口/切片）自动聚合为单一 Incident；
+            {unmatchedStrategy === 'ignore' ? (
+              <span style={{ color: '#fa8c16', marginLeft: 4 }}>
+                当前为「严谨模式」：未命中任何规则的告警将仅在告警动态流中留存观察，不生成事件。
+              </span>
+            ) : (
+              <span style={{ color: '#1677ff', marginLeft: 4 }}>
+                当前为「宽松模式」：未命中任何规则的告警将按精准实体独立生成兜底事件。
+              </span>
+            )}
           </div>
           <Table
             dataSource={rules}
@@ -325,6 +452,7 @@ export default function AlertCorrelation() {
         okText="保存规则"
         cancelText="取消"
         width={560}
+        destroyOnClose
       >
         <Form form={ruleForm} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item

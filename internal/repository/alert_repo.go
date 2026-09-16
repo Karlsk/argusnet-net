@@ -888,6 +888,18 @@ func (r *PGAlertRepository) GetGovernanceConfig(ctx context.Context) (*alert.Agg
 		cfg.ProviderDedupRules = derefDedups
 	}
 
+	// 4. 从 system_configs 加载未匹配兜底策略
+	var strategyJSON []byte
+	err := r.pool.QueryRow(ctx,
+		`SELECT value FROM system_configs WHERE key = 'alert_unmatched_strategy'`,
+	).Scan(&strategyJSON)
+	if err == nil && len(strategyJSON) > 0 {
+		var strategy alert.UnmatchedAlertStrategy
+		if jErr := json.Unmarshal(strategyJSON, &strategy); jErr == nil && strategy != "" {
+			cfg.UnmatchedAlertStrategy = strategy
+		}
+	}
+
 	return &cfg, nil
 }
 
@@ -907,6 +919,19 @@ func (r *PGAlertRepository) SaveGovernanceConfig(ctx context.Context, cfg alert.
 	if err := r.SaveProviderDedupRulesBatch(ctx, cfg.ProviderDedupRules); err != nil {
 		return fmt.Errorf("save provider dedup rules to dedicated table: %w", err)
 	}
+
+	// 4. 保存未匹配兜底策略至 system_configs
+	strategy := cfg.UnmatchedAlertStrategy
+	if strategy == "" {
+		strategy = alert.StrategyFallbackIncident
+	}
+	strategyJSON, _ := json.Marshal(strategy)
+	_, _ = r.pool.Exec(ctx,
+		`INSERT INTO system_configs (key, value, updated_at)
+		 VALUES ('alert_unmatched_strategy', $1, NOW())
+		 ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = NOW()`,
+		strategyJSON,
+	)
 
 	return nil
 }

@@ -65,9 +65,10 @@ func TestMemAlertRepository_RuleDedicatedStorage(t *testing.T) {
 		},
 	}
 	cfg := alert.AggregatorConfig{
-		ProviderDedupRules: dedupRules,
-		FilterRules:        filters,
-		Rules:              corrs,
+		UnmatchedAlertStrategy: alert.StrategyIgnore,
+		ProviderDedupRules:     dedupRules,
+		FilterRules:            filters,
+		Rules:                  corrs,
 	}
 	err = repo.SaveGovernanceConfig(ctx, cfg)
 	require.NoError(t, err)
@@ -75,6 +76,7 @@ func TestMemAlertRepository_RuleDedicatedStorage(t *testing.T) {
 	mergedCfg, err := repo.GetGovernanceConfig(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, mergedCfg)
+	assert.Equal(t, alert.StrategyIgnore, mergedCfg.UnmatchedAlertStrategy)
 	assert.Len(t, mergedCfg.ProviderDedupRules, 1)
 	assert.Equal(t, 5, mergedCfg.ProviderDedupRules[0].DedupWindowMinutes)
 	assert.Len(t, mergedCfg.FilterRules, 1)

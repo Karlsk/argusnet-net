@@ -109,17 +109,29 @@ type ProviderDedupRule struct {
 	Description        string   `json:"description"`          // 场景说明
 }
 
+// UnmatchedAlertStrategy 未匹配关联收敛规则时的事件生成兜底策略
+type UnmatchedAlertStrategy string
+
+const (
+	// StrategyFallbackIncident 宽松模式（全面收录，默认）：未匹配规则的告警，按单实体独立生成事件
+	StrategyFallbackIncident UnmatchedAlertStrategy = "fallback_incident"
+	// StrategyIgnore 严谨模式（场景驱动）：未匹配规则的告警仅在告警动态流留存，不生成事件
+	StrategyIgnore           UnmatchedAlertStrategy = "ignore"
+)
+
 // AggregatorConfig 告警治理与聚合引擎配置 (纯三组专表规则驱动)
 type AggregatorConfig struct {
-	ProviderDedupRules []ProviderDedupRule `json:"provider_dedup_rules"` // 数据源专属去重与指纹策略集 (alert_dedup_rules)
-	FilterRules        []FilterRule        `json:"filter_rules"`         // 前置过滤与静默黑名单规则集 (alert_filter_rules)
-	Rules              []CorrelationRule   `json:"rules"`                // 自定义场景关联收敛规则集 (alert_correlation_rules)
+	ProviderDedupRules     []ProviderDedupRule    `json:"provider_dedup_rules"`               // 数据源专属去重与指纹策略集 (alert_dedup_rules)
+	FilterRules            []FilterRule           `json:"filter_rules"`                       // 前置过滤与静默黑名单规则集 (alert_filter_rules)
+	Rules                  []CorrelationRule      `json:"rules"`                              // 自定义场景关联收敛规则集 (alert_correlation_rules)
+	UnmatchedAlertStrategy UnmatchedAlertStrategy `json:"unmatched_alert_strategy,omitempty"` // 未匹配关联规则时的兜底策略: "fallback_incident" (默认) | "ignore"
 }
 
 // DefaultAggregatorConfig 默认配置
 func DefaultAggregatorConfig() AggregatorConfig {
 	return AggregatorConfig{
-		ProviderDedupRules: []ProviderDedupRule{},
+		UnmatchedAlertStrategy: StrategyFallbackIncident,
+		ProviderDedupRules:     []ProviderDedupRule{},
 		FilterRules: []FilterRule{
 			{
 				ID:          "filter-test-env",

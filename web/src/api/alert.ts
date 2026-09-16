@@ -96,6 +96,7 @@ export interface AlertGovernanceConfig {
   provider_dedup_rules?: ProviderDedupRule[];
   filter_rules?: FilterRule[];
   rules?: CorrelationRule[];
+  unmatched_alert_strategy?: 'fallback_incident' | 'ignore';
 }
 
 /** 获取告警去重与治理规则配置 — GET /api/v1/alerts/config */

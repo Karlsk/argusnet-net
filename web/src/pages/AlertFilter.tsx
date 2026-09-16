@@ -78,6 +78,8 @@ export default function AlertFilter() {
 
   const handleOpenEditRule = (record: FilterRule) => {
     setEditingRuleId(record.id);
+    ruleForm.resetFields(); // 先彻底清空表单中上一次的残留脏数据
+
     let labelMatchText = '';
     if (record.label_match) {
       labelMatchText = Object.entries(record.label_match)
@@ -85,7 +87,15 @@ export default function AlertFilter() {
         .join(', ');
     }
     ruleForm.setFieldsValue({
-      ...record,
+      name: record.name,
+      description: record.description || '',
+      enabled: record.enabled,
+      action: record.action || 'drop',
+      provider_ids: record.provider_ids || [],
+      sources: record.sources || [],
+      alert_names: record.alert_names || [],
+      severities: record.severities || [],
+      entity_pattern: record.entity_pattern || '',
       label_match_input: labelMatchText,
     });
     setEditingModalOpen(true);
@@ -349,6 +359,7 @@ export default function AlertFilter() {
         okText="保存规则"
         cancelText="取消"
         width={580}
+        destroyOnClose
       >
         <Form form={ruleForm} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item

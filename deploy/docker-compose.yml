@@ -94,6 +94,10 @@ services:
       # PostgreSQL 元数据与用户仓储
       POSTGRES_ENABLED: "true"
       POSTGRES_URL: "postgres://twin:twin@postgres:5432/twin?sslmode=disable"
+      # SOP 根因排障与 AIOps 诊断服务
+      SOP_ENABLED: "true"
+      SOP_BASE_URL: "http://172.17.1.227:5173"
+      SOP_WORKFLOW_ID: "nightgate_analysis"
     volumes:
       - snapshot_data:/app/snapshots
     restart: unless-stopped

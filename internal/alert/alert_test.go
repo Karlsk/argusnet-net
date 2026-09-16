@@ -672,5 +672,71 @@ func TestAlertAggregator_IncidentPrefix(t *testing.T) {
 	assert.Equal(t, "[骨干风暴] [interface:pe-01:ge-0-0-1] LinkDown", incidents[0].Title)
 }
 
+func TestAlertAggregator_UnmatchedAlertStrategy(t *testing.T) {
+	now := time.Now()
+	rawUnmatched := alert.RawAlert{
+		Source:     "kafka",
+		Name:       "UnknownRandomAlarm",
+		Severity:   alert.SeverityWarning,
+		StartedAt:  now,
+		EntityName: "sw-edge-01",
+		Labels: map[string]string{
+			"device": "sw-edge-01",
+		},
+	}
+
+	// 1. 默认/宽松模式 (fallback_incident): 未匹配规则的告警正常生成 Incident
+	cfgFallback := alert.AggregatorConfig{
+		UnmatchedAlertStrategy: alert.StrategyFallbackIncident,
+		Rules:                  []alert.CorrelationRule{}, // 无任何规则
+	}
+	aggFallback := alert.NewAlertAggregator(cfgFallback)
+	feed1, incs1, err := aggFallback.Ingest([]alert.RawAlert{rawUnmatched})
+	require.NoError(t, err)
+	require.Len(t, feed1, 1)
+	require.Len(t, incs1, 1, "宽松模式下未命中规则应生成兜底 Incident")
+	assert.Equal(t, "device:sw-edge-01", incs1[0].PrimaryURI)
+
+	// 2. 严谨/场景驱动模式 (ignore): 未匹配规则的告警仅在 Feed 留存，不生成 Incident
+	cfgIgnore := alert.AggregatorConfig{
+		UnmatchedAlertStrategy: alert.StrategyIgnore,
+		Rules:                  []alert.CorrelationRule{}, // 无任何规则
+	}
+	aggIgnore := alert.NewAlertAggregator(cfgIgnore)
+	feed2, incs2, err := aggIgnore.Ingest([]alert.RawAlert{rawUnmatched})
+	require.NoError(t, err)
+	require.Len(t, feed2, 1, "告警动态流应正常记录该告警")
+	require.Empty(t, incs2, "严谨模式下未命中规则绝不生成 Incident")
+
+	// 3. 严谨模式下，命中关联规则的告警依然正常生成 Incident
+	cfgIgnoreWithRule := alert.AggregatorConfig{
+		UnmatchedAlertStrategy: alert.StrategyIgnore,
+		Rules: []alert.CorrelationRule{
+			{
+				ID:         "rule-matched",
+				Name:       "测试已知故障",
+				Enabled:    true,
+				AlertNames: []string{"KnownFaultAlarm"},
+				GroupBy:    "device",
+			},
+		},
+	}
+	aggIgnoreRule := alert.NewAlertAggregator(cfgIgnoreWithRule)
+	rawMatched := alert.RawAlert{
+		Source:     "kafka",
+		Name:       "KnownFaultAlarm",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "sw-edge-01",
+		Labels: map[string]string{
+			"device": "sw-edge-01",
+		},
+	}
+	feed3, incs3, err := aggIgnoreRule.Ingest([]alert.RawAlert{rawMatched})
+	require.NoError(t, err)
+	require.Len(t, feed3, 1)
+	require.Len(t, incs3, 1, "严谨模式下命中了规则的告警必须正常生成 Incident")
+}
+
 
 
