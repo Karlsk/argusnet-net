@@ -24,12 +24,14 @@ import {
   FileTextOutlined,
   InfoCircleOutlined,
   HistoryOutlined,
+  SaveOutlined,
+  LayoutOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
 import type { TopoMode, TopologyGraphHandle, DiffHighlight } from '../components/TopologyGraph/TopologyGraph';
 import TopologyTimeline from '../components/TopologyTimeline/TopologyTimeline';
-import { fetchAllTopology, fetchTopologyTimeline } from '../api/topology';
+import { fetchAllTopology, fetchTopologyTimeline, fetchTopologyLayout, saveTopologyLayout } from '../api/topology';
 import type {
   TopologyNode,
   TopologyData,
@@ -87,12 +89,60 @@ export default function Topology() {
     removedRels: number;
   } | undefined>(undefined);
 
+  // 全局拓扑坐标持久化状态
+  const [layoutPositions, setLayoutPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [hasUnsavedLayout, setHasUnsavedLayout] = useState(false);
+  const [savingLayout, setSavingLayout] = useState(false);
+
   const prevNodesRef = useRef<TopologyNode[]>([]);
 
   /** Cytoscape 实例句柄，用于适应画布 */
   const graphRef = useRef<TopologyGraphHandle>(null);
   /** 图容器 div，用于全屏 */
   const graphContainerRef = useRef<HTMLDivElement>(null);
+
+  // 根据当前视图类型（physical / logical）加载 PostgreSQL 保存的对应拓扑坐标基线
+  useEffect(() => {
+    setLayoutPositions({});
+    setHasUnsavedLayout(false);
+    fetchTopologyLayout(selectedType)
+      .then((pos) => {
+        if (pos && Object.keys(pos).length > 0) {
+          setLayoutPositions(pos);
+        }
+      })
+      .catch((err) => {
+        console.warn(`获取 [${selectedType}] 拓扑持久化坐标失败:`, err);
+      });
+  }, [selectedType]);
+
+  // 保存拓扑空间坐标到 PostgreSQL（关联当前 selectedType 视图）
+  const handleSaveLayout = async () => {
+    const currentPositions = graphRef.current?.getPositionsObject();
+    if (!currentPositions || Object.keys(currentPositions).length === 0) {
+      message.warning('当前无可用拓扑节点坐标');
+      return;
+    }
+    setSavingLayout(true);
+    try {
+      await saveTopologyLayout(currentPositions, selectedType);
+      setLayoutPositions(currentPositions);
+      setHasUnsavedLayout(false);
+      const viewTitle = selectedType === 'physical' ? '物理' : '逻辑';
+      message.success(`[${viewTitle}拓扑] 布局已保存到云端，后续所有快照与用户将自动继承该坐标基线`);
+    } catch (err: unknown) {
+      message.error(`保存失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setSavingLayout(false);
+    }
+  };
+
+  // 重置力导向排版
+  const handleResetLayout = () => {
+    graphRef.current?.resetLayout();
+    setHasUnsavedLayout(true);
+    message.info('已重新计算力导向布局并自适应居中，若满意请点击「保存布局」');
+  };
 
   // ── 拓扑查询方法 ─────────────────────────────────────────
   const doQuery = async (snapshotName?: string) => {
@@ -347,7 +397,6 @@ export default function Topology() {
           刷新
         </Button>
 
-        {/* 核心：时空回放模式切换按钮 */}
         <Button
           type={isPlayback ? 'primary' : 'default'}
           danger={isPlayback}
@@ -360,6 +409,25 @@ export default function Topology() {
           }}
         >
           {isPlayback ? '退出回放模式' : '时序拓扑回放'}
+        </Button>
+
+        {/* 保存布局与重置排版按钮 */}
+        <Button
+          type={hasUnsavedLayout ? 'primary' : 'default'}
+          icon={<SaveOutlined />}
+          onClick={handleSaveLayout}
+          loading={savingLayout}
+          style={hasUnsavedLayout ? { background: '#10b981', borderColor: '#10b981', color: '#fff' } : undefined}
+          title="将当前节点坐标保存为全局基线，所有快照自动继承"
+        >
+          {hasUnsavedLayout ? '保存布局 *' : '保存布局'}
+        </Button>
+        <Button
+          icon={<LayoutOutlined />}
+          title="重置当前坐标并重新计算力导向布局"
+          onClick={handleResetLayout}
+        >
+          重置排版
         </Button>
 
         {/* 搜索框 */}
@@ -453,6 +521,8 @@ export default function Topology() {
           searchKeyword={searchKeyword}
           isPlayback={isPlayback}
           diffHighlight={diffHighlight}
+          initialPositions={layoutPositions}
+          onPositionsChange={() => setHasUnsavedLayout(true)}
         />
 
         {/* 底部时序播放控制器 */}

@@ -44,3 +44,24 @@ export async function fetchTopologyTimeline(params?: {
   });
   return data;
 }
+
+/** 查询拓扑持久化坐标字典 — GET /api/v1/topology/layout */
+export async function fetchTopologyLayout(view: string = 'default'): Promise<Record<string, { x: number; y: number }>> {
+  const { data } = await client.get<{ view: string; positions: Record<string, { x: number; y: number }> }>('/api/v1/topology/layout', {
+    params: { view },
+  });
+  return data?.positions || {};
+}
+
+/** 保存全局拓扑节点坐标 — POST /api/v1/topology/layout */
+export async function saveTopologyLayout(
+  positions: Record<string, { x: number; y: number }>,
+  view: string = 'default'
+): Promise<{ view: string; saved: number }> {
+  const { data } = await client.post<{ view: string; saved: number }>('/api/v1/topology/layout', {
+    view,
+    positions,
+  });
+  return data;
+}
+

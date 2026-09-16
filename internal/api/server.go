@@ -81,6 +81,7 @@ type HandlerDeps struct {
 	ProviderRepo     repository.ProviderRepository
 	ProviderMgr      *service.ProviderManager
 	DeviceConfigRepo repository.DeviceConfigRepository
+	TopologyLayoutRepo repository.TopologyLayoutRepository
 	AuthSvc          *service.AuthService
 	AuthConfig       config.AuthConfig
 }
@@ -101,7 +102,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	// 创建 Handler 实例
 	syncH := handlers.NewSyncHandler(deps.SyncSvc)
 	snapshotH := handlers.NewSnapshotHandler(deps.SnapshotSvc)
-	topologyH := handlers.NewTopologyHandler(deps.AnalysisSvc, deps.DeviceSvc)
+	topologyH := handlers.NewTopologyHandler(deps.AnalysisSvc, deps.DeviceSvc, deps.TopologyLayoutRepo)
 	deviceH := handlers.NewDeviceHandler(deps.DeviceSvc)
 	configH := handlers.NewConfigHandler(deps.ConfigMgr)
 	connectorH := handlers.NewConnectorHandler(deps.ConnectorSvc)
@@ -204,6 +205,8 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.GET("/topology", topologyH.QueryTopology)
 	s.router.GET("/topology/timeline", topologyH.QueryTopologyTimeline)
 	s.router.GET("/topology/live", topologyH.QueryTopologyLive)
+	s.router.GET("/topology/layout", topologyH.GetTopologyLayout)
+	s.router.POST("/topology/layout", topologyH.SaveTopologyLayout)
 
 	// Device / Monitor
 	s.router.GET("/device/:connector/:query_type", deviceH.QueryDeviceInfo)

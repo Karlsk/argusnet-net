@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -83,6 +84,8 @@ func newTopologyTestRouter(a *mockAnalysisService, d *mockTopologyDeviceService)
 	engine.GET("/api/v1/topology", h.QueryTopology)
 	engine.GET("/api/v1/topology/timeline", h.QueryTopologyTimeline)
 	engine.GET("/api/v1/topology/live", h.QueryTopologyLive)
+	engine.GET("/api/v1/topology/layout", h.GetTopologyLayout)
+	engine.POST("/api/v1/topology/layout", h.SaveTopologyLayout)
 	return engine
 }
 
@@ -263,5 +266,52 @@ func TestQueryTopologyTimeline_Success(t *testing.T) {
 	require.True(t, ok)
 	assert.NotNil(t, dataMap["timeline"])
 	assert.NotNil(t, dataMap["events"])
+}
+
+func TestTopologyLayout_GetAndSave(t *testing.T) {
+	mock := &mockAnalysisService{}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	// 1. 初始获取布局（应为空）
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/layout?view=default", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var getBody response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &getBody)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeSuccess, getBody.Code)
+
+	// 2. 保存拓扑坐标
+	savePayload := map[string]any{
+		"view": "default",
+		"positions": map[string]any{
+			"device:NJ-SCT-R01": map[string]float64{"x": 100, "y": 200},
+			"device:NJ-SCT-R02": map[string]float64{"x": 300, "y": 200},
+		},
+	}
+	bodyBytes, _ := json.Marshal(savePayload)
+	saveReq := httptest.NewRequest(http.MethodPost, "/api/v1/topology/layout", strings.NewReader(string(bodyBytes)))
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveW := httptest.NewRecorder()
+	engine.ServeHTTP(saveW, saveReq)
+	assert.Equal(t, http.StatusOK, saveW.Code)
+
+	// 3. 再次获取验证保存生效
+	getReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/topology/layout?view=default", nil)
+	getW2 := httptest.NewRecorder()
+	engine.ServeHTTP(getW2, getReq2)
+	assert.Equal(t, http.StatusOK, getW2.Code)
+
+	var getBody2 response.Response
+	err = json.Unmarshal(getW2.Body.Bytes(), &getBody2)
+	require.NoError(t, err)
+	dataMap, ok := getBody2.Data.(map[string]any)
+	require.True(t, ok)
+	positions, ok := dataMap["positions"].(map[string]any)
+	require.True(t, ok)
+	assert.Len(t, positions, 2)
+	assert.NotNil(t, positions["device:NJ-SCT-R01"])
 }
 

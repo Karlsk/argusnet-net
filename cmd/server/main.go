@@ -450,22 +450,33 @@ func main() {
 		slog.Warn("ensure default admin user failed", "err", err)
 	}
 
+	// 11.6 初始化 TopologyLayoutRepository (全局拓扑坐标持久化)
+	var topologyLayoutRepo repository.TopologyLayoutRepository
+	if pgPool != nil {
+		topologyLayoutRepo = repository.NewPGTopologyLayoutRepository(pgPool)
+		slog.Info("postgresql topology layout repository enabled")
+	} else {
+		topologyLayoutRepo = repository.NewMemTopologyLayoutRepository()
+		slog.Info("memory topology layout repository enabled (fallback)")
+	}
+
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
 	apiServer.RegisterRoutes(&api.HandlerDeps{
-		SyncSvc:          syncSvc,
-		SnapshotSvc:      snapshotSvc,
-		AnalysisSvc:      analysisSvc,
-		DeviceSvc:        deviceSvc,
-		ConfigMgr:        configMgr,
-		ConnectorSvc:     connectorSvc,
-		AlertSvc:         alertSvc,
-		RCASvc:           rcaSvc,
-		ProviderRepo:     providerRepo,
-		ProviderMgr:      providerMgr,
-		DeviceConfigRepo: deviceConfigRepo,
-		AuthSvc:          authSvc,
-		AuthConfig:       cfg.Auth,
+		SyncSvc:            syncSvc,
+		SnapshotSvc:        snapshotSvc,
+		AnalysisSvc:        analysisSvc,
+		DeviceSvc:          deviceSvc,
+		ConfigMgr:          configMgr,
+		ConnectorSvc:       connectorSvc,
+		AlertSvc:           alertSvc,
+		RCASvc:             rcaSvc,
+		ProviderRepo:       providerRepo,
+		ProviderMgr:        providerMgr,
+		DeviceConfigRepo:   deviceConfigRepo,
+		TopologyLayoutRepo: topologyLayoutRepo,
+		AuthSvc:            authSvc,
+		AuthConfig:         cfg.Auth,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

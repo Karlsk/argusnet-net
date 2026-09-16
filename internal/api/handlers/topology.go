@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
 
@@ -22,11 +23,18 @@ type analysisService interface {
 type TopologyHandler struct {
 	analysisSvc analysisService
 	deviceSvc   deviceQueryService
+	layoutRepo  repository.TopologyLayoutRepository
 }
 
 // NewTopologyHandler 创建 TopologyHandler。
-func NewTopologyHandler(a analysisService, d deviceQueryService) *TopologyHandler {
-	return &TopologyHandler{analysisSvc: a, deviceSvc: d}
+func NewTopologyHandler(a analysisService, d deviceQueryService, l ...repository.TopologyLayoutRepository) *TopologyHandler {
+	var repo repository.TopologyLayoutRepository
+	if len(l) > 0 && l[0] != nil {
+		repo = l[0]
+	} else {
+		repo = repository.NewMemTopologyLayoutRepository()
+	}
+	return &TopologyHandler{analysisSvc: a, deviceSvc: d, layoutRepo: repo}
 }
 
 // QueryTopology 查询图数据库拓扑。
@@ -137,4 +145,72 @@ func (h *TopologyHandler) QueryTopologyLive(c *gin.Context) {
 	}
 
 	response.OK(c, result)
+}
+
+// GetTopologyLayout 查询持久化的全局/视图拓扑坐标。
+//
+// @Summary 查询拓扑坐标
+// @Description 返回持久化的全局设备节点空间坐标字典
+// @Tags topology
+// @Produce json
+// @Param view query string false "view name (default: 'default')"
+// @Success 200 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/topology/layout [get]
+//
+// GET /api/v1/topology/layout?view=default
+func (h *TopologyHandler) GetTopologyLayout(c *gin.Context) {
+	viewName := c.DefaultQuery("view", "default")
+	positions, err := h.layoutRepo.GetLayout(c.Request.Context(), viewName)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{
+		"view":      viewName,
+		"positions": positions,
+	})
+}
+
+// SaveLayoutRequest 拓扑坐标保存请求体。
+type SaveLayoutRequest struct {
+	ViewName  string                         `json:"view"`
+	Positions map[string]repository.Position `json:"positions" binding:"required"`
+}
+
+// SaveTopologyLayout 保存全局/视图拓扑坐标。
+//
+// @Summary 保存拓扑坐标
+// @Description 批量保存设备节点在视图中的空间坐标
+// @Tags topology
+// @Accept json
+// @Produce json
+// @Param body body SaveLayoutRequest true "layout positions payload"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/topology/layout [post]
+//
+// POST /api/v1/topology/layout
+func (h *TopologyHandler) SaveTopologyLayout(c *gin.Context) {
+	var req SaveLayoutRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		return
+	}
+
+	if req.ViewName == "" {
+		req.ViewName = "default"
+	}
+
+	if err := h.layoutRepo.SaveLayout(c.Request.Context(), req.ViewName, req.Positions); err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{
+		"view":  req.ViewName,
+		"saved": len(req.Positions),
+	})
 }

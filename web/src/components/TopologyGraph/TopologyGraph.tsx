@@ -244,11 +244,16 @@ export interface TopologyGraphProps {
   isPlayback?: boolean;
   /** 回放或 Diff 模式下的差异高亮 */
   diffHighlight?: DiffHighlight;
+  /** 外部传入的持久化空间坐标字典 */
+  initialPositions?: Record<string, { x: number; y: number }>;
+  /** 节点位置更新回调（拖拽释放或重新布局后） */
+  onPositionsChange?: (positions: Map<string, { x: number; y: number }>) => void;
 }
 
 export interface TopologyGraphHandle {
   fit: () => void;
   getPositions: () => Map<string, { x: number; y: number }>;
+  getPositionsObject: () => Record<string, { x: number; y: number }>;
   resetLayout: () => void;
 }
 
@@ -467,12 +472,24 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
     searchKeyword = '',
     isPlayback = false,
     diffHighlight,
+    initialPositions,
+    onPositionsChange,
   },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+
+  // 外部传入初始持久化坐标或切换视图类型时同步到内存中
+  useEffect(() => {
+    savedPositionsRef.current.clear();
+    if (initialPositions && Object.keys(initialPositions).length > 0) {
+      Object.entries(initialPositions).forEach(([id, pos]) => {
+        savedPositionsRef.current.set(id, { ...pos });
+      });
+    }
+  }, [initialPositions, topoMode]);
 
   const [tooltip, setTooltip] = useState<TooltipState>({
     visible: false, x: 0, y: 0, node: null, label: '', color: DEFAULT_COLOR,
@@ -529,14 +546,25 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
       cy.nodes().forEach((n) => {
         savedPositionsRef.current.set(n.id(), { ...n.position() });
       });
+      onPositionsChange?.(new Map(savedPositionsRef.current));
     });
     layout.run();
-  }, []);
+  }, [onPositionsChange]);
 
   useImperativeHandle(ref, () => ({
     fit: () => cyRef.current?.fit(undefined, 60),
     getPositions: () => new Map(savedPositionsRef.current),
-    resetLayout: () => runForceLayout(),
+    getPositionsObject: () => {
+      const obj: Record<string, { x: number; y: number }> = {};
+      savedPositionsRef.current.forEach((val: { x: number; y: number }, key: string) => {
+        obj[key] = { ...val };
+      });
+      return obj;
+    },
+    resetLayout: () => {
+      savedPositionsRef.current.clear();
+      runForceLayout();
+    },
   }));
 
   /* ── 初始化 Cytoscape ── */
@@ -794,6 +822,18 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
       setTooltip((prev) => ({ ...prev, visible: false }));
     });
 
+    // 拖拽释放时记录最新坐标并回调通知
+    cy.on('dragfree', 'node', (e: EventObject) => {
+      const n = e.target;
+      const id = n.id();
+      const pos = n.position();
+      savedPositionsRef.current.set(id, {
+        x: Math.round(pos.x),
+        y: Math.round(pos.y),
+      });
+      onPositionsChange?.(new Map(savedPositionsRef.current));
+    });
+
     return () => {
       cy.destroy();
       cyRef.current = null;
@@ -841,18 +881,27 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
     setLegendItems(buildLegendItems(elements));
     setHiddenLabels(new Set());
 
-    // 重新布局
-    if (cy.nodes().length === 0) return;
+    // 重新布局：根据当前视图的节点是否命中已知坐标决定策略
+    const currentNodes = cy.nodes();
+    if (currentNodes.length === 0) return;
 
-    if (isPlayback && savedPositionsRef.current.size > 0) {
-      // ── 回放模式：坐标锚定与增量布局 ─────────────────────
-      cy.nodes().forEach((n) => {
+    // 统计当前视图中有多少个节点已在坐标字典中
+    let matchedCount = 0;
+    currentNodes.forEach((n) => {
+      if (savedPositionsRef.current.has(n.id())) {
+        matchedCount++;
+      }
+    });
+
+    if (matchedCount > 0) {
+      // ── 当前视图有已知锚定坐标（部分或全部）：走增量固定布局 ──
+      currentNodes.forEach((n) => {
         const id = n.id();
         const saved = savedPositionsRef.current.get(id);
         if (saved) {
           n.position(saved);
         } else {
-          // 新增节点：找已锚定的相邻节点摆放在附近
+          // 新增节点：优先找已锚定的相邻节点摆放在附近 (+70px)
           const connected = n.connectedEdges();
           let neighborPos: { x: number; y: number } | undefined = undefined;
           for (let i = 0; i < connected.length; i++) {
@@ -865,11 +914,12 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
             }
           }
           if (neighborPos) {
-            const newPos = { x: neighborPos.x + 60, y: neighborPos.y + 60 };
+            const newPos = { x: neighborPos.x + 70, y: neighborPos.y + 70 };
             n.position(newPos);
             savedPositionsRef.current.set(id, newPos);
           } else {
-            const newPos = { x: 300 + (Math.random() - 0.5) * 160, y: 300 + (Math.random() - 0.5) * 160 };
+            const count = savedPositionsRef.current.size;
+            const newPos = { x: 300 + (count % 5) * 120, y: 300 + Math.floor(count / 5) * 100 };
             n.position(newPos);
             savedPositionsRef.current.set(id, newPos);
           }
@@ -879,12 +929,13 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
       const layout = cy.layout({
         name: 'preset',
         animate: true,
-        animationDuration: 400,
-        fit: false,
+        animationDuration: 300,
+        fit: true,
+        padding: 60,
       });
       layout.run();
     } else {
-      // ── 常规模式：根据节点数执行同心圆/FCoSE/圆环布局 ──
+      // ── 当前视图全无已知坐标（如初次切换到逻辑拓扑）：执行力导向算法并自适应居中 ──
       runForceLayout();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
