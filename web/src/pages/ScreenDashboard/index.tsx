@@ -24,7 +24,7 @@ import { BandwidthUsageChart } from './components/BandwidthUsageChart';
 import { DeviceStatusList, type DeviceItem } from './components/DeviceStatusList';
 import { IncidentDrawer } from './components/IncidentDrawer';
 import { RCADiagnosisModal } from './components/RCADiagnosisModal';
-import { NetworkMap2D } from './components/NetworkMap2D';
+import { NetworkMap3D } from './components/NetworkMap3D';
 
 export default function ScreenDashboard() {
   // 导航与维度状态
@@ -191,8 +191,8 @@ export default function ScreenDashboard() {
                 />
               </div>
 
-              {/* 核心全景：2D 网络态势地图 */}
-              <NetworkMap2D
+              {/* 核心全景：3D 科技倾斜立体沙盘态势 */}
+              <NetworkMap3D
                 nodes={topoData.nodes}
                 onSelectNode={handleSelectNode}
               />

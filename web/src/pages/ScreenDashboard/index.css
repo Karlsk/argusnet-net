@@ -99,7 +99,7 @@
   border: 1px solid rgba(32, 160, 255, 0.18);
   background: radial-gradient(circle at center, rgba(15, 25, 48, 0.7) 0%, rgba(3, 11, 26, 0.92) 100%);
   box-shadow: inset 0 0 50px rgba(0, 0, 0, 0.7), 0 0 20px rgba(32, 160, 255, 0.08);
-  contain: strict;
+  contain: paint;
   transform: translateZ(0);
 }
 
