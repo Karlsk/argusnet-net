@@ -24,7 +24,7 @@ import { BandwidthUsageChart } from './components/BandwidthUsageChart';
 import { DeviceStatusList, type DeviceItem } from './components/DeviceStatusList';
 import { IncidentDrawer } from './components/IncidentDrawer';
 import { RCADiagnosisModal } from './components/RCADiagnosisModal';
-import { NetworkGlobe3D } from './components/NetworkGlobe3D';
+import { NetworkMap2D } from './components/NetworkMap2D';
 
 export default function ScreenDashboard() {
   // 导航与维度状态
@@ -118,7 +118,7 @@ export default function ScreenDashboard() {
               <div className="screen-card__header">
                 <div className="screen-card__title-wrap">
                   <CompassOutlined className="screen-card__icon" />
-                  <span className="screen-card__title">全网数字孪生健康评估</span>
+                  <span className="screen-card__title">健康评估</span>
                 </div>
                 <span className="screen-card__extra" style={{ color: '#00ff88' }}>实时遥测</span>
               </div>
@@ -168,7 +168,7 @@ export default function ScreenDashboard() {
             </div>
           </div>
 
-          {/* 中间核心数字孪生视窗 (纯 3D 全景旋转数字地球态势) */}
+          {/* 中间核心数字孪生视窗 (2D 态势地图) */}
           <div className="screen-center-area">
             <div className="screen-center-canvas">
               {/* 中间上方居中微型统计胶囊 */}
@@ -191,8 +191,8 @@ export default function ScreenDashboard() {
                 />
               </div>
 
-              {/* 核心全景：纯净 3D 数字地球态势 */}
-              <NetworkGlobe3D
+              {/* 核心全景：2D 网络态势地图 */}
+              <NetworkMap2D
                 nodes={topoData.nodes}
                 onSelectNode={handleSelectNode}
               />

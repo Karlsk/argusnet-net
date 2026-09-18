@@ -65,8 +65,7 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
         flexShrink: 0,
         zIndex: 25,
         borderBottom: '1px solid rgba(32, 160, 255, 0.15)',
-        background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(3, 11, 26, 0.8) 100%)',
-        backdropFilter: 'blur(10px)',
+        background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.98) 0%, rgba(3, 11, 26, 0.96) 100%)',
       }}
     >
       {/* 头部底部光辉流光线 */}
@@ -102,11 +101,11 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
         </div>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <span style={{ fontSize: 16, fontWeight: 800, color: '#f8fafc', letterSpacing: 1.5, textShadow: '0 0 12px rgba(32, 160, 255, 0.8)' }}>
-            网络数字孪生智能运维大屏
+            NetBrain
           </span>
-          <span style={{ fontSize: 9.5, color: 'rgba(160, 210, 255, 0.6)', letterSpacing: 0.5, fontFamily: 'monospace' }}>
+          {/* <span style={{ fontSize: 9.5, color: 'rgba(160, 210, 255, 0.6)', letterSpacing: 0.5, fontFamily: 'monospace' }}>
             NETWORK OPERATIONS DIGITAL TWIN PLATFORM
-          </span>
+          </span> */}
         </div>
       </div>
 

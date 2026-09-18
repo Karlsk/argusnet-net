@@ -4,7 +4,7 @@
 
 :root {
   --screen-bg: #030b1a;
-  --screen-panel-bg: rgba(13, 22, 40, 0.78);
+  --screen-panel-bg: rgba(11, 20, 38, 0.95);
   --screen-card-border: rgba(32, 160, 255, 0.22);
   --screen-primary: #00ff88;
   --screen-primary-rgb: 0, 255, 136;
@@ -74,6 +74,8 @@
   gap: 10px;
   z-index: 10;
   box-sizing: border-box;
+  contain: content;
+  transform: translateZ(0);
 }
 
 /* 中间区域（承载拓扑画布与浮层） */
@@ -97,6 +99,8 @@
   border: 1px solid rgba(32, 160, 255, 0.18);
   background: radial-gradient(circle at center, rgba(15, 25, 48, 0.7) 0%, rgba(3, 11, 26, 0.92) 100%);
   box-shadow: inset 0 0 50px rgba(0, 0, 0, 0.7), 0 0 20px rgba(32, 160, 255, 0.08);
+  contain: strict;
+  transform: translateZ(0);
 }
 
 /* ── 统一科技卡片 (Sci-Fi Card) ── */
@@ -107,13 +111,12 @@
   flex-direction: column;
   position: relative;
   background: var(--screen-panel-bg);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   border: 1px solid var(--screen-card-border);
   border-radius: 6px;
   overflow: hidden;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  contain: content;
 }
 
 .screen-card:hover {
@@ -275,13 +278,11 @@
   font-weight: 600;
   letter-spacing: 0.5px;
   color: rgba(160, 210, 255, 0.85);
-  background: rgba(32, 160, 255, 0.08);
+  background: rgba(15, 28, 52, 0.88);
   border: 1px solid rgba(32, 160, 255, 0.28);
   border-radius: 4px;
   cursor: pointer;
   outline: none;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   position: relative;
   overflow: hidden;
