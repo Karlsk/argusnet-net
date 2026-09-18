@@ -19,6 +19,7 @@ import {
   LogoutOutlined,
   KeyOutlined,
   TeamOutlined,
+  FundProjectionScreenOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -35,6 +36,11 @@ const menuItems = [
     key: '/',
     icon: <DashboardOutlined />,
     label: 'Dashboard',
+  },
+  {
+    key: '/screen',
+    icon: <FundProjectionScreenOutlined />,
+    label: '大屏态势',
   },
   {
     key: '/topology',
@@ -200,6 +206,21 @@ export default function AppLayout() {
             网络智能运维平台
           </Text>
           <Space size={16}>
+            {/* <Tooltip title="以深色大屏态势展示网络孪生拓扑与故障推演">
+              <Button
+                type="primary"
+                ghost
+                size="small"
+                icon={<FundProjectionScreenOutlined />}
+                onClick={() => window.open('/screen', '_blank')}
+                style={{
+                  fontSize: 12,
+                  borderColor: '#1890ff',
+                }}
+              >
+                大屏态势
+              </Button>
+            </Tooltip> */}
             <Tooltip title={resolvedMode === 'dark' ? '切换浅色模式' : '切换深色模式'}>
               <Button
                 type="text"

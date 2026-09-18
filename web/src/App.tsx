@@ -17,6 +17,8 @@ import Users from './pages/Users';
 import Login from './pages/Login';
 import OAuthCallback from './pages/OAuthCallback';
 
+import ScreenDashboard from './pages/ScreenDashboard';
+
 export default function App() {
   return (
     <BrowserRouter>
@@ -27,6 +29,9 @@ export default function App() {
 
         {/* 鉴权保护的应用主路由 */}
         <Route element={<AuthRoute />}>
+          {/* 大屏独立全屏视图 */}
+          <Route path="/screen" element={<ScreenDashboard />} />
+
           <Route element={<AppLayout />}>
             <Route path="/" element={<Dashboard />} />
             <Route path="/topology" element={<Topology />} />
