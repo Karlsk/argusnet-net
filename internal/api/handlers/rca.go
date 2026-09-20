@@ -197,3 +197,22 @@ func (h *RCAHandler) SubmitReportFeedback(c *gin.Context) {
 	})
 }
 
+// GetRCAStats 获取全网 RCA 排障宏观成效指标与高频根因分类统计
+// @Summary 获取全网 RCA 排障成效统计
+// @Tags RCA
+// @Produce json
+// @Router /api/v1/rca/stats [get]
+func (h *RCAHandler) GetRCAStats(c *gin.Context) {
+	stats, err := h.rcaSvc.GetStats(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500001, "message": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    stats,
+	})
+}
+

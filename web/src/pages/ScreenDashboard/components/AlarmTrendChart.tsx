@@ -1,6 +1,6 @@
 import React from 'react';
 
-interface TrendPoint {
+export interface TrendPoint {
   time: string;
   critical: number;
   major: number;

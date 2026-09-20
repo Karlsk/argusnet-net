@@ -1,6 +1,6 @@
 import React from 'react';
 
-interface GaugeMetric {
+export interface GaugeMetric {
   name: string;
   value: number; // 0 ~ 100
   color: string;

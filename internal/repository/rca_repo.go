@@ -60,6 +60,23 @@ type RCAStepRecord struct {
 	CreatedAt  time.Time      `json:"created_at"`
 }
 
+// RCAStats RCA 宏观成效统计
+type RCAStats struct {
+	TotalReports          int                         `json:"total_reports"`
+	AnalyzedIncidents     int                         `json:"analyzed_incidents"`
+	TotalIncidents        int                         `json:"total_incidents"`
+	CoverageRate          float64                     `json:"coverage_rate"` // 排障覆盖率 0 ~ 100%
+	AvgDurationMs         int64                       `json:"avg_duration_ms"`
+	AvgRating             float64                     `json:"avg_rating"`
+	RootCauseDistribution []RootCauseDistributionItem `json:"root_cause_distribution"`
+}
+
+// RootCauseDistributionItem 根因类别分布项
+type RootCauseDistributionItem struct {
+	Type  string `json:"type"`
+	Count int    `json:"count"`
+}
+
 // RCARepository RCA 报告与链路步骤持久化仓储接口
 type RCARepository interface {
 	CreateReport(ctx context.Context, report *RCAReportRecord) (*RCAReportRecord, error)
@@ -70,6 +87,7 @@ type RCARepository interface {
 	GetLatestReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error)
 	GetLatestCompletedReport(ctx context.Context, incidentID string) (*RCAReportRecord, []*RCAStepRecord, error)
 	ListReportsByIncident(ctx context.Context, incidentID string) ([]*RCAReportRecord, error)
+	GetStats(ctx context.Context) (*RCAStats, error)
 }
 
 // PGRCARepository 基于 PostgreSQL 的 RCA 仓储实现
@@ -565,6 +583,77 @@ func (r *PGRCARepository) ListReportsByIncident(ctx context.Context, incidentID 
 	return list, nil
 }
 
+// GetStats 汇总全网历史 RCA 诊断成效指标与高频根因分类
+func (r *PGRCARepository) GetStats(ctx context.Context) (*RCAStats, error) {
+	if r.pool == nil {
+		return nil, errors.New("pg pool is nil")
+	}
+
+	stats := &RCAStats{
+		RootCauseDistribution: make([]RootCauseDistributionItem, 0),
+	}
+
+	// 1. 宏观指标统计
+	querySummary := `
+		SELECT 
+			COUNT(*),
+			COUNT(DISTINCT incident_id),
+			(SELECT COUNT(*) FROM incidents),
+			COALESCE(AVG(duration_ms), 0)::BIGINT,
+			COALESCE(AVG(CASE WHEN user_rating > 0 THEN user_rating ELSE NULL END), 0)::FLOAT8
+		FROM rca_reports`
+
+	var totalReports, analyzedIncidents, totalIncidents int
+	var avgDuration int64
+	var avgRating float64
+
+	if err := r.pool.QueryRow(ctx, querySummary).Scan(
+		&totalReports,
+		&analyzedIncidents,
+		&totalIncidents,
+		&avgDuration,
+		&avgRating,
+	); err != nil {
+		return nil, fmt.Errorf("query rca stats summary: %w", err)
+	}
+
+	stats.TotalReports = totalReports
+	stats.AnalyzedIncidents = analyzedIncidents
+	stats.TotalIncidents = totalIncidents
+	if totalIncidents > 0 {
+		stats.CoverageRate = float64(analyzedIncidents) * 100.0 / float64(totalIncidents)
+		if stats.CoverageRate > 100.0 {
+			stats.CoverageRate = 100.0
+		}
+	} else if analyzedIncidents > 0 {
+		stats.CoverageRate = 100.0
+	}
+	stats.AvgDurationMs = avgDuration
+	stats.AvgRating = avgRating
+
+	// 2. 根因类别分布统计 TOP 5
+	queryDist := `
+		SELECT COALESCE(root_cause_type, '未知异常'), COUNT(*)
+		FROM rca_reports
+		WHERE root_cause_type IS NOT NULL AND root_cause_type != ''
+		GROUP BY root_cause_type
+		ORDER BY COUNT(*) DESC
+		LIMIT 5`
+
+	rows, err := r.pool.Query(ctx, queryDist)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var item RootCauseDistributionItem
+			if err := rows.Scan(&item.Type, &item.Count); err == nil {
+				stats.RootCauseDistribution = append(stats.RootCauseDistribution, item)
+			}
+		}
+	}
+
+	return stats, nil
+}
+
 // ==================== 内存 Fallback 实现 (用于单测或无 PG 环境) ====================
 
 // MemRCARepository 内存实现的 RCARepository
@@ -718,5 +807,60 @@ func (m *MemRCARepository) ListReportsByIncident(_ context.Context, incidentID s
 		}
 	}
 	return list, nil
+}
+
+func (m *MemRCARepository) GetStats(_ context.Context) (*RCAStats, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	stats := &RCAStats{
+		TotalReports:          len(m.reports),
+		RootCauseDistribution: make([]RootCauseDistributionItem, 0),
+	}
+
+	if len(m.reports) == 0 {
+		return stats, nil
+	}
+
+	incSet := make(map[string]struct{})
+	var totalDuration int64
+	var totalConf int
+	var totalRating int
+	var ratedCount int
+	typeCount := make(map[string]int)
+
+	for _, rep := range m.reports {
+		incSet[rep.IncidentID] = struct{}{}
+		totalDuration += rep.DurationMs
+		totalConf += rep.Confidence
+		if rep.UserRating > 0 {
+			totalRating += rep.UserRating
+			ratedCount++
+		}
+		rcType := rep.RootCauseType
+		if rcType == "" {
+			rcType = "网络协议/链路异常"
+		}
+		typeCount[rcType]++
+	}
+
+	stats.AnalyzedIncidents = len(incSet)
+	stats.TotalIncidents = len(incSet)
+	if len(incSet) > 0 {
+		stats.CoverageRate = 100.0
+	}
+	stats.AvgDurationMs = totalDuration / int64(len(m.reports))
+	if ratedCount > 0 {
+		stats.AvgRating = float64(totalRating) / float64(ratedCount)
+	}
+
+	for k, v := range typeCount {
+		stats.RootCauseDistribution = append(stats.RootCauseDistribution, RootCauseDistributionItem{
+			Type:  k,
+			Count: v,
+		})
+	}
+
+	return stats, nil
 }
 

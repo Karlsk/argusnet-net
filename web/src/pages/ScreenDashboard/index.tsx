@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import './index.css';
 import { Tag } from 'antd';
 import {
@@ -6,33 +6,45 @@ import {
   CompassOutlined,
   AlertOutlined,
   ThunderboltOutlined,
-  BranchesOutlined,
-  GlobalOutlined,
+  AimOutlined,
 } from '@ant-design/icons';
-import { fetchAllTopology } from '../../api/topology';
-import type { TopologyNode, TopologyData } from '../../api/types';
+import type { TopologyNode } from '../../api/types';
 import type { Incident } from '../../api/alert';
 
-// 导入大屏专属模块
+// 导入大屏专属模块与实时数据编排
 import { ScreenHeader, type ScreenTopNavKey } from './components/ScreenHeader';
 import { ScreenFooter, type ScreenBottomNavKey } from './components/ScreenFooter';
 import { NetworkStaticBar } from './components/NetworkStaticBar';
 import { NetworkHealthChart } from './components/NetworkHealthChart';
 import { AlarmTrendChart } from './components/AlarmTrendChart';
 import { DeviceAlarmTop5 } from './components/DeviceAlarmTop5';
-import { BandwidthUsageChart } from './components/BandwidthUsageChart';
-import { DeviceStatusList, type DeviceItem } from './components/DeviceStatusList';
+import { RCAMetricsCard } from './components/RCAMetricsCard';
+import { LiveIncidentStream } from './components/LiveIncidentStream';
 import { IncidentDrawer } from './components/IncidentDrawer';
 import { RCADiagnosisModal } from './components/RCADiagnosisModal';
 import { NetworkMap3D } from './components/NetworkMap3D';
+import { useScreenData } from './hooks/useScreenData';
 
 export default function ScreenDashboard() {
   // 导航与维度状态
   const [activeTopNav, setActiveTopNav] = useState<ScreenTopNavKey>('global');
   const [activeBottomNav, setActiveBottomNav] = useState<ScreenBottomNavKey>('physical');
 
-  // 拓扑数据与状态
-  const [topoData, setTopoData] = useState<TopologyData>({ nodes: [], count: 0 });
+  // 大屏统一真实数据编排
+  const {
+    staticBarData,
+    healthData,
+    trendData,
+    alarmTop5,
+    rawNodes,
+    filteredNodes,
+    incidents,
+    incidentStats,
+    rcaStats,
+    refresh,
+  } = useScreenData(activeBottomNav);
+
+  // 当前在沙盘中选中的设备节点
   const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
 
   // 运维事件抽屉与 RCA 诊断弹窗
@@ -40,20 +52,6 @@ export default function ScreenDashboard() {
   const [selectedIncidentForRCA, setSelectedIncidentForRCA] = useState<Incident | null>(null);
   const [rcaModalVisible, setRcaModalVisible] = useState<boolean>(false);
   const [rcaModalMode, setRcaModalMode] = useState<'diagnose' | 'view'>('diagnose');
-
-  // 批量拉取全网拓扑节点与链路数据
-  const loadTopology = useCallback(async () => {
-    try {
-      const data = await fetchAllTopology(['Device', 'Link'], 250);
-      setTopoData(data || { nodes: [], count: 0 });
-    } catch (err) {
-      console.error('Failed to load topology for screen dashboard:', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadTopology();
-  }, [loadTopology]);
 
   // 顶部导航点击联动
   const handleTopNavChange = (key: ScreenTopNavKey) => {
@@ -87,10 +85,27 @@ export default function ScreenDashboard() {
     setSelectedNode(node);
   }, []);
 
-  // 统计指标
-  const deviceCount = topoData.nodes.filter(
-    (n) => (n._labels as string[])?.includes('Device')
-  ).length;
+  // 根据设备名（例如从 TOP5 或设备矩阵）联动聚焦沙盘并选中
+  const handleSelectDeviceByName = useCallback((name: string) => {
+    const clean = name.trim().toUpperCase();
+    const match = rawNodes.find((n) => {
+      const nName = String(n.name || n.id || '').toUpperCase();
+      const nUri = String(n.uri || '').toUpperCase();
+      return nName === clean || nName.includes(clean) || nUri.endsWith(`/${clean}`) || nUri.includes(clean);
+    });
+
+    if (match) {
+      setSelectedNode(match);
+    } else {
+      // 构造临时展示卡片
+      setSelectedNode({
+        id: name,
+        name,
+        uri: `topology://device/${name}`,
+        status: 'error',
+      });
+    }
+  }, [rawNodes]);
 
   return (
     <div className="screen-dashboard">
@@ -120,10 +135,15 @@ export default function ScreenDashboard() {
                   <CompassOutlined className="screen-card__icon" />
                   <span className="screen-card__title">健康评估</span>
                 </div>
-                <span className="screen-card__extra" style={{ color: '#00ff88' }}>实时遥测</span>
+                <span className="screen-card__extra" style={{ color: '#00ff88' }}>实时评估</span>
               </div>
               <div className="screen-card__body">
-                <NetworkHealthChart score={94.6} />
+                <NetworkHealthChart
+                  score={healthData.score}
+                  normalCount={healthData.normalCount}
+                  warnCount={healthData.warnCount}
+                  errorCount={healthData.errorCount}
+                />
               </div>
             </div>
 
@@ -136,12 +156,14 @@ export default function ScreenDashboard() {
               <div className="screen-card__header">
                 <div className="screen-card__title-wrap">
                   <AlertOutlined className="screen-card__icon" />
-                  <span className="screen-card__title">24小时全网告警趋势</span>
+                  <span className="screen-card__title">24小时全网告警事件趋势</span>
                 </div>
-                <span className="screen-card__extra">动态监测</span>
+                <span className="screen-card__extra">
+                  {incidentStats.critical_count > 0 ? `累计 ${incidentStats.critical_count} 异常事件` : '动态监测'}
+                </span>
               </div>
               <div className="screen-card__body">
-                <AlarmTrendChart />
+                <AlarmTrendChart data={trendData} />
               </div>
             </div>
 
@@ -160,9 +182,8 @@ export default function ScreenDashboard() {
               </div>
               <div className="screen-card__body">
                 <DeviceAlarmTop5
-                  onSelectDevice={(name: string) => {
-                    console.log('Selected alarm device:', name);
-                  }}
+                  items={alarmTop5}
+                  onSelectDevice={handleSelectDeviceByName}
                 />
               </div>
             </div>
@@ -183,17 +204,17 @@ export default function ScreenDashboard() {
                 }}
               >
                 <NetworkStaticBar
-                  total={deviceCount || 32}
-                  online={Math.max(1, (deviceCount || 32) - 4)}
-                  warn={3}
-                  error={1}
-                  offline={0}
+                  total={staticBarData.total}
+                  online={staticBarData.online}
+                  warn={staticBarData.warn}
+                  error={staticBarData.error}
+                  offline={staticBarData.offline}
                 />
               </div>
 
               {/* 核心全景：3D 科技倾斜立体沙盘态势 */}
               <NetworkMap3D
-                nodes={topoData.nodes}
+                nodes={filteredNodes}
                 onSelectNode={handleSelectNode}
               />
 
@@ -263,7 +284,7 @@ export default function ScreenDashboard() {
                     {Boolean(selectedNode.status) && (
                       <div>
                         <span style={{ color: 'rgba(255, 255, 255, 0.45)' }}>状态: </span>
-                        <Tag color={String(selectedNode.status) === 'active' || String(selectedNode.status) === 'up' ? 'success' : 'error'}>
+                        <Tag color={String(selectedNode.status) === 'active' || String(selectedNode.status) === 'up' || String(selectedNode.status) === 'normal' ? 'success' : 'error'}>
                           {String(selectedNode.status).toUpperCase()}
                         </Tag>
                       </div>
@@ -282,7 +303,7 @@ export default function ScreenDashboard() {
 
           {/* 右翼仪表组 (固定 370px) */}
           <div className="screen-side-panel">
-            {/* 带宽与综合资源利用率 */}
+            {/* RCA 智能排障与根因分析成效 */}
             <div className="screen-card">
               <div className="corner corner--tl" />
               <div className="corner corner--tr" />
@@ -290,17 +311,17 @@ export default function ScreenDashboard() {
               <div className="corner corner--br" />
               <div className="screen-card__header">
                 <div className="screen-card__title-wrap">
-                  <BranchesOutlined className="screen-card__icon" />
-                  <span className="screen-card__title">全网带宽与资源利用率</span>
+                  <AimOutlined className="screen-card__icon" />
+                  <span className="screen-card__title">RCA 智能排障与根因分析</span>
                 </div>
-                <span className="screen-card__extra" style={{ color: '#00ff88' }}>实时遥测</span>
+                <span className="screen-card__extra" style={{ color: '#00ff88' }}>自主诊断</span>
               </div>
               <div className="screen-card__body">
-                <BandwidthUsageChart />
+                <RCAMetricsCard stats={rcaStats} />
               </div>
             </div>
 
-            {/* 设备运行状态矩阵列表 */}
+            {/* 实时排障动态与故障流水 */}
             <div className="screen-card" style={{ flex: 1.4 }}>
               <div className="corner corner--tl" />
               <div className="corner corner--tr" />
@@ -308,16 +329,31 @@ export default function ScreenDashboard() {
               <div className="corner corner--br" />
               <div className="screen-card__header">
                 <div className="screen-card__title-wrap">
-                  <GlobalOutlined className="screen-card__icon" />
-                  <span className="screen-card__title">核心设备实时状态矩阵</span>
+                  <ThunderboltOutlined className="screen-card__icon" style={{ color: '#fa8c16' }} />
+                  <span className="screen-card__title">实时排障动态与故障流水</span>
                 </div>
-                <span className="screen-card__extra" style={{ color: '#00ff88' }}>心跳正常</span>
+                <div
+                  onClick={() => setIncidentDrawerVisible(true)}
+                  style={{
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    color: 'rgba(32, 160, 255, 0.85)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  title="点击打开全网运维事件中心"
+                >
+                  <span>事件中心</span>
+                  <span style={{ color: '#00ff88', fontWeight: 600 }}>({incidents.length})</span>
+                </div>
               </div>
               <div className="screen-card__body">
-                <DeviceStatusList
-                  onSelectDevice={(device: DeviceItem) => {
-                    console.log('Selected device from matrix:', device.name);
-                  }}
+                <LiveIncidentStream
+                  incidents={incidents}
+                  onStartRCA={handleStartRCA}
+                  onViewReport={handleViewReport}
+                  onSelectDevice={handleSelectDeviceByName}
                 />
               </div>
             </div>
@@ -334,7 +370,10 @@ export default function ScreenDashboard() {
       {/* 4. 运维管理事件中心抽屉 */}
       <IncidentDrawer
         visible={incidentDrawerVisible}
-        onClose={() => setIncidentDrawerVisible(false)}
+        onClose={() => {
+          setIncidentDrawerVisible(false);
+          refresh();
+        }}
         onStartRCA={handleStartRCA}
         onViewReport={handleViewReport}
       />

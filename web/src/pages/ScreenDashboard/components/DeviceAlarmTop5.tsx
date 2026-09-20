@@ -1,6 +1,6 @@
 import React from 'react';
 
-interface AlarmTopItem {
+export interface AlarmTopItem {
   id: string;
   deviceName: string;
   alarmTitle: string;

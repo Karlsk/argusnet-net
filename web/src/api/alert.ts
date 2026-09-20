@@ -469,3 +469,26 @@ export async function dismissAlert(id: string, by?: string): Promise<void> {
 export async function restoreAlert(id: string): Promise<void> {
   await client.post(`/api/v1/alerts/${encodeURIComponent(id)}/restore`);
 }
+
+// ==================== RCA 宏观统计 API ====================
+
+export interface RootCauseDistributionItem {
+  type: string;
+  count: number;
+}
+
+export interface RCAStats {
+  total_reports: number;
+  analyzed_incidents: number;
+  total_incidents: number;
+  coverage_rate: number;
+  avg_duration_ms: number;
+  avg_rating: number;
+  root_cause_distribution: RootCauseDistributionItem[];
+}
+
+/** 获取全网 RCA 排障成效宏观统计与根因分布 — GET /api/v1/rca/stats */
+export async function fetchRCAStats(): Promise<RCAStats> {
+  const { data } = await client.get<RCAStats>('/api/v1/rca/stats');
+  return data;
+}
