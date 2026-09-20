@@ -1,4 +1,3 @@
-import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -96,9 +95,9 @@ function ThemeWrapper() {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>
+ // <StrictMode>
     <ThemeProvider>
       <ThemeWrapper />
     </ThemeProvider>
-  </StrictMode>
+ // </StrictMode>
 );

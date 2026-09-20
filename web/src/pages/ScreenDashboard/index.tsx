@@ -7,12 +7,13 @@ import {
   AlertOutlined,
   ThunderboltOutlined,
   AimOutlined,
+  RightOutlined,
 } from '@ant-design/icons';
 import type { TopologyNode } from '../../api/types';
 import type { Incident } from '../../api/alert';
 
 // 导入大屏专属模块与实时数据编排
-import { ScreenHeader, type ScreenTopNavKey } from './components/ScreenHeader';
+import { ScreenHeader } from './components/ScreenHeader';
 import { ScreenFooter, type ScreenBottomNavKey } from './components/ScreenFooter';
 import { NetworkStaticBar } from './components/NetworkStaticBar';
 import { NetworkHealthChart } from './components/NetworkHealthChart';
@@ -26,8 +27,7 @@ import { NetworkMap3D } from './components/NetworkMap3D';
 import { useScreenData } from './hooks/useScreenData';
 
 export default function ScreenDashboard() {
-  // 导航与维度状态
-  const [activeTopNav, setActiveTopNav] = useState<ScreenTopNavKey>('global');
+  // 底部视图维度状态 (物理 / 逻辑)
   const [activeBottomNav, setActiveBottomNav] = useState<ScreenBottomNavKey>('physical');
 
   // 大屏统一真实数据编排
@@ -53,15 +53,7 @@ export default function ScreenDashboard() {
   const [rcaModalVisible, setRcaModalVisible] = useState<boolean>(false);
   const [rcaModalMode, setRcaModalMode] = useState<'diagnose' | 'view'>('diagnose');
 
-  // 顶部导航点击联动
-  const handleTopNavChange = (key: ScreenTopNavKey) => {
-    setActiveTopNav(key);
-    if (key === 'operation') {
-      setIncidentDrawerVisible(true);
-    }
-  };
-
-  // 底部维度栏切换联动
+  // 底部维度栏切换联动 (物理 / 逻辑)
   const handleBottomNavChange = (key: ScreenBottomNavKey) => {
     setActiveBottomNav(key);
   };
@@ -114,11 +106,8 @@ export default function ScreenDashboard() {
 
       {/* 2. 主体覆盖容器 */}
       <div className="screen-overlay">
-        {/* 顶部科技标题与时钟导航栏 */}
-        <ScreenHeader
-          activeTopNav={activeTopNav}
-          onTopNavChange={handleTopNavChange}
-        />
+        {/* 顶部科技标题与指挥监控控制台 */}
+        <ScreenHeader />
 
         {/* 主体三栏布局 */}
         <div className="screen-body">
@@ -336,16 +325,47 @@ export default function ScreenDashboard() {
                   onClick={() => setIncidentDrawerVisible(true)}
                   style={{
                     cursor: 'pointer',
-                    fontSize: 11,
-                    color: 'rgba(32, 160, 255, 0.85)',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 4,
+                    gap: 6,
+                    padding: '2px 9px',
+                    borderRadius: 14,
+                    background: 'linear-gradient(135deg, rgba(250, 140, 22, 0.18) 0%, rgba(32, 160, 255, 0.1) 100%)',
+                    border: '1px solid rgba(250, 140, 22, 0.45)',
+                    boxShadow: '0 0 10px rgba(250, 140, 22, 0.25)',
+                    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
                   }}
-                  title="点击打开全网运维事件中心"
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.borderColor = '#fa8c16';
+                    e.currentTarget.style.boxShadow = '0 0 16px rgba(250, 140, 22, 0.55)';
+                    e.currentTarget.style.transform = 'translateY(-1px)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.borderColor = 'rgba(250, 140, 22, 0.45)';
+                    e.currentTarget.style.boxShadow = '0 0 10px rgba(250, 140, 22, 0.25)';
+                    e.currentTarget.style.transform = 'none';
+                  }}
+                  title="点击展开全网运维事件中心与流式排障"
                 >
-                  <span>事件中心</span>
-                  <span style={{ color: '#00ff88', fontWeight: 600 }}>({incidents.length})</span>
+                  <ThunderboltOutlined style={{ color: '#fa8c16', fontSize: 11 }} />
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#ffd591', letterSpacing: 0.5 }}>
+                    事件中心
+                  </span>
+                  <span
+                    style={{
+                      background: incidents.length > 0 ? '#fa8c16' : 'rgba(32, 160, 255, 0.3)',
+                      color: '#ffffff',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '0 5px',
+                      borderRadius: 8,
+                      lineHeight: '15px',
+                      boxShadow: incidents.length > 0 ? '0 0 6px rgba(250, 140, 22, 0.7)' : 'none',
+                    }}
+                  >
+                    {incidents.length}
+                  </span>
+                  <RightOutlined style={{ fontSize: 9, color: 'rgba(255, 213, 145, 0.75)' }} />
                 </div>
               </div>
               <div className="screen-card__body">

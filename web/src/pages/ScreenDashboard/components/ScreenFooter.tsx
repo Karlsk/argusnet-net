@@ -2,11 +2,9 @@ import React from 'react';
 import {
   ApartmentOutlined,
   NodeIndexOutlined,
-  FireOutlined,
-  AuditOutlined,
 } from '@ant-design/icons';
 
-export type ScreenBottomNavKey = 'physical' | 'logical' | 'heatmap' | 'config';
+export type ScreenBottomNavKey = 'physical' | 'logical';
 
 interface ScreenFooterProps {
   activeBottomNav: ScreenBottomNavKey;
@@ -15,9 +13,7 @@ interface ScreenFooterProps {
 
 const FOOTER_ITEMS: { key: ScreenBottomNavKey; label: string; icon: React.ReactNode }[] = [
   { key: 'physical', label: '物理拓扑', icon: <ApartmentOutlined /> },
-  { key: 'logical', label: '逻辑隧道', icon: <NodeIndexOutlined /> },
-  { key: 'heatmap', label: '流量热力', icon: <FireOutlined /> },
-  { key: 'config', label: '配置审计', icon: <AuditOutlined /> },
+  { key: 'logical', label: '逻辑拓扑', icon: <NodeIndexOutlined /> },
 ];
 
 export const ScreenFooter: React.FC<ScreenFooterProps> = ({

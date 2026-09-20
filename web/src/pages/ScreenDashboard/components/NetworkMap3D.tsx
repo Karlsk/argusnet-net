@@ -28,6 +28,8 @@ interface MapArcItem {
   fromDevId: string;
   toDevId: string;
   curve: THREE.QuadraticBezierCurve3;
+  isTunnel?: boolean;
+  tunnelName?: string;
 }
 
 interface NetworkMap3DProps {
@@ -302,27 +304,64 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
     return distributeAndSpreadNodes(rawList);
   }, [nodes]);
 
-  // 2. 提取 3D 高拱抛物线飞线
+  // 2. 提取 3D 高拱抛物线飞线 (支持物理链路与逻辑隧道双模)
   const mapArcs: MapArcItem[] = useMemo(() => {
     const devMap = new Map<string, MapDeviceItem>();
     mapDevices.forEach((d) => {
       devMap.set(d.uri, d);
       devMap.set(d.name, d);
+      devMap.set(d.id, d);
     });
 
-    const linkNodes = nodes.filter((n) => {
+    const isLogicalMode = nodes.some((n) => {
       const labels = (n._labels as string[]) || [];
       const uri = (n.uri as string) || '';
-      return labels.includes('Link') || uri.startsWith('link:');
+      return labels.includes('Tunnel') || labels.includes('VPN') || uri.startsWith('tunnel:') || uri.startsWith('vpn:');
+    });
+
+    // 筛选出所有物理链路 Link 与逻辑隧道 Tunnel
+    const lineNodes = nodes.filter((n) => {
+      const labels = (n._labels as string[]) || [];
+      const uri = (n.uri as string) || '';
+      return (
+        labels.includes('Link') ||
+        uri.startsWith('link:') ||
+        labels.includes('Tunnel') ||
+        uri.startsWith('tunnel:') ||
+        Boolean(n.tunnel_id)
+      );
     });
 
     const arcs: MapArcItem[] = [];
 
-    linkNodes.forEach((l, idx) => {
-      const srcName = (l.source_node as string) || (l.from as string) || (l.source as string);
-      const dstName = (l.dest_node as string) || (l.to as string) || (l.target as string);
-      const srcDev = devMap.get(`device:${srcName}`) || devMap.get(srcName);
-      const dstDev = devMap.get(`device:${dstName}`) || devMap.get(dstName);
+    lineNodes.forEach((l, idx) => {
+      const isTunnel =
+        ((l._labels as string[]) || []).includes('Tunnel') ||
+        ((l.uri as string) || '').startsWith('tunnel:') ||
+        Boolean(l.tunnel_id || l.tunnel_name);
+
+      const srcName = String(
+        l.src_device || l.source_node || l.from || l.source || l.ingress_node || ''
+      ).trim();
+      const dstName = String(
+        l.dst_device || l.dest_node || l.to || l.target || l.egress_node || ''
+      ).trim();
+
+      const cleanSrc = srcName.toUpperCase().replace(/^DEVICE:/, '');
+      const cleanDst = dstName.toUpperCase().replace(/^DEVICE:/, '');
+
+      const srcDev =
+        devMap.get(`device:${cleanSrc}`) ||
+        devMap.get(cleanSrc) ||
+        Array.from(devMap.values()).find(
+          (d) => d.name.toUpperCase() === cleanSrc || d.name.toUpperCase().includes(cleanSrc)
+        );
+      const dstDev =
+        devMap.get(`device:${cleanDst}`) ||
+        devMap.get(cleanDst) ||
+        Array.from(devMap.values()).find(
+          (d) => d.name.toUpperCase() === cleanDst || d.name.toUpperCase().includes(cleanDst)
+        );
 
       if (srcDev && dstDev && srcDev.uri !== dstDev.uri) {
         const isDown = String(l.status).toLowerCase() === 'down';
@@ -330,7 +369,8 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
         const p2 = new THREE.Vector3(dstDev.worldX, 1.2, dstDev.worldZ);
 
         const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
-        const archHeight = Math.min(dist * 0.42, 22);
+        // 逻辑隧道 (Tunnel) 拱起更高，代表高维 Overlay 跨域业务通道
+        const archHeight = isTunnel ? Math.min(dist * 0.58, 28) : Math.min(dist * 0.42, 22);
         const midPoint = new THREE.Vector3(
           (p1.x + p2.x) / 2,
           1.2 + archHeight,
@@ -345,30 +385,38 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
           fromDevId: srcDev.id,
           toDevId: dstDev.id,
           curve,
+          isTunnel,
+          tunnelName: String(l.tunnel_name || l.name || l.tunnel_id || ''),
         });
       }
     });
 
+    // 优雅保底飞线：当拓扑未提供成对连接时生成符合维度的保底飞线
     if (arcs.length === 0 && mapDevices.length > 1) {
-      const maxCount = Math.min(mapDevices.length, 12);
+      const maxCount = isLogicalMode ? Math.min(mapDevices.length, 8) : Math.min(mapDevices.length, 12);
       for (let i = 0; i < maxCount; i++) {
         const d1 = mapDevices[i];
-        const d2 = mapDevices[(i + 1) % maxCount];
-        const hasErr = d1.status === 'error' || d2.status === 'error';
+        // 逻辑隧道跨跃大跨度节点连接，物理链路以邻居环网连接
+        const step = isLogicalMode ? Math.floor(maxCount / 2) || 1 : 1;
+        const d2 = mapDevices[(i + step) % maxCount];
+        if (d1.id === d2.id) continue;
 
+        const hasErr = d1.status === 'error' || d2.status === 'error';
         const p1 = new THREE.Vector3(d1.worldX, 1.2, d1.worldZ);
         const p2 = new THREE.Vector3(d2.worldX, 1.2, d2.worldZ);
         const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
-        const archHeight = Math.min(dist * 0.42, 20);
+        const archHeight = isLogicalMode ? Math.min(dist * 0.55, 26) : Math.min(dist * 0.42, 20);
         const midPoint = new THREE.Vector3((p1.x + p2.x) / 2, 1.2 + archHeight, (p1.z + p2.z) / 2);
         const curve = new THREE.QuadraticBezierCurve3(p1, midPoint, p2);
 
         arcs.push({
-          id: `arc-auto-${i}`,
+          id: `arc-auto-${isLogicalMode ? 'tunnel' : 'link'}-${i}`,
           status: hasErr ? 'error' : 'normal',
           fromDevId: d1.id,
           toDevId: d2.id,
           curve,
+          isTunnel: isLogicalMode,
+          tunnelName: isLogicalMode ? `SRv6-Policy-Tunnel-${i + 1}` : undefined,
         });
       }
     }
@@ -670,11 +718,13 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
     while (aGroup.children.length > 0) aGroup.remove(aGroup.children[0]);
     while (cGroup.children.length > 0) cGroup.remove(cGroup.children[0]);
 
-    const cometGeom = new THREE.SphereGeometry(0.5, 8, 8);
+    const cometGeom = new THREE.SphereGeometry(0.55, 8, 8);
 
     mapArcs.forEach((arc) => {
       const isError = arc.status === 'error';
-      const colorHex = isError ? COLOR_ERROR : COLOR_NORMAL;
+      const isTunnel = Boolean(arc.isTunnel);
+      // 物理链路为科技青蓝，逻辑隧道为梦幻高维流光紫 (0xb37feb)
+      const colorHex = isError ? COLOR_ERROR : isTunnel ? 0xb37feb : COLOR_NORMAL;
 
       // 1. 三维空间高拱底线
       const points = arc.curve.getPoints(40);
@@ -682,14 +732,16 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
       const lineMat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: isError ? 0.65 : 0.4,
-        linewidth: 1,
+        opacity: isError ? 0.75 : isTunnel ? 0.65 : 0.4,
+        linewidth: isTunnel ? 2 : 1,
       });
       const line = new THREE.Line(lineGeom, lineMat);
       aGroup.add(line);
 
       // 2. 沿抛物线飞驰的流光彗星粒子
-      const cometMat = new THREE.MeshBasicMaterial({ color: isError ? 0xff4d4f : 0x00f0ff });
+      const cometMat = new THREE.MeshBasicMaterial({
+        color: isError ? 0xff4d4f : isTunnel ? 0xd3adf7 : 0x00f0ff,
+      });
       const comet = new THREE.Mesh(cometGeom, cometMat);
       (comet as any)._arcData = arc;
       cGroup.add(comet);

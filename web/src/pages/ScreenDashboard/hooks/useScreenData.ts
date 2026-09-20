@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { fetchTopology } from '../../../api/topology';
+import { fetchAllTopology } from '../../../api/topology';
 import {
   fetchIncidentsPaged,
   fetchIncidentStats,
@@ -67,7 +67,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
 
   // 原始异步数据
   const [deviceTopo, setDeviceTopo] = useState<TopologyData>({ nodes: [], count: 0 });
-  const [sliceTopo, setSliceTopo] = useState<TopologyData>({ nodes: [], count: 0 });
+  const [logicalTopo, setLogicalTopo] = useState<TopologyData>({ nodes: [], count: 0 });
   const [incidentStats, setIncidentStats] = useState<IncidentStats>({
     total_open: 0,
     critical_count: 0,
@@ -101,14 +101,16 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
 
       const [
         devData,
-        sliceData,
+        logicalData,
         incStats,
         incidentsRes,
         alertsRes,
         rcaData,
       ] = await Promise.all([
-        fetchTopology('Device', 500).catch(() => ({ nodes: [], count: 0 })),
-        fetchTopology('Network_Slice', 100).catch(() => ({ nodes: [], count: 0 })),
+        // 物理拓扑：获取 Device 与 Link 节点
+        fetchAllTopology(['Device', 'Link'], 500).catch(() => ({ nodes: [], count: 0 })),
+        // 逻辑拓扑：获取 VPN、Tunnel、SegmentList 节点
+        fetchAllTopology(['VPN', 'Tunnel', 'SegmentList'], 200).catch(() => ({ nodes: [], count: 0 })),
         fetchIncidentStats().catch(() => ({
           total_open: 0,
           critical_count: 0,
@@ -124,7 +126,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       ]);
 
       setDeviceTopo(devData || { nodes: [], count: 0 });
-      setSliceTopo(sliceData || { nodes: [], count: 0 });
+      setLogicalTopo(logicalData || { nodes: [], count: 0 });
       setIncidentStats(incStats);
       setIncidents(incidentsRes.items || []);
       setAlerts(alertsRes.items || []);
@@ -174,14 +176,28 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     return map;
   }, [incidents]);
 
-  // 3. 计算顶部微型统揽指标
+  // 提取纯网络设备实体（严格排除 Link 物理链路等其他图元）
+  const deviceNodes = useMemo(() => {
+    return deviceTopo.nodes.filter((n) => {
+      const labels = (n._labels as string[]) || [];
+      const uri = String(n.uri || '');
+      return (
+        labels.includes('Device') ||
+        uri.startsWith('device:') ||
+        (!labels.includes('Link') && !uri.startsWith('link:'))
+      );
+    });
+  }, [deviceTopo.nodes]);
+
+  // 3. 计算顶部微型统揽指标 (仅针对真实网络设备统计)
   const staticBarData = useMemo<StaticBarData>(() => {
-    const total = deviceTopo.nodes.length || 32;
+    const devices = deviceNodes;
+    const total = devices.length || 24;
     let error = 0;
     let warn = 0;
     let offline = 0;
 
-    deviceTopo.nodes.forEach((n) => {
+    devices.forEach((n) => {
       const uri = String(n.uri || n.id || '');
       const faultSev = activeFaultDeviceMap.get(uri);
       const rawStatus = String(n.status || '').toLowerCase();
@@ -196,7 +212,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     });
 
     // 如果未产生真实拓扑，使用事件指标优雅推算
-    if (deviceTopo.nodes.length === 0) {
+    if (devices.length === 0) {
       error = incidentStats.critical_count || 0;
       warn = (incidentStats.major_count || 0) + (incidentStats.warning_count || 0);
     }
@@ -204,7 +220,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     const online = Math.max(0, total - (error + warn + offline));
 
     return { total, online, warn, error, offline };
-  }, [deviceTopo.nodes, activeFaultDeviceMap, incidentStats]);
+  }, [deviceNodes, activeFaultDeviceMap, incidentStats]);
 
   // 4. 计算全网健康度
   const healthData = useMemo<HealthData>(() => {
@@ -355,35 +371,18 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       }));
   }, [incidents, alerts]);
 
-  // 9. 根据底部导航维度进行节点过滤
+  // 7. 根据底部导航维度进行节点过滤
   const filteredNodes = useMemo<TopologyNode[]>(() => {
-    const raw = deviceTopo.nodes;
+    const physicalNodes = deviceTopo.nodes;
     if (activeDimension === 'physical') {
-      return raw;
+      return physicalNodes;
     }
     if (activeDimension === 'logical') {
-      // 逻辑切片/隧道网络维度
-      return sliceTopo.nodes.length > 0 ? sliceTopo.nodes : raw;
+      // 逻辑拓扑维度：以纯物理设备为空间地理底座，叠加 Tunnel 与 VPN 逻辑业务路径
+      return [...deviceNodes, ...logicalTopo.nodes];
     }
-    if (activeDimension === 'heatmap') {
-      // 流量热力/故障影响域：高亮标记受波及的设备
-      const affectedUris = new Set<string>();
-      incidents.forEach((inc) => {
-        if (inc.primary_uri) affectedUris.add(inc.primary_uri);
-        (inc.affected_uris || []).forEach((u) => affectedUris.add(u));
-      });
-
-      return raw.map((node) => {
-        const uri = String(node.uri || node.id || '');
-        const isImpacted = affectedUris.has(uri);
-        return {
-          ...node,
-          status: isImpacted ? 'error' : 'normal',
-        };
-      });
-    }
-    return raw;
-  }, [deviceTopo.nodes, sliceTopo.nodes, incidents, activeDimension]);
+    return physicalNodes;
+  }, [deviceTopo.nodes, deviceNodes, logicalTopo.nodes, activeDimension]);
 
   return {
     loading,
@@ -391,7 +390,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     healthData,
     trendData,
     alarmTop5,
-    rawNodes: deviceTopo.nodes,
+    rawNodes: deviceNodes,
     filteredNodes,
     incidents,
     incidentStats,

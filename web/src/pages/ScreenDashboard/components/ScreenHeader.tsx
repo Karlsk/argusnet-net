@@ -2,32 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   GlobalOutlined,
-  BranchesOutlined,
-  AlertOutlined,
-  ToolOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   RollbackOutlined,
 } from '@ant-design/icons';
 
-export type ScreenTopNavKey = 'global' | 'links' | 'alarm' | 'operation';
+interface ScreenHeaderProps {}
 
-interface ScreenHeaderProps {
-  activeTopNav: ScreenTopNavKey;
-  onTopNavChange: (key: ScreenTopNavKey) => void;
-}
-
-const NAV_ITEMS: { key: ScreenTopNavKey; label: string; icon: React.ReactNode }[] = [
-  { key: 'global', label: '全网态势', icon: <GlobalOutlined /> },
-  { key: 'links', label: '干线监控', icon: <BranchesOutlined /> },
-  { key: 'alarm', label: '告警中心', icon: <AlertOutlined /> },
-  { key: 'operation', label: '运维管理', icon: <ToolOutlined /> },
-];
-
-export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
-  activeTopNav,
-  onTopNavChange,
-}) => {
+export const ScreenHeader: React.FC<ScreenHeaderProps> = () => {
   const navigate = useNavigate();
   const [timeStr, setTimeStr] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -56,7 +38,7 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
   return (
     <header
       style={{
-        height: 60,
+        height: 64,
         position: 'relative',
         display: 'flex',
         alignItems: 'center',
@@ -64,90 +46,164 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
         padding: '0 24px',
         flexShrink: 0,
         zIndex: 25,
-        borderBottom: '1px solid rgba(32, 160, 255, 0.15)',
-        background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.98) 0%, rgba(3, 11, 26, 0.96) 100%)',
+        borderBottom: '1px solid rgba(32, 160, 255, 0.18)',
+        background: 'linear-gradient(180deg, rgba(10, 18, 36, 0.98) 0%, rgba(3, 11, 26, 0.96) 100%)',
+        boxShadow: '0 4px 24px rgba(0, 0, 0, 0.6)',
       }}
     >
-      {/* 头部底部光辉流光线 */}
+      {/* 头部底部光辉流光导轨 */}
       <div
         style={{
           position: 'absolute',
           bottom: 0,
-          left: '10%',
-          right: '10%',
+          left: '5%',
+          right: '5%',
           height: 1,
-          background: 'linear-gradient(90deg, transparent 0%, #20a0ff 50%, transparent 100%)',
-          boxShadow: '0 0 10px #20a0ff',
+          background: 'linear-gradient(90deg, transparent 0%, rgba(32, 160, 255, 0.3) 25%, #00f0ff 50%, rgba(32, 160, 255, 0.3) 75%, transparent 100%)',
+          boxShadow: '0 0 12px rgba(0, 240, 255, 0.6)',
         }}
       />
 
-      {/* 左侧：Logo 与标题 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      {/* 1. 左侧：平台 Logo 与双核心引擎状态胶囊 */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 320 }}>
         <div
           style={{
-            width: 32,
-            height: 32,
-            borderRadius: 6,
-            background: 'linear-gradient(135deg, rgba(32, 160, 255, 0.3) 0%, #20a0ff 100%)',
+            width: 34,
+            height: 34,
+            borderRadius: 7,
+            background: 'linear-gradient(135deg, rgba(32, 160, 255, 0.35) 0%, #20a0ff 100%)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             color: '#fff',
-            fontSize: 18,
-            boxShadow: '0 0 12px rgba(32, 160, 255, 0.6)',
+            fontSize: 19,
+            boxShadow: '0 0 14px rgba(32, 160, 255, 0.7)',
+            flexShrink: 0,
           }}
         >
           <GlobalOutlined />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column' }}>
-          <span style={{ fontSize: 16, fontWeight: 800, color: '#f8fafc', letterSpacing: 1.5, textShadow: '0 0 12px rgba(32, 160, 255, 0.8)' }}>
-            NetBrain
-          </span>
-          {/* <span style={{ fontSize: 9.5, color: 'rgba(160, 210, 255, 0.6)', letterSpacing: 0.5, fontFamily: 'monospace' }}>
-            NETWORK OPERATIONS DIGITAL TWIN PLATFORM
-          </span> */}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              style={{
+                fontSize: 16,
+                fontWeight: 800,
+                color: '#f8fafc',
+                letterSpacing: 1.2,
+                textShadow: '0 0 12px rgba(32, 160, 255, 0.75)',
+              }}
+            >
+              NetBrain
+            </span>
+          </div>
+
+          {/* 实时引擎健康指示 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#00ff88',
+                  boxShadow: '0 0 6px #00ff88',
+                  display: 'inline-block',
+                }}
+              />
+              <span style={{ fontSize: 10.5, color: 'rgba(160, 210, 255, 0.75)' }}>图孪生引擎</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#00f0ff',
+                  boxShadow: '0 0 6px #00f0ff',
+                  display: 'inline-block',
+                }}
+              />
+              <span style={{ fontSize: 10.5, color: 'rgba(160, 210, 255, 0.75)' }}>AIOps 推理</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* 中间：4 个核心导航项 */}
-      <nav style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        {NAV_ITEMS.map((item) => {
-          const isActive = activeTopNav === item.key;
-          return (
-            <div
-              key={item.key}
-              onClick={() => onTopNavChange(item.key)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '7px 20px',
-                fontSize: 13,
-                fontWeight: 600,
-                borderRadius: 4,
-                cursor: 'pointer',
-                transition: 'all 0.3s ease',
-                color: isActive ? '#ffffff' : 'rgba(160, 210, 255, 0.75)',
-                background: isActive
-                  ? 'radial-gradient(ellipse at center, rgba(32, 160, 255, 0.45) 0%, rgba(32, 160, 255, 0.15) 50%, transparent 100%)'
-                  : 'transparent',
-                boxShadow: isActive ? '0 0 24px rgba(32, 160, 255, 0.55)' : 'none',
-                filter: isActive ? 'drop-shadow(0 0 4px rgba(32, 160, 255, 0.8))' : 'none',
-                animation: isActive ? 'centerGlowPulse 3s ease-in-out infinite alternate' : 'none',
-              }}
-            >
-              <span style={{ fontSize: 15, color: isActive ? '#20a0ff' : 'inherit' }}>{item.icon}</span>
-              <span>{item.label}</span>
-            </div>
-          );
-        })}
-      </nav>
+      {/* 2. 中间：大屏科技主标题与立体装饰 */}
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          pointerEvents: 'none',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          {/* 左侧装饰翼展 */}
+          <div
+            style={{
+              width: 48,
+              height: 2,
+              background: 'linear-gradient(90deg, transparent, #20a0ff)',
+              boxShadow: '0 0 8px #20a0ff',
+            }}
+          />
 
-      {/* 右侧：时钟与控制按钮 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          {/* 大屏主标题 */}
+          <h1
+            style={{
+              margin: 0,
+              padding: 0,
+              fontSize: 20,
+              fontWeight: 800,
+              letterSpacing: 2.2,
+              background: 'linear-gradient(180deg, #ffffff 30%, #b8e2ff 100%)',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              textShadow: '0 0 20px rgba(32, 160, 255, 0.8)',
+              fontFamily: '"PingFang SC", "Microsoft YaHei", sans-serif',
+            }}
+          >
+           智能排障全景态势
+          </h1>
+
+          {/* 右侧装饰翼展 */}
+          <div
+            style={{
+              width: 48,
+              height: 2,
+              background: 'linear-gradient(270deg, transparent, #20a0ff)',
+              boxShadow: '0 0 8px #20a0ff',
+            }}
+          />
+        </div>
+
+        {/* 英文副标 */}
+        <span
+          style={{
+            fontSize: 9,
+            color: 'rgba(160, 210, 255, 0.55)',
+            letterSpacing: 1.8,
+            fontFamily: 'monospace',
+            marginTop: 2,
+          }}
+        >
+          NETWORK DIGITAL TWIN &amp; AIOPS COGNITIVE PLATFORM
+        </span>
+      </div>
+
+      {/* 3. 右侧：实时时钟 + 窗口控制 */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+
+        {/* 实时高精度科技时钟 */}
         <div
           style={{
-            fontSize: 12.5,
+            fontSize: 12,
             color: '#a0d2ff',
             fontFamily: 'SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace',
             letterSpacing: 0.8,
@@ -160,29 +216,29 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
           {timeStr}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            className="screen-header-btn"
-            onClick={toggleFullscreen}
-            title="全屏切换"
-          >
-            {isFullscreen ? (
-              <FullscreenExitOutlined style={{ fontSize: 13, color: '#00f0ff' }} />
-            ) : (
-              <FullscreenOutlined style={{ fontSize: 13, color: '#00f0ff' }} />
-            )}
-            <span>{isFullscreen ? '窗口模式' : '全屏模式'}</span>
-          </button>
+        {/* 全屏控制 */}
+        <button
+          className="screen-header-btn"
+          onClick={toggleFullscreen}
+          title="全屏切换"
+        >
+          {isFullscreen ? (
+            <FullscreenExitOutlined style={{ fontSize: 13, color: '#00f0ff' }} />
+          ) : (
+            <FullscreenOutlined style={{ fontSize: 13, color: '#00f0ff' }} />
+          )}
+          <span>{isFullscreen ? '窗口' : '全屏'}</span>
+        </button>
 
-          <button
-            className="screen-header-btn screen-header-btn--return"
-            onClick={() => navigate('/')}
-            title="返回系统控制台"
-          >
-            <RollbackOutlined style={{ fontSize: 13, color: '#38bdf8' }} />
-            <span>返回主站</span>
-          </button>
-        </div>
+        {/* 返回主站控制台 */}
+        <button
+          className="screen-header-btn screen-header-btn--return"
+          onClick={() => navigate('/')}
+          title="返回系统控制台"
+        >
+          <RollbackOutlined style={{ fontSize: 13, color: '#38bdf8' }} />
+          <span>返回主站</span>
+        </button>
       </div>
     </header>
   );
