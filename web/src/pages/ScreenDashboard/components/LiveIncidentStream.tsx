@@ -82,7 +82,7 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
         }}
       >
         <CheckCircleOutlined style={{ fontSize: 28, color: '#00ff88' }} />
-        <span style={{ fontSize: 12 }}>全网事件监控中，暂无未排障故障</span>
+        <span style={{ fontSize: 12 }}>全网事件监控中，近24小时内暂无未排障故障</span>
       </div>
     );
   }

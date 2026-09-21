@@ -193,7 +193,7 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = () => {
             marginTop: 2,
           }}
         >
-          NETWORK DIGITAL TWIN &amp; AIOPS COGNITIVE PLATFORM
+         AIOPS COGNITIVE PLATFORM
         </span>
       </div>
 

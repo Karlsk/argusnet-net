@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PlusOutlined, MinusOutlined, SyncOutlined } from '@ant-design/icons';
 import type { TopologyNode } from '../../../api/types';
+import type { Incident } from '../../../api/alert';
 
 // ==================== 类型定义 ====================
 
@@ -20,6 +21,8 @@ interface MapDeviceItem {
   rawNode?: TopologyNode;
   worldX: number;
   worldZ: number;
+  incidentCount?: number;
+  relatedIncidents?: Incident[];
 }
 
 interface MapArcItem {
@@ -34,6 +37,7 @@ interface MapArcItem {
 
 interface NetworkMap3DProps {
   nodes?: TopologyNode[];
+  incidents?: Incident[];
   onSelectNode?: (node: TopologyNode) => void;
 }
 
@@ -87,12 +91,41 @@ const STRATEGIC_HUBS: StrategicHub[] = [
   { key: 'CGO', name: '郑州', aliases: ['CGO', 'ZHENGZHOU', '郑州'], lat: 34.7, lng: 113.6 },
   { key: 'CSX', name: '长沙', aliases: ['CSX', 'CHANGSHA', '长沙'], lat: 28.2, lng: 112.9 },
   { key: 'HKG', name: '香港', aliases: ['HKG', 'HONGKONG', '香港', 'HK'], lat: 22.3, lng: 114.2 },
-  { key: 'SIN', name: '新加坡', aliases: ['SIN', 'SINGAPORE', '新加坡', 'SG'], lat: 1.35, lng: 103.8 },
-  { key: 'TYO', name: '东京', aliases: ['TYO', 'TOKYO', '东京', 'TOK'], lat: 35.7, lng: 139.7 },
-  { key: 'FRA', name: '法兰克福', aliases: ['FRA', 'FRANKFURT', '法兰克福'], lat: 50.1, lng: 8.7 },
-  { key: 'LON', name: '伦敦', aliases: ['LON', 'LONDON', '伦敦'], lat: 51.5, lng: -0.1 },
-  { key: 'DXB', name: '迪拜', aliases: ['DXB', 'DUBAI', '迪拜'], lat: 25.2, lng: 55.3 },
 ];
+
+export function isIncidentMatchesDevice(inc: Incident, name: string, uri?: string): boolean {
+  if (!name && !uri) return false;
+  const nameUpper = (name || '').trim().toUpperCase();
+  const uriUpper = (uri || '').trim().toUpperCase();
+
+  // 1. primary_uri / affected_uris 匹配
+  const allUris = [inc.primary_uri, ...(inc.affected_uris || [])].filter(Boolean);
+  for (const u of allUris) {
+    const uUpper = u.toUpperCase();
+    if (uriUpper && (uUpper === uriUpper || uUpper.includes(uriUpper) || uriUpper.includes(uUpper))) {
+      return true;
+    }
+    if (nameUpper && (uUpper.endsWith(`/${nameUpper}`) || uUpper.endsWith(`:${nameUpper}`) || uUpper.includes(nameUpper))) {
+      return true;
+    }
+  }
+
+  // 2. alerts[].entity_uri 匹配
+  if (inc.alerts) {
+    for (const a of inc.alerts) {
+      const aUri = (a.entity_uri || '').toUpperCase();
+      if (uriUpper && (aUri === uriUpper || aUri.includes(uriUpper))) return true;
+      if (nameUpper && (aUri.endsWith(`/${nameUpper}`) || aUri.endsWith(`:${nameUpper}`) || aUri.includes(nameUpper))) return true;
+    }
+  }
+
+  // 3. title 包含设备名（如 "BJ-CORE-01 链路抖动"）
+  if (nameUpper && inc.title && inc.title.toUpperCase().includes(nameUpper)) {
+    return true;
+  }
+
+  return false;
+}
 
 function matchStrategicHub(name: string): StrategicHub | null {
   const upper = name.toUpperCase();
@@ -133,8 +166,8 @@ const DEFAULT_RAW_DEVICES = [
   { name: 'SHE-NORTH-01', uri: 'device:SHE-NORTH-01', devType: 'router' as const, status: 'normal' as const, ip: '10.90.1.1', vendor: 'Huawei', model: 'NE40E' },
   { name: 'WUH-HUB-01', uri: 'device:WUH-HUB-01', devType: 'router' as const, status: 'normal' as const, ip: '10.50.1.1', vendor: 'ZTE', model: 'M6000' },
   { name: 'HKG-GATE-01', uri: 'device:HKG-GATE-01', devType: 'switch' as const, status: 'normal' as const, ip: '10.32.1.1', vendor: 'Huawei', model: 'CE12800' },
-  { name: 'SIN-POP-01', uri: 'device:SIN-POP-01', devType: 'router' as const, status: 'normal' as const, ip: '10.99.1.1', vendor: 'Juniper', model: 'MX960' },
-  { name: 'FRA-POP-01', uri: 'device:FRA-POP-01', devType: 'router' as const, status: 'error' as const, ip: '10.98.1.1', vendor: 'Cisco', model: 'NCS 5500' },
+  { name: 'CSX-CORE-01', uri: 'device:CSX-CORE-01', devType: 'router' as const, status: 'normal' as const, ip: '10.99.1.1', vendor: 'Juniper', model: 'MX960' },
+  { name: 'KMG-EDGE-01', uri: 'device:KMG-EDGE-01', devType: 'router' as const, status: 'error' as const, ip: '10.98.1.1', vendor: 'Cisco', model: 'NCS 5500' },
 ];
 
 type RawDeviceEntry = {
@@ -146,6 +179,8 @@ type RawDeviceEntry = {
   vendor?: string;
   model?: string;
   rawNode?: TopologyNode;
+  incidentCount?: number;
+  relatedIncidents?: Incident[];
 };
 
 // 3D 空间经纬度映射
@@ -205,6 +240,8 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
       rawNode: item.rawNode,
       worldX,
       worldZ,
+      incidentCount: item.incidentCount,
+      relatedIncidents: item.relatedIncidents,
     };
   });
 }
@@ -217,29 +254,66 @@ const COLOR_ERROR = 0xff4d4f;
 // 文字 Sprite 纹理缓存
 const textTextureCache = new Map<string, THREE.CanvasTexture>();
 
-function createTextTexture(text: string, color: string): THREE.CanvasTexture {
-  const key = `${text}_${color}`;
+function createTextTexture(
+  text: string,
+  color: string,
+  incidentCount: number = 0,
+  badgeBgColor: string = '#fa8c16'
+): THREE.CanvasTexture {
+  const key = `${text}_${color}_${incidentCount}_${badgeBgColor}`;
   if (textTextureCache.has(key)) return textTextureCache.get(key)!;
 
   const canvas = document.createElement('canvas');
   canvas.width = 256;
-  canvas.height = 64;
+  canvas.height = 72;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.clearRect(0, 0, 256, 64);
-    ctx.fillStyle = 'rgba(6, 15, 32, 0.82)';
-    ctx.roundRect(10, 8, 236, 48, 8);
+    ctx.clearRect(0, 0, 256, 72);
+
+    // 1. 主名称底框
+    ctx.fillStyle = 'rgba(6, 15, 32, 0.86)';
+    ctx.roundRect(10, 14, 236, 48, 8);
     ctx.fill();
 
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.font = 'bold 22px "Inter", "PingFang SC", sans-serif';
+    // 2. 设备名称文本
+    ctx.font = 'bold 21px "Inter", "PingFang SC", sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 128, 32);
+    ctx.fillText(text, 128, 38);
+
+    // 3. 右上角告警数量 Badge 胶囊/圆形
+    if (incidentCount > 0) {
+      const badgeText = incidentCount > 9 ? '9+' : String(incidentCount);
+      const bx = 226;
+      const by = 16;
+      const radius = 13;
+
+      // 阴影发光光晕
+      ctx.shadowColor = badgeBgColor;
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = badgeBgColor;
+      ctx.beginPath();
+      ctx.arc(bx, by, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0; // 重置阴影
+
+      // 白色微外边框
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Badge 数字
+      ctx.font = 'bold 13px "Inter", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, bx, by + 0.5);
+    }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -250,7 +324,7 @@ function createTextTexture(text: string, color: string): THREE.CanvasTexture {
 
 // ==================== 主组件 (3D 科技倾斜立体沙盘) ====================
 
-export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelectNode }) => {
+export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incidents = [], onSelectNode }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onSelectNodeRef = useRef(onSelectNode);
   onSelectNodeRef.current = onSelectNode;
@@ -268,7 +342,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
   const isVisibleRef = useRef<boolean>(true);
   const animFrameRef = useRef<number>(0);
 
-  // 1. 归一化设备列表
+  // 1. 归一化设备列表 (关联实时 Incidents，计算告警级别与 Badge 数量)
   const mapDevices: MapDeviceItem[] = useMemo(() => {
     const deviceNodes = nodes.filter((n) => {
       const labels = (n._labels as string[]) || [];
@@ -277,7 +351,22 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
     });
 
     if (deviceNodes.length === 0) {
-      return distributeAndSpreadNodes(DEFAULT_RAW_DEVICES);
+      const defaultWithIncidents: RawDeviceEntry[] = DEFAULT_RAW_DEVICES.map((d, i) => {
+        const matched = incidents.filter((inc) => isIncidentMatchesDevice(inc, d.name, d.uri));
+        // 如果没有特定匹配，给处于警告/错误的设备关联部分 incident
+        const finalIncidents = matched.length > 0 ? matched : (d.status !== 'normal' && incidents[i % incidents.length] ? [incidents[i % incidents.length]] : []);
+        const count = finalIncidents.length;
+        const hasCritical = finalIncidents.some((x) => x.severity === 'critical' || x.severity === 'major');
+        const st: 'normal' | 'warn' | 'error' = hasCritical || d.status === 'error' ? 'error' : (count > 0 || d.status === 'warn' ? 'warn' : 'normal');
+
+        return {
+          ...d,
+          status: st,
+          incidentCount: count,
+          relatedIncidents: finalIncidents,
+        };
+      });
+      return distributeAndSpreadNodes(defaultWithIncidents);
     }
 
     const rawList: RawDeviceEntry[] = deviceNodes.map((n, idx) => {
@@ -285,24 +374,40 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
       const uri = (n.uri as string) || `device:${name}`;
       const devType = resolveDeviceType(n);
       const statusRaw = String(n.status || '').toLowerCase();
-      const status: 'normal' | 'warn' | 'error' =
-        statusRaw === 'down' || statusRaw === 'error' || statusRaw === 'critical'
-          ? 'error'
-          : statusRaw === 'warn' || statusRaw === 'warning'
-          ? 'warn'
-          : 'normal';
+
+      // 关联 Incident
+      const matchedIncidents = (incidents || []).filter((inc) => isIncidentMatchesDevice(inc, name, uri));
+      const count = matchedIncidents.length;
+      const hasCriticalOrMajor = matchedIncidents.some(
+        (i) => i.severity === 'critical' || i.severity === 'major'
+      );
+      const hasWarnOrMinor = matchedIncidents.some(
+        (i) => i.severity === 'warning' || i.severity === 'minor' || i.severity === 'info'
+      );
+
+      let status: 'normal' | 'warn' | 'error' = 'normal';
+      if (hasCriticalOrMajor || statusRaw === 'down' || statusRaw === 'error' || statusRaw === 'critical') {
+        status = 'error';
+      } else if (hasWarnOrMinor || count > 0 || statusRaw === 'warn' || statusRaw === 'warning') {
+        status = 'warn'; // 有事件或告警时显示黄色
+      }
 
       return {
-        name, uri, devType, status,
+        name,
+        uri,
+        devType,
+        status,
         ip: (n.ip as string) || (n.management_ip as string) || (n.mgmt_ip as string),
         vendor: (n.vendor as string) || (n.manufacturer as string),
         model: (n.model as string) || (n.hw_model as string),
         rawNode: n,
+        incidentCount: count,
+        relatedIncidents: matchedIncidents,
       };
     });
 
     return distributeAndSpreadNodes(rawList);
-  }, [nodes]);
+  }, [nodes, incidents]);
 
   // 2. 提取 3D 高拱抛物线飞线 (支持物理链路与逻辑隧道双模)
   const mapArcs: MapArcItem[] = useMemo(() => {
@@ -601,13 +706,27 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
         });
       }
 
-      // 故障设备脉冲
+      // 全网设备底座全息呼吸脉冲光环 (正常设备平缓优雅，异常设备强烈警示)
       if (deviceGroupRef.current) {
-        const scale = 1 + Math.sin(tick * 0.08) * 0.18;
-        deviceGroupRef.current.children.forEach((obj) => {
-          if ((obj as any)._isErrorHalo) {
-            obj.scale.set(scale, 1, scale);
-          }
+        const fastWave = Math.sin(tick * 0.08); // 快速脉冲 (异常设备)
+        const slowWave = Math.sin(tick * 0.035); // 平缓优雅呼吸 (正常绿色设备)
+
+        deviceGroupRef.current.children.forEach((devObj) => {
+          devObj.children.forEach((child) => {
+            if ((child as any)._isHalo) {
+              const isAbnormal = (child as any)._isAbnormal;
+              const wave = isAbnormal ? fastWave : slowWave;
+              const scale = 1 + wave * (isAbnormal ? 0.22 : 0.12);
+              const pulseRatio = 0.5 + 0.5 * wave;
+
+              child.scale.set(scale, 1, scale);
+              const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+              if (mat) {
+                const baseOp = (child as any)._baseOpacity || 0.45;
+                mat.opacity = baseOp * (0.4 + pulseRatio * 0.6);
+              }
+            }
+          });
         });
       }
 
@@ -682,27 +801,31 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
       sphereMesh.position.y = 5.5;
       devObj.add(sphereMesh);
 
-      // 4. 故障呼吸环
-      if (dev.status === 'error') {
-        const errorHaloGeom = new THREE.RingGeometry(1.3, 1.7, 16);
-        errorHaloGeom.rotateX(-Math.PI / 2);
-        const errorHaloMat = new THREE.MeshBasicMaterial({
-          color: COLOR_ERROR,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.75,
-        });
-        const errorHaloMesh = new THREE.Mesh(errorHaloGeom, errorHaloMat);
-        (errorHaloMesh as any)._isErrorHalo = true;
-        devObj.add(errorHaloMesh);
-      }
+      // 4. 底座全息脉冲光环 (正常设备平缓呼吸，异常设备强烈波纹)
+      const isAbnormal = dev.status === 'error' || dev.status === 'warn';
+      const haloGeom = new THREE.RingGeometry(1.3, 1.75, 16);
+      haloGeom.rotateX(-Math.PI / 2);
+      const baseOpacity = dev.status === 'error' ? 0.85 : dev.status === 'warn' ? 0.7 : 0.42;
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: baseOpacity,
+      });
+      const haloMesh = new THREE.Mesh(haloGeom, haloMat);
+      haloMesh.position.y = 0.02; // 微抬高 0.02，避免与底座和地图地面发生 Z-fighting 撕裂
+      (haloMesh as any)._isHalo = true;
+      (haloMesh as any)._baseOpacity = baseOpacity;
+      (haloMesh as any)._isAbnormal = isAbnormal;
+      devObj.add(haloMesh);
 
-      // 5. 悬浮文字标签 Sprite
-      const texture = createTextTexture(dev.name, colorStr);
+      // 5. 悬浮文字标签 Sprite (右上角带数字 Badge)
+      const badgeBgColor = dev.status === 'error' ? '#ff4d4f' : '#fa8c16';
+      const texture = createTextTexture(dev.name, colorStr, dev.incidentCount || 0, badgeBgColor);
       const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
       const sprite = new THREE.Sprite(spriteMat);
-      sprite.scale.set(10.5, 2.6, 1);
-      sprite.position.set(0, 7.2, 0);
+      sprite.scale.set(10.5, 2.9, 1);
+      sprite.position.set(0, 7.3, 0);
       devObj.add(sprite);
 
       devGroup.add(devObj);
@@ -808,6 +931,17 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], onSelect
           const dev = (topGroup as any)._deviceData as MapDeviceItem;
           if (dev.rawNode) {
             onSelectNodeRef.current(dev.rawNode);
+          } else {
+            onSelectNodeRef.current({
+              id: dev.id,
+              name: dev.name,
+              uri: dev.uri,
+              status: dev.status,
+              ip: dev.ip,
+              vendor: dev.vendor,
+              model: dev.model,
+              device_type: dev.deviceType,
+            } as any);
           }
         }
       }

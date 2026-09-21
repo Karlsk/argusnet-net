@@ -231,7 +231,7 @@ export const RCAMetricsCard: React.FC<RCAMetricsCardProps> = ({
         style={{
           display: 'flex',
           flexDirection: 'column',
-          gap: 5,
+          gap: 12,
           padding: '6px 10px',
           background: 'rgba(15, 23, 42, 0.4)',
           borderRadius: 4,
