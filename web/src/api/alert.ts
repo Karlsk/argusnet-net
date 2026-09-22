@@ -197,12 +197,97 @@ export interface RCASOPNode {
   id: string;
   name: string;
   category: 'topology' | 'telemetry' | 'protocol' | 'change' | 'ai_decision';
+  node_type?: 'llm' | 'mcp' | 'system' | 'plan' | 'python' | 'workflow' | 'cancel' | string;
+  exec_type?: string;
+  mcp_tool?: string;
+  llm_model?: string;
   status: RCANodeStatus;
   duration_ms?: number;
   summary: string;
+  sub_workflow_id?: string | null;
+  stage?: 'triage' | 'diagnosis' | 'summary' | string;
   command?: string;
   details?: Record<string, any>;
   logs: string[];
+}
+
+/**
+ * 解析并格式化子工作流元数据（标题、简明徽标文本、专属 AntD 色彩）
+ * 支持已知网络协议规则匹配与任意未知类型的自适应动态格式化
+ */
+export interface SubWorkflowInfo {
+  id: string;
+  title: string;
+  badge: string;
+  color: string;
+}
+
+export function parseSubWorkflowInfo(subId?: string | null, details?: Record<string, any>): SubWorkflowInfo {
+  if (!subId) {
+    return { id: '', title: '主流程', badge: '主流程', color: 'default' };
+  }
+
+  // 1. 去除末尾的随机哈希（如 _5b43ac35，匹配 6~12 位 16 进制或字母数字）
+  const cleanId = subId.replace(/_[0-9a-fA-F]{6,12}$/, '');
+  const lower = cleanId.toLowerCase();
+
+  // 2. 检查是否有 explicit 传入的 fault_type 或 runbook_id
+  const faultType = (details?.fault_type || details?.runbook_id || '') as string;
+
+  // 3. 常见网络运维协议与故障场景匹配
+  if (lower.includes('bgp') || faultType.toLowerCase().includes('bgp')) {
+    return { id: subId, title: 'BGP 邻居故障排查分支', badge: 'BGP分支', color: 'cyan' };
+  }
+  if (lower.includes('isis') || lower.includes('is_is') || faultType.toLowerCase().includes('isis')) {
+    return { id: subId, title: 'IS-IS 邻居故障排查分支', badge: 'IS-IS分支', color: 'purple' };
+  }
+  if (lower.includes('ospf') || faultType.toLowerCase().includes('ospf')) {
+    return { id: subId, title: 'OSPF 路由故障排查分支', badge: 'OSPF分支', color: 'geekblue' };
+  }
+  if (lower.includes('bfd') || faultType.toLowerCase().includes('bfd')) {
+    return { id: subId, title: 'BFD 会话链路排查分支', badge: 'BFD分支', color: 'blue' };
+  }
+  if (lower.includes('srv6') || lower.includes('mpls') || lower.includes('tunnel')) {
+    return { id: subId, title: '隧道与 SRv6 策略排查分支', badge: 'SRv6隧道', color: 'magenta' };
+  }
+  if (lower.includes('optical') || lower.includes('transceiver') || lower.includes('power')) {
+    return { id: subId, title: '光模块与功率衰减排查分支', badge: '光功率分支', color: 'volcano' };
+  }
+  if (lower.includes('interface') || lower.includes('port') || lower.includes('link') || lower.includes('phy')) {
+    return { id: subId, title: '端口与物理链路排查分支', badge: '物理链路', color: 'orange' };
+  }
+  if (lower.includes('crc') || lower.includes('drop') || lower.includes('packet')) {
+    return { id: subId, title: '错包与丢包排查分支', badge: '丢包排查', color: 'red' };
+  }
+  if (lower.includes('cpu') || lower.includes('mem') || lower.includes('hardware')) {
+    return { id: subId, title: '设备硬件与负荷排查分支', badge: '硬件负荷', color: 'gold' };
+  }
+  if (lower.includes('slice') || lower.includes('sla') || lower.includes('qos')) {
+    return { id: subId, title: '网络切片与 SLA 排查分支', badge: '切片SLA', color: 'green' };
+  }
+  if (lower.includes('route') || lower.includes('blackhole')) {
+    return { id: subId, title: '路由震荡与黑洞排查分支', badge: '路由排查', color: 'lime' };
+  }
+
+  // 4. 未知/新类型通用自适应解析：提取前缀，将下划线格式化为人性化短语
+  const words = cleanId.split('_').filter(Boolean);
+  const formattedName = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  const badgeName = words.slice(0, 2).map((w) => w.toUpperCase()).join('_') || '子任务';
+
+  // 根据字符串 hash 选择稳定颜色
+  const colorPool = ['cyan', 'purple', 'geekblue', 'blue', 'magenta', 'volcano', 'orange', 'green'];
+  let hashVal = 0;
+  for (let i = 0; i < subId.length; i++) {
+    hashVal = (hashVal << 5) - hashVal + subId.charCodeAt(i);
+  }
+  const autoColor = colorPool[Math.abs(hashVal) % colorPool.length];
+
+  return {
+    id: subId,
+    title: `${formattedName} 排障分支`,
+    badge: `${badgeName}分支`,
+    color: autoColor,
+  };
 }
 
 export interface RCAResult {

@@ -18,6 +18,7 @@ import {
   Radio,
   Row,
   Col,
+  Tooltip,
 } from 'antd';
 import {
   BranchesOutlined,
@@ -26,6 +27,7 @@ import {
   DeleteOutlined,
   ControlOutlined,
   SafetyCertificateOutlined,
+  QuestionCircleOutlined,
 } from '@ant-design/icons';
 import {
   fetchAlertConfig,
@@ -481,13 +483,25 @@ export default function AlertCorrelation() {
 
           <Form.Item
             name="alert_names"
-            label="匹配的告警名集合 (Alert Names)"
+            label={
+              <Space size={4}>
+                <span>匹配的告警名集合 (Alert Names)</span>
+                <Tooltip title="命中逻辑：OR 包含关系（告警命中列表中的任意一项即可触发该规则聚合）。匹配方式：默认精确匹配（忽略大小写），支持 * 通配符模糊匹配（如 Link*、*Down*）。">
+                  <QuestionCircleOutlined style={{ color: 'var(--text-secondary)', cursor: 'help' }} />
+                </Tooltip>
+              </Space>
+            }
             rules={[{ required: true, message: '请至少指定一个匹配告警名称' }]}
-            extra="输入告警名按回车添加，如: LinkDown, ISISAdjacencyLoss, BGPSessionFlap"
+            extra={
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6, marginTop: 4 }}>
+                <div>• <b>命中逻辑</b>：<b>OR 关系</b>（告警命中集合中<b>任意一项</b>即可关联聚合，无需全部出现）。</div>
+                <div>• <b>匹配模式</b>：默认忽略大小写完全相等；支持使用 <code>*</code> 通配符（如 <code>Link*</code> 匹配所有链路告警，<code>*Down*</code> 匹配所有中断）。</div>
+              </div>
+            }
           >
             <Select
               mode="tags"
-              placeholder="输入告警名并回车"
+              placeholder="输入告警名或通配符（如 Link*）并按回车添加"
               options={[
                 { label: 'LinkDown (物理端口中断)', value: 'LinkDown' },
                 { label: 'ISISAdjacencyLoss (ISIS 邻居丢失)', value: 'ISISAdjacencyLoss' },

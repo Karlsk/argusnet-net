@@ -31,14 +31,20 @@ const (
 
 // RCASOPNode 单个 SOP 节点的执行结果定义
 type RCASOPNode struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Category   string         `json:"category"`
-	Status     RCANodeStatus  `json:"status"`
-	DurationMs int64          `json:"duration_ms,omitempty"`
-	Summary    string         `json:"summary"`
-	Details    map[string]any `json:"details,omitempty"`
-	Logs       []string       `json:"logs"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Category      string         `json:"category"`                   // topology | telemetry | protocol | change | ai_decision
+	NodeType      string         `json:"node_type,omitempty"`        // llm | mcp | system | plan | python | workflow | cancel
+	ExecType      string         `json:"exec_type,omitempty"`        // cli | llm | system ...
+	MCPTool       string         `json:"mcp_tool,omitempty"`         // sdn_run_command 等
+	LLMModel      string         `json:"llm_model,omitempty"`        // MiniMax-M2.5 等
+	Status        RCANodeStatus  `json:"status"`
+	DurationMs    int64          `json:"duration_ms,omitempty"`
+	Summary       string         `json:"summary"`
+	SubWorkflowID string         `json:"sub_workflow_id,omitempty"` // 子任务标识（主流程为 ""，并发子任务为具体ID）
+	Stage         string         `json:"stage,omitempty"`           // triage | diagnosis | summary
+	Details       map[string]any `json:"details,omitempty"`
+	Logs          []string       `json:"logs"`
 }
 
 // RCAResult 最终根因判定报告
@@ -107,26 +113,35 @@ type XWRCASubmitResponse struct {
 
 // XWRCAStepPayload SSE event: step 载荷
 type XWRCAStepPayload struct {
-	StepID     string `json:"step_id"`
-	NodeName   string `json:"node_name"`
-	NodeType   string `json:"node_type"`
-	ExecType   string `json:"exec_type"`
-	MCPTool    string `json:"mcp_tool"`
-	LLMModel   string `json:"llm_model"`
-	ElapsedMs  int64  `json:"elapsed_ms"`
-	StepResult string `json:"step_result"`
-	NextStep   string `json:"next_step"`
-	Error      any    `json:"error"`
-	// 新增字段：步骤状态（running|completed|failed）
-	Status     string `json:"status"`
+	StepID        string         `json:"step_id"`
+	NodeName      string         `json:"node_name"`
+	NodeType      string         `json:"node_type"`
+	ExecType      string         `json:"exec_type"`
+	MCPTool       string         `json:"mcp_tool"`
+	LLMModel      string         `json:"llm_model"`
+	ElapsedMs     int64          `json:"elapsed_ms"`
+	StepResult    string         `json:"step_result"`
+	NextStep      string         `json:"next_step"`
+	Error         any            `json:"error"`
+	Status        string         `json:"status"` // running | completed | failed | canceled
+	Stage         string         `json:"stage"`  // triage | diagnosis | summary
+	SubWorkflowID string         `json:"sub_workflow_id"`
+	Title         string         `json:"title"`
+	IsInternal    bool           `json:"is_internal"`
+	InputData        map[string]any `json:"input_data"`
+	OutputData       map[string]any `json:"output_data"`
+	ExecutionDetails map[string]any `json:"execution_details,omitempty"`
 }
 
 // XWRCAResultPayload SSE event: result 载荷
 type XWRCAResultPayload struct {
 	TaskID          string              `json:"task_id"`
+	WorkflowID      string              `json:"workflow_id"`
 	FinalConclusion string              `json:"final_conclusion"`
+	StatusBoards    []string            `json:"status_boards"`
 	TotalCircles    int                 `json:"total_circles"`
 	Steps           []*XWRCAStepPayload `json:"steps"`
+	Output          map[string]any      `json:"output"`
 }
 
 // XWRCAStatusResponse 查询 GET /api/v1/xw-rca/task/{id}/status 的响应

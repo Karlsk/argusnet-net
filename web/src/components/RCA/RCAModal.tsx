@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Modal,
   Card,
@@ -8,16 +8,14 @@ import {
   Typography,
   Badge,
   Alert as AntdAlert,
-  Row,
-  Col,
   Select,
   Popconfirm,
   message,
   Tooltip,
-  Table,
   Rate,
   Popover,
   Input,
+  Tabs,
 } from 'antd';
 import {
   AimOutlined,
@@ -31,6 +29,8 @@ import {
   CopyOutlined,
   StopOutlined,
   FormOutlined,
+  ApartmentOutlined,
+  BranchesOutlined,
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
@@ -38,6 +38,7 @@ import {
   fetchRCAReportsList,
   fetchRCAReportDetail,
   submitRCAFeedback,
+  parseSubWorkflowInfo,
   type Incident,
   type RCASOPNode,
   type RCAResult,
@@ -47,138 +48,219 @@ import {
 
 const { Text } = Typography;
 
-
-
-function EvidenceValueRenderer({ value }: { value: any }) {
-  if (value === null || value === undefined) {
-    return <span style={{ color: 'var(--text-secondary)', fontStyle: 'italic' }}>-</span>;
-  }
-  if (typeof value === 'boolean') {
-    return <Tag color={value ? 'success' : 'error'}>{value ? 'TRUE' : 'FALSE'}</Tag>;
-  }
-  if (typeof value === 'number') {
-    return <strong style={{ color: '#fa8c16', fontFamily: 'SFMono-Regular, Consolas, Menlo, monospace' }}>{value}</strong>;
-  }
-  if (typeof value === 'string') {
-    const s = value.trim();
-    const lower = s.toLowerCase();
-    if (['down', 'failed', 'error', 'critical', 'loss', 'unreachable', 'dead'].includes(lower)) {
-      return <Tag color="error" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
+// 深度反转义与智能预清洗（提取 markdown 代码块中的 JSON 或转义的嵌套 JSON 字符串）
+function cleanAndNormalizeData(data: any): any {
+  if (data === null || data === undefined) return data;
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    // 处理 ```json ... ``` 或 ``` ... ``` 包裹的代码块
+    const codeBlockMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const candidate = codeBlockMatch ? codeBlockMatch[1].trim() : trimmed;
+    if (
+      (candidate.startsWith('{') && candidate.endsWith('}')) ||
+      (candidate.startsWith('[') && candidate.endsWith(']'))
+    ) {
+      try {
+        const parsed = JSON.parse(candidate);
+        return cleanAndNormalizeData(parsed);
+      } catch {
+        // 尝试去除首尾多余引号后再解析
+        try {
+          if (candidate.startsWith('"') && candidate.endsWith('"')) {
+            const unquoted = JSON.parse(candidate);
+            if (typeof unquoted === 'string') {
+              return cleanAndNormalizeData(unquoted);
+            }
+          }
+        } catch {
+          // 降级保留原字符串
+        }
+      }
     }
-    if (['up', 'ok', 'active', 'success', 'normal', 'established', 'reachable', 'full'].includes(lower)) {
-      return <Tag color="success" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
-    }
-    if (['warning', 'minor', 'major', 'degraded', 'flapping'].includes(lower)) {
-      return <Tag color="warning" style={{ fontWeight: 600, margin: 0 }}>{s.toUpperCase()}</Tag>;
-    }
-    if (s.includes(':') || s.startsWith('/') || (s.includes('.') && /\d+\.\d+\.\d+\.\d+/.test(s))) {
-      return <Text code style={{ fontSize: 12 }}>{s}</Text>;
-    }
-    return <span style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>{s}</span>;
+    return data;
   }
-  if (Array.isArray(value)) {
-    if (value.length === 0) return <span style={{ color: 'var(--text-secondary)' }}>[]</span>;
-    if (value.every((item) => typeof item === 'string' || typeof item === 'number')) {
-      return (
-        <Space wrap size={4}>
-          {value.map((item, idx) => (
-            <Tag key={idx} color="blue" style={{ fontSize: 11, margin: 0 }}>
-              {String(item)}
-            </Tag>
-          ))}
-        </Space>
-      );
-    }
-    if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) {
-      const keys = Object.keys(value[0]);
-      const columns = keys.map((k) => ({
-        title: k,
-        dataIndex: k,
-        key: k,
-        render: (val: any) => <EvidenceValueRenderer value={val} />,
-      }));
-      return (
-        <Table
-          dataSource={value.map((v, i) => ({ ...v, __key: i }))}
-          columns={columns}
-          rowKey="__key"
-          size="small"
-          pagination={value.length > 5 ? { pageSize: 5, size: 'small' } : false}
-          style={{ width: '100%', marginTop: 4 }}
-        />
-      );
-    }
+  if (Array.isArray(data)) {
+    return data.map(cleanAndNormalizeData);
   }
-  if (typeof value === 'object') {
-    return (
-      <div
-        style={{
-          background: 'rgba(255, 255, 255, 0.02)',
-          border: '1px dashed var(--border-color)',
-          borderRadius: 4,
-          padding: '6px 10px',
-        }}
-      >
-        <Row gutter={[12, 6]}>
-          {Object.entries(value).map(([k, v]) => (
-            <Col key={k} span={12}>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{k}:</div>
-              <EvidenceValueRenderer value={v} />
-            </Col>
-          ))}
-        </Row>
-      </div>
-    );
+  if (typeof data === 'object') {
+    const cleaned: Record<string, any> = {};
+    for (const [k, v] of Object.entries(data)) {
+      cleaned[k] = cleanAndNormalizeData(v);
+    }
+    return cleaned;
   }
-  return <span>{String(value)}</span>;
+  return data;
 }
 
+// 现代化语法高亮渲染器 (VS Code Dark+ 风格)
+function renderHighlightedJson(jsonStr: string): React.ReactNode[] {
+  const regex = /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(jsonStr)) !== null) {
+    const prevText = jsonStr.slice(lastIndex, match.index);
+    if (prevText) {
+      nodes.push(
+        <span key={`txt-${lastIndex}`} style={{ color: '#8b949e' }}>
+          {prevText}
+        </span>
+      );
+    }
+    lastIndex = regex.lastIndex;
+    const token = match[0];
+
+    if (/^"/.test(token)) {
+      if (/:$/.test(token)) {
+        // 对象键名 (Key: 浅天蓝)
+        const keyName = token.slice(0, -1);
+        nodes.push(
+          <span key={`k-${match.index}`} style={{ color: '#79c0ff', fontWeight: 500 }}>
+            {keyName}
+          </span>
+        );
+        nodes.push(
+          <span key={`c-${match.index}`} style={{ color: '#8b949e' }}>
+            :
+          </span>
+        );
+      } else {
+        // 字符串值 (String: 柔和浅绿)
+        nodes.push(
+          <span key={`s-${match.index}`} style={{ color: '#a5d6ff' }}>
+            {token}
+          </span>
+        );
+      }
+    } else if (/true|false/.test(token)) {
+      // 布尔值 (Boolean: 珊瑚粉橙)
+      nodes.push(
+        <span key={`b-${match.index}`} style={{ color: '#ff7b72', fontWeight: 600 }}>
+          {token}
+        </span>
+      );
+    } else if (/null/.test(token)) {
+      // null (灰色斜体)
+      nodes.push(
+        <span key={`n-${match.index}`} style={{ color: '#ffa657', fontStyle: 'italic' }}>
+          {token}
+        </span>
+      );
+    } else {
+      // 数字 (Number: 亮黄绿)
+      nodes.push(
+        <span key={`num-${match.index}`} style={{ color: '#7ee787' }}>
+          {token}
+        </span>
+      );
+    }
+  }
+
+  const remaining = jsonStr.slice(lastIndex);
+  if (remaining) {
+    nodes.push(
+      <span key="tail" style={{ color: '#8b949e' }}>
+        {remaining}
+      </span>
+    );
+  }
+
+  return nodes;
+}
+
+// 诊断依据与数据 JSON 终端查看器 (方案 A)
 function DiagnosticEvidenceViewer({ details }: { details: Record<string, any> }) {
+  const [isCollapsed, setIsCollapsed] = useState(false);
+
+  // 深度解析清洗后的数据并美化格式化为 JSON 字符串
+  const { jsonString, keysCount } = useMemo(() => {
+    const cleaned = cleanAndNormalizeData(details || {});
+    const count = Object.keys(cleaned).length;
+    return {
+      jsonString: JSON.stringify(cleaned, null, 2),
+      keysCount: count,
+    };
+  }, [details]);
+
   const copyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(details, null, 2));
-    message.success('已复制诊断证据数据到剪贴板');
+    navigator.clipboard.writeText(jsonString);
+    message.success('已复制诊断数据 (JSON) 到剪贴板');
   };
 
-  const entries = Object.entries(details || {});
+  const highlightedContent = useMemo(() => {
+    return renderHighlightedJson(jsonString);
+  }, [jsonString]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {/* 头部标题与操作栏 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-          📋 诊断依据与数据
-        </div>
-        <Tooltip title="复制诊断数据 (JSON)">
-          <Button size="small" type="text" icon={<CopyOutlined style={{ fontSize: 12, color: 'var(--text-secondary)' }} />} onClick={copyJson}>
-            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>复制数据</span>
+        <Space size={6}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+            📋 诊断依据与数据 (JSON)
+          </span>
+          <Tag
+            color="default"
+            style={{
+              fontSize: 10,
+              margin: 0,
+              padding: '0 5px',
+              background: 'rgba(255, 255, 255, 0.06)',
+              borderColor: 'rgba(255, 255, 255, 0.1)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {keysCount} 个字段
+          </Tag>
+        </Space>
+
+        <Space size={4}>
+          <Button
+            size="small"
+            type="text"
+            onClick={() => setIsCollapsed(!isCollapsed)}
+            style={{ fontSize: 11, color: 'var(--text-secondary)', padding: '0 6px', height: 22 }}
+          >
+            {isCollapsed ? '展开' : '折叠'}
           </Button>
-        </Tooltip>
+          <Tooltip title="一键复制格式化 JSON">
+            <Button
+              size="small"
+              type="text"
+              icon={<CopyOutlined style={{ fontSize: 12, color: 'var(--text-secondary)' }} />}
+              onClick={copyJson}
+              style={{ padding: '0 6px', height: 22 }}
+            >
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>复制 JSON</span>
+            </Button>
+          </Tooltip>
+        </Space>
       </div>
 
-      <div
-        style={{
-          background: 'rgba(0, 0, 0, 0.18)',
-          border: '1px solid var(--border-color)',
-          borderRadius: 6,
-          padding: '10px 12px',
-        }}
-      >
-        <Row gutter={[16, 10]}>
-          {entries.map(([key, val]) => (
-            <Col
-              key={key}
-              span={typeof val === 'object' && val !== null ? 24 : 12}
-              style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
-                {key.replace(/_/g, ' ')}
-              </div>
-              <div>
-                <EvidenceValueRenderer value={val} />
-              </div>
-            </Col>
-          ))}
-        </Row>
-      </div>
+      {/* JSON 控制台视图 */}
+      {!isCollapsed && (
+        <div
+          style={{
+            background: '#0d1117',
+            border: '1px solid #30363d',
+            borderRadius: 6,
+            padding: '10px 12px',
+            fontFamily: "'JetBrains Mono', 'Fira Code', SFMono-Regular, Consolas, Menlo, monospace",
+            fontSize: 12,
+            lineHeight: 1.5,
+            color: '#c9d1d9',
+            overflowX: 'auto',
+            overflowY: 'auto',
+            maxHeight: 280,
+            whiteSpace: 'pre',
+            tabSize: 2,
+            boxSizing: 'border-box',
+          }}
+        >
+          {highlightedContent}
+        </div>
+      )}
     </div>
   );
 }
@@ -203,6 +285,8 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [customText, setCustomText] = useState('');
   const [tempRating, setTempRating] = useState(5);
+  // 流水线并发分支 Tab 当前激活的 key（对应具体 sub_workflow_id）
+  const [activeTabKey, setActiveTabKey] = useState<string>('');
   // 秒表：分析期间实时计时，完成后持久显示总耗时
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -530,19 +614,30 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
   };
 
   const getCategoryColor = (category?: string) => {
-    switch (category) {
-      case 'topology':
+    switch (category?.toLowerCase()) {
+      case 'llm':
+      case 'ai_decision':
         return 'purple';
+      case 'mcp':
       case 'telemetry':
         return 'blue';
+      case 'plan':
+      case 'topology':
+        return 'cyan';
+      case 'python':
+        return 'geekblue';
+      case 'workflow':
+        return 'orange';
+      case 'system':
+        return 'default';
+      case 'cancel':
+        return 'error';
       case 'protocol':
         return 'orange';
       case 'change':
-        return 'cyan';
-      case 'ai_decision':
-        return 'green';
+        return 'gold';
       default:
-        return 'geekblue';
+        return 'blue';
     }
   };
 
@@ -563,7 +658,143 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
 
   // 当前安全的节点列表与选中的节点数据
   const safeNodes = Array.isArray(nodes) ? nodes : [];
-  const activeNode = safeNodes.find((n) => n.id === selectedNodeId) || safeNodes[safeNodes.length - 1] || null;
+
+  // 按照阶段和并发子工作流组织节点（主干分诊 -> 并发分支Tab -> 汇总聚合合体）
+  const triageNodes: RCASOPNode[] = [];
+  const summaryNodes: RCASOPNode[] = [];
+  const subWorkflowMap = new Map<string, RCASOPNode[]>();
+
+  let hasSeenSubWorkflow = false;
+
+  safeNodes.forEach((n) => {
+    if (n.sub_workflow_id && n.sub_workflow_id.trim() !== '') {
+      hasSeenSubWorkflow = true;
+      if (!subWorkflowMap.has(n.sub_workflow_id)) {
+        subWorkflowMap.set(n.sub_workflow_id, []);
+      }
+      subWorkflowMap.get(n.sub_workflow_id)!.push(n);
+    } else {
+      const isExplicitSummary =
+        n.stage === 'summary' ||
+        n.stage === 'agg' ||
+        n.stage === 'aggregate' ||
+        n.stage === 'aggregator' ||
+        n.stage === 'conclusion';
+      const isExplicitTriage = n.stage === 'triage';
+
+      if (isExplicitSummary) {
+        summaryNodes.push(n);
+      } else if (isExplicitTriage) {
+        triageNodes.push(n);
+      } else if (hasSeenSubWorkflow) {
+        // 在子工作流之后出现的无 sub_workflow_id 节点归入 agg/summary 合体阶段
+        summaryNodes.push(n);
+      } else {
+        // 在子工作流出现之前归入 triage 分诊主干
+        triageNodes.push(n);
+      }
+    }
+  });
+
+  const subWorkflowEntries = Array.from(subWorkflowMap.entries());
+  const hasSubWorkflows = subWorkflowEntries.length > 0;
+
+  // 保证当前激活的 Tab Key 指向合法的子流程分支（无需在 early-return 后使用 useEffect）
+  const effectiveActiveKey =
+    activeTabKey && subWorkflowMap.has(activeTabKey)
+      ? activeTabKey
+      : subWorkflowEntries[0]?.[0] || '';
+
+  // 改用 Tab 布局后，流水线区域宽度固定，Modal 宽度统一
+  const modalWidth = 1200;
+  const pipelineWidth = 380;
+
+  const activeNode =
+    safeNodes.find((n) => n.id === selectedNodeId) ||
+    safeNodes[safeNodes.length - 1] ||
+    null;
+
+  // 统一渲染单个排障卡片
+  const renderNodeCard = (
+    node: RCASOPNode,
+    displayIndex: number | string,
+    customTag?: React.ReactNode
+  ) => {
+    const isSelected = selectedNodeId === node.id || (!selectedNodeId && node.id === activeNode?.id);
+    return (
+      <div
+        key={node.id}
+        onClick={() => setSelectedNodeId(node.id)}
+        style={{
+          padding: '8px 10px',
+          borderRadius: 6,
+          cursor: 'pointer',
+          background: isSelected
+            ? 'linear-gradient(135deg, rgba(22, 119, 255, 0.18) 0%, rgba(22, 119, 255, 0.08) 100%)'
+            : 'rgba(255, 255, 255, 0.02)',
+          border: isSelected
+            ? '1px solid var(--color-primary, #1677ff)'
+            : '1px solid rgba(255, 255, 255, 0.06)',
+          transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Space size={6} style={{ overflow: 'hidden' }}>
+            {getNodeIcon(node.status)}
+            <span
+              style={{
+                fontWeight: 600,
+                fontSize: 12,
+                color: isSelected ? 'var(--color-primary, #1677ff)' : 'var(--text-primary)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                maxWidth: 200,
+              }}
+              title={node.name}
+            >
+              {typeof displayIndex === 'number' ? `${displayIndex}. ` : displayIndex}
+              {node.name}
+            </span>
+          </Space>
+          {customTag || (
+            <Tag
+              color={getCategoryColor(node.category)}
+              style={{ margin: 0, fontSize: 10, padding: '0 4px', flexShrink: 0 }}
+            >
+              {node.category?.toUpperCase() || 'SOP'}
+            </Tag>
+          )}
+        </div>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 11,
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: 240,
+            }}
+          >
+            {getNodeSummaryText(node)}
+          </span>
+          {node.duration_ms ? (
+            <span style={{ flexShrink: 0, fontFamily: 'monospace' }}>{node.duration_ms}ms</span>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <Modal
@@ -677,7 +908,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         </div>
       }
       onCancel={onClose}
-      width={1200}
+      width={modalWidth}
       footer={[
         <Button key="close" onClick={onClose}>
           关闭
@@ -712,27 +943,50 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
           </Space>
         </div>
 
-        {/* 主工作区：左侧垂直流水线列表 + 右侧节点详情面板 */}
-        <div style={{ display: 'flex', gap: 12, height: '56vh', minHeight: 440 }}>
-          {/* 左侧：垂直流水线列表 */}
+        {/* 主工作区：左侧流水线列表（Tab 切换子流程）+ 右侧节点详情面板 */}
+        <div style={{ display: 'flex', gap: 12, height: '58vh', minHeight: 460 }}>
+          {/* 左侧：步骤流水线 */}
           <div
             ref={stepListRef}
             style={{
-              width: 380,
-              minWidth: 380,
+              width: pipelineWidth,
+              minWidth: pipelineWidth,
               background: 'rgba(0, 0, 0, 0.15)',
               border: '1px solid var(--border-color)',
               borderRadius: 8,
               padding: '10px 8px',
               overflowY: 'auto',
+              overflowX: 'hidden',
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', padding: '2px 6px', display: 'flex', justifyContent: 'space-between' }}>
-              <span>SOP 排障步骤流水线</span>
-              <span>{safeNodes.length} 步骤</span>
+            {/* 流水线头部 */}
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: 'var(--text-secondary)',
+                padding: '2px 6px 6px 6px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+              }}
+            >
+              <Space size={6}>
+                <ApartmentOutlined style={{ color: '#1677ff' }} />
+                <span style={{ color: 'var(--text-primary)' }}>SOP 排障步骤流水线</span>
+                {hasSubWorkflows && (
+                  <Tag color="cyan" style={{ margin: 0, fontSize: 10, padding: '0 5px' }}>
+                    {subWorkflowEntries.length} 个子流程
+                  </Tag>
+                )}
+              </Space>
+              <span style={{ fontSize: 11, fontFamily: 'monospace' }}>
+                共 {safeNodes.length} 步骤
+              </span>
             </div>
 
             {safeNodes.length === 0 && (
@@ -766,60 +1020,190 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
               </div>
             )}
 
-            {safeNodes.map((node, idx) => {
-              const isSelected = (selectedNodeId === node.id) || (!selectedNodeId && idx === safeNodes.length - 1);
-              return (
-                <div
-                  key={node.id}
-                  onClick={() => setSelectedNodeId(node.id)}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    cursor: 'pointer',
-                    background: isSelected
-                      ? 'linear-gradient(135deg, rgba(22, 119, 255, 0.18) 0%, rgba(22, 119, 255, 0.08) 100%)'
-                      : 'rgba(255, 255, 255, 0.02)',
-                    border: isSelected
-                      ? '1px solid var(--color-primary, #1677ff)'
-                      : '1px solid rgba(255, 255, 255, 0.06)',
-                    transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Space size={6}>
-                      {getNodeIcon(node.status)}
-                      <span style={{ fontWeight: 600, fontSize: 13, color: isSelected ? 'var(--color-primary, #1677ff)' : 'var(--text-primary)' }}>
-                        {idx + 1}. {node.name}
-                      </span>
-                    </Space>
-                    <Tag color={getCategoryColor(node.category)} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
-                      {node.category?.toUpperCase() || 'SOP'}
-                    </Tag>
+            {/* ==================================================================
+             * 流水线步骤列表区域
+             * - 有子工作流：用 Tabs 切换（主干分诊 + 各 subworkflow）
+             * - 无子工作流：保持原有单列线性展示
+             * ================================================================== */}
+            {hasSubWorkflows ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* 1. 主干分诊阶段（无 Tab，直接单列展示） */}
+                {triageNodes.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: 'var(--text-secondary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingLeft: 2,
+                      }}
+                    >
+                      <ApartmentOutlined style={{ color: '#1677ff' }} />
+                      <span>主干分诊 (Triage)</span>
+                      <Badge
+                        count={triageNodes.length}
+                        overflowCount={99}
+                        style={{
+                          backgroundColor: 'rgba(255,255,255,0.12)',
+                          color: '#bbb',
+                          fontSize: 10,
+                          boxShadow: 'none',
+                        }}
+                      />
+                    </div>
+                    {triageNodes.map((node, idx) => renderNodeCard(node, idx + 1))}
                   </div>
+                )}
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-secondary)' }}>
-                    <span style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', maxWidth: 260 }}>
-                      {getNodeSummaryText(node)}
-                    </span>
-                    {node.duration_ms ? <span>{node.duration_ms}ms</span> : null}
+                {/* 2. 并发排查分支阶段（在此处分 Tab 切换） */}
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingLeft: 2,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <BranchesOutlined style={{ color: '#52c41a' }} />
+                    <span>并发排查分支 (Sub-Workflows)</span>
                   </div>
+                  <Tabs
+                    activeKey={effectiveActiveKey}
+                    onChange={(key) => {
+                      setActiveTabKey(key);
+                      const subNodes = subWorkflowMap.get(key) || [];
+                      if (subNodes[0]) setSelectedNodeId(subNodes[0].id);
+                    }}
+                    size="small"
+                    tabBarStyle={{ marginBottom: 8, paddingLeft: 4 }}
+                    items={subWorkflowEntries.map(([subId, subNodes]) => {
+                      const info = parseSubWorkflowInfo(subId, subNodes[0]?.details);
+                      const isRunning = subNodes.some((n) => n.status === 'running');
+                      const isFailed = subNodes.some((n) => n.status === 'failed');
+                      const isSuccess =
+                        subNodes.length > 0 &&
+                        subNodes.every((n) => n.status === 'completed' || n.status === 'success');
+                      const statusIcon = isRunning ? (
+                        <LoadingOutlined style={{ color: '#1677ff', fontSize: 11 }} />
+                      ) : isFailed ? (
+                        <CloseCircleOutlined style={{ color: '#ff4d4f', fontSize: 11 }} />
+                      ) : isSuccess ? (
+                        <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 11 }} />
+                      ) : (
+                        <ClockCircleOutlined style={{ color: 'var(--text-secondary)', fontSize: 11 }} />
+                      );
+                      return {
+                        key: subId,
+                        label: (
+                          <Space size={4}>
+                            {statusIcon}
+                            <Tag
+                              color={info.color}
+                              style={{ margin: 0, fontSize: 10, padding: '0 4px', fontWeight: 600 }}
+                            >
+                              {info.badge}
+                            </Tag>
+                            <Badge
+                              count={subNodes.length}
+                              overflowCount={99}
+                              style={{
+                                backgroundColor: 'rgba(255,255,255,0.15)',
+                                color: '#fff',
+                                fontSize: 10,
+                                boxShadow: 'none',
+                              }}
+                            />
+                          </Space>
+                        ),
+                        children: (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {subNodes.map((node, nodeIdx) => renderNodeCard(node, nodeIdx + 1))}
+                          </div>
+                        ),
+                      };
+                    })}
+                  />
                 </div>
-              );
-            })}
+
+                {/* 3. 根因聚合与结论阶段（合体统一展示，无 Tab） */}
+                {summaryNodes.length > 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      borderTop: '1px dashed rgba(255,255,255,0.08)',
+                      paddingTop: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: 'var(--text-secondary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingLeft: 2,
+                      }}
+                    >
+                      <ApartmentOutlined style={{ color: '#13c2c2', transform: 'rotate(180deg)' }} />
+                      <span>根因聚合与决策 (Aggregation)</span>
+                      <Badge
+                        count={summaryNodes.length}
+                        overflowCount={99}
+                        style={{
+                          backgroundColor: 'rgba(255,255,255,0.12)',
+                          color: '#bbb',
+                          fontSize: 10,
+                          boxShadow: 'none',
+                        }}
+                      />
+                    </div>
+                    {summaryNodes.map((node, idx) =>
+                      renderNodeCard(
+                        node,
+                        `总结-${idx + 1}`,
+                        <Tag color="cyan" style={{ margin: 0, fontSize: 10, padding: '0 4px', flexShrink: 0 }}>
+                          SUMMARY
+                        </Tag>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* =====================================================================
+               * 无 sub_workflow_id 的单线程线性流程：保持原有单列展示
+               * ===================================================================== */
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {safeNodes.map((node, idx) => renderNodeCard(node, idx + 1))}
+              </div>
+            )}
+
+            {/* 阶段三收尾节点已整合进主干分诊列中一同展示，此处留空占位 */}
           </div>
 
           {/* 右侧：当前节点执行日志与指标详情 */}
           <div
             style={{
               flex: 1,
+              minWidth: 0,
+              maxWidth: '100%',
               background: 'rgba(0, 0, 0, 0.2)',
               border: '1px solid var(--border-color)',
               borderRadius: 8,
               padding: 14,
               overflowY: 'auto',
+              overflowX: 'hidden',
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
@@ -832,9 +1216,27 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                     <span style={{ fontSize: 15, fontWeight: 'bold', color: 'var(--text-primary)' }}>
                       {activeNode.name}
                     </span>
+                    {activeNode.sub_workflow_id && (() => {
+                      const activeSubInfo = parseSubWorkflowInfo(activeNode.sub_workflow_id, activeNode.details);
+                      return (
+                        <Tag color={activeSubInfo.color}>
+                          {activeSubInfo.title}
+                        </Tag>
+                      );
+                    })()}
                     <Tag color={getCategoryColor(activeNode.category)}>
                       {activeNode.category?.toUpperCase()}
                     </Tag>
+                    {(activeNode.llm_model || activeNode.details?.llm_model) && (
+                      <Tag color="purple" style={{ margin: 0 }}>
+                        🤖 {activeNode.llm_model || activeNode.details?.llm_model}
+                      </Tag>
+                    )}
+                    {(activeNode.mcp_tool || activeNode.details?.mcp_tool) && (
+                      <Tag color="cyan" style={{ margin: 0 }}>
+                        🔧 {activeNode.mcp_tool || activeNode.details?.mcp_tool}
+                      </Tag>
+                    )}
                   </Space>
                   <Space size="small">
                     <Badge

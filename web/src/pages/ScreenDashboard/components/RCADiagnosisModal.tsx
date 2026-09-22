@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Modal, Tag, Space, Spin } from 'antd';
 import {
+  BranchesOutlined,
   ThunderboltOutlined,
   CheckCircleOutlined,
   LoadingOutlined,
@@ -16,6 +17,7 @@ import {
   runRCAAnalysisStream,
   fetchRCAReportsList,
   fetchRCAReportDetail,
+  parseSubWorkflowInfo,
   type Incident,
   type RCASOPNode,
   type RCAResult,
@@ -123,12 +125,150 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
 
   if (!incident) return null;
 
+  // 按照阶段和并发子工作流组织节点
+  const triageNodes = nodes.filter(
+    (n) => (!n.sub_workflow_id && n.stage !== 'summary') || n.stage === 'triage'
+  );
+  const summaryNodes = nodes.filter((n) => n.stage === 'summary' && !n.sub_workflow_id);
+
+  // 收集所有并发子工作流分组
+  const subWorkflowMap = new Map<string, RCASOPNode[]>();
+  nodes.forEach((n) => {
+    if (n.sub_workflow_id) {
+      if (!subWorkflowMap.has(n.sub_workflow_id)) {
+        subWorkflowMap.set(n.sub_workflow_id, []);
+      }
+      subWorkflowMap.get(n.sub_workflow_id)!.push(n);
+    }
+  });
+  const subWorkflowEntries = Array.from(subWorkflowMap.entries());
+
+  // 渲染单个步骤卡片
+  const renderSingleStepCard = (
+    node: RCASOPNode,
+    index: number,
+    scene: 'triage' | 'branch' | 'summary' | 'legacy'
+  ) => {
+    const isRunning = node.status === 'running';
+    const isSuccess = node.status === 'success' || node.status === 'completed';
+    const isFailed = node.status === 'failed';
+
+    // 检查是否有 CLI 最终命令或输入
+    const cliCommand =
+      node.command ||
+      (node.details?.input_data && typeof node.details.input_data === 'object'
+        ? (node.details.input_data as any).final_command
+        : undefined);
+
+    // 检查是否有思考链 thought
+    const thought =
+      node.details?.output_data && typeof node.details.output_data === 'object'
+        ? (node.details.output_data as any).thought
+        : undefined;
+
+    return (
+      <div
+        key={node.id || index}
+        style={{
+          background: isRunning
+            ? 'rgba(0, 240, 255, 0.08)'
+            : scene === 'branch'
+            ? 'rgba(255, 255, 255, 0.03)'
+            : 'rgba(255, 255, 255, 0.02)',
+          border: isRunning
+            ? '1px solid rgba(0, 240, 255, 0.45)'
+            : '1px solid rgba(255, 255, 255, 0.06)',
+          borderRadius: 6,
+          padding: scene === 'branch' ? '8px 10px' : '10px 14px',
+          transition: 'all 0.3s',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {isRunning && <LoadingOutlined style={{ color: '#00f0ff' }} />}
+            {isSuccess && <CheckCircleOutlined style={{ color: '#52c41a' }} />}
+            {isFailed && <CloseCircleOutlined style={{ color: '#ff4d4f' }} />}
+            {!isRunning && !isSuccess && !isFailed && (
+              <ClockCircleOutlined style={{ color: 'rgba(255, 255, 255, 0.35)' }} />
+            )}
+            <span
+              style={{
+                color: '#fff',
+                fontSize: scene === 'branch' ? 12 : 13,
+                fontWeight: 500,
+              }}
+            >
+              {node.name}
+            </span>
+          </div>
+
+          <Space size={6}>
+            {node.duration_ms !== undefined && (
+              <span style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.4)' }}>
+                {node.duration_ms} ms
+              </span>
+            )}
+          </Space>
+        </div>
+
+        {/* 思考过程或摘要内容 */}
+        {node.summary && (
+          <div
+            style={{
+              marginTop: 5,
+              paddingLeft: 22,
+              fontSize: 12,
+              color: 'rgba(255, 255, 255, 0.75)',
+              lineHeight: 1.5,
+            }}
+          >
+            {node.summary}
+          </div>
+        )}
+
+        {/* 真实下发 CLI 命令高亮 */}
+        {cliCommand && (
+          <div
+            style={{
+              marginTop: 6,
+              marginLeft: 22,
+              background: 'rgba(0, 0, 0, 0.4)',
+              border: '1px solid rgba(0, 240, 255, 0.2)',
+              borderRadius: 4,
+              padding: '4px 8px',
+              fontFamily: 'Consolas, Monaco, monospace',
+              fontSize: 11,
+              color: '#00f0ff',
+            }}
+          >
+            $ {cliCommand}
+          </div>
+        )}
+
+        {/* 附加大模型推理思考链展开 */}
+        {thought && thought !== node.summary && (
+          <div
+            style={{
+              marginTop: 4,
+              marginLeft: 22,
+              fontSize: 11,
+              color: 'rgba(255, 255, 255, 0.5)',
+              fontStyle: 'italic',
+            }}
+          >
+            推理分析: {thought}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <Modal
       open={visible}
       onCancel={onClose}
       footer={null}
-      width={780}
+      width={880}
       centered
       destroyOnClose
       closable={false}
@@ -277,68 +417,129 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
           </div>
         ) : (
           <>
-        {/* SOP 节点列表 */}
+        {/* SOP 节点列表：支持三阶段（分诊 -> 并发多轨排障 -> 全局汇总） */}
         <div style={{ marginBottom: 20 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#00f0ff', marginBottom: 10 }}>
-            诊断流程与证据链
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#00f0ff', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <BranchesOutlined style={{ fontSize: 14 }} />
+              诊断流程与并发推理拓扑
+            </div>
+            {subWorkflowEntries.length > 0 && (
+              <Tag color="cyan" style={{ margin: 0, fontSize: 11, background: 'rgba(0, 240, 255, 0.1)', borderColor: 'rgba(0, 240, 255, 0.3)' }}>
+                {subWorkflowEntries.length} 个子排障流并发执行中
+              </Tag>
+            )}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {nodes.map((node, index) => {
-              const isRunning = node.status === 'running';
-              const isSuccess = node.status === 'success' || node.status === 'completed';
-              const isFailed = node.status === 'failed';
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {/* 1. 阶段一：全局分诊与启动主干节点 */}
+            {triageNodes.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {triageNodes.map((node, index) => renderSingleStepCard(node, index, 'triage'))}
+              </div>
+            )}
 
-              return (
-                <div
-                  key={node.id || index}
-                  style={{
-                    background: isRunning
-                      ? 'rgba(0, 240, 255, 0.08)'
-                      : 'rgba(255, 255, 255, 0.02)',
-                    border: isRunning
-                      ? '1px solid rgba(0, 240, 255, 0.4)'
-                      : '1px solid rgba(255, 255, 255, 0.06)',
-                    borderRadius: 6,
-                    padding: '10px 14px',
-                    transition: 'all 0.3s',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {isRunning && <LoadingOutlined style={{ color: '#00f0ff' }} />}
-                      {isSuccess && <CheckCircleOutlined style={{ color: '#52c41a' }} />}
-                      {isFailed && <CloseCircleOutlined style={{ color: '#ff4d4f' }} />}
-                      {!isRunning && !isSuccess && !isFailed && (
-                        <ClockCircleOutlined style={{ color: 'rgba(255, 255, 255, 0.35)' }} />
-                      )}
-                      <span style={{ color: '#fff', fontSize: 13, fontWeight: 500 }}>
-                        {node.name}
-                      </span>
-                    </div>
+            {/* 2. 阶段二：多工作流并发轨道（sub_workflow_id 分组） */}
+            {subWorkflowEntries.length > 0 && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: subWorkflowEntries.length > 1 ? 'repeat(2, 1fr)' : '1fr',
+                  gap: 12,
+                }}
+              >
+                {subWorkflowEntries.map(([subId, subNodes]) => {
+                  const hasRunning = subNodes.some((n) => n.status === 'running');
+                  const isAllSuccess = subNodes.length > 0 && subNodes.every((n) => n.status === 'completed' || n.status === 'success');
+                  const subInfo = parseSubWorkflowInfo(subId, subNodes[0]?.details);
 
-                    {node.duration_ms !== undefined && (
-                      <span style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.4)' }}>
-                        {node.duration_ms} ms
-                      </span>
-                    )}
-                  </div>
-
-                  {node.summary && (
+                  return (
                     <div
+                      key={subId}
                       style={{
-                        marginTop: 6,
-                        paddingLeft: 22,
-                        fontSize: 12,
-                        color: 'rgba(255, 255, 255, 0.7)',
+                        background: 'rgba(10, 24, 48, 0.65)',
+                        border: hasRunning
+                          ? '1px solid rgba(0, 240, 255, 0.45)'
+                          : '1px solid rgba(0, 240, 255, 0.2)',
+                        borderRadius: 8,
+                        padding: 12,
+                        boxShadow: hasRunning
+                          ? '0 0 15px rgba(0, 240, 255, 0.15)'
+                          : 'none',
+                        transition: 'all 0.3s',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
                       }}
                     >
-                      {node.summary}
+                      {/* 子工作流轨道头部 */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          paddingBottom: 8,
+                          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: hasRunning ? '#00f0ff' : isAllSuccess ? '#52c41a' : '#faad14',
+                              boxShadow: hasRunning ? '0 0 8px #00f0ff' : 'none',
+                            }}
+                          />
+                          <span style={{ fontSize: 13, fontWeight: 600, color: '#e6f7ff' }}>
+                            {subInfo.title}
+                          </span>
+                        </div>
+
+                        <Space size={6}>
+                          <Tag color={subInfo.color} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                            {subInfo.badge}
+                          </Tag>
+                          {hasRunning && (
+                            <Tag color="processing" icon={<LoadingOutlined />} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                              并发执行中
+                            </Tag>
+                          )}
+                          {isAllSuccess && (
+                            <Tag color="success" icon={<CheckCircleOutlined />} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                              已闭环
+                            </Tag>
+                          )}
+                          <span style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.35)', fontFamily: 'monospace' }}>
+                            {subId.split('_').slice(-1)[0]}
+                          </span>
+                        </Space>
+                      </div>
+
+                      {/* 子工作流步骤明细 */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {subNodes.map((node, index) => renderSingleStepCard(node, index, 'branch'))}
+                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 3. 阶段三：全局汇总收敛节点 */}
+            {summaryNodes.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {summaryNodes.map((node, index) => renderSingleStepCard(node, index, 'summary'))}
+              </div>
+            )}
+
+            {/* 降级兼容：若既无 triage 也无 sub_workflow_id，则降级线性单列展示 */}
+            {triageNodes.length === 0 && subWorkflowEntries.length === 0 && summaryNodes.length === 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {nodes.map((node, index) => renderSingleStepCard(node, index, 'legacy'))}
+              </div>
+            )}
           </div>
         </div>
 

@@ -95,15 +95,37 @@ func (s *RCAService) AnalyzeIncidentStream(
 			// 快速回放所有历史节点
 			var replayedNodes []*sop.RCASOPNode
 			for _, step := range cachedSteps {
+				var subWfID, stage string
+				if step.Details != nil {
+					if v, ok := step.Details["sub_workflow_id"].(string); ok {
+						subWfID = v
+					}
+					if v, ok := step.Details["stage"].(string); ok {
+						stage = v
+					}
+				}
+				category := step.NodeType
+				switch category {
+				case "topology", "telemetry", "protocol", "change", "ai_decision":
+					// 兼容存入历史库的旧数据直接作为 Category
+				default:
+					category = sop.ClassifyCategory(step.NodeType, step.NodeName, step.ExecType, step.MCPTool)
+				}
 				node := &sop.RCASOPNode{
-					ID:         step.NodeID,
-					Name:       step.NodeName,
-					Category:   step.NodeType,
-					Status:     sop.RCANodeStatus(step.Status),
-					DurationMs: step.ElapsedMs,
-					Summary:    step.Summary,
-					Details:    step.Details,
-					Logs:       step.Logs,
+					ID:            step.NodeID,
+					Name:          step.NodeName,
+					Category:      category,
+					NodeType:      step.NodeType,
+					ExecType:      step.ExecType,
+					MCPTool:       step.MCPTool,
+					LLMModel:      step.LLMModel,
+					Status:        sop.RCANodeStatus(step.Status),
+					DurationMs:    step.ElapsedMs,
+					Summary:       step.Summary,
+					SubWorkflowID: subWfID,
+					Stage:         stage,
+					Details:       step.Details,
+					Logs:          step.Logs,
 				}
 				replayedNodes = append(replayedNodes, node)
 				onEvent(sop.SOPStreamEvent{
@@ -320,13 +342,30 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 				// 内存层 upsertNode 已去重，但 SaveStep 是纯 INSERT，若不过滤会写两条重复记录。
 				if s.rcaRepo != nil && task.reportID > 0 &&
 					event.Node.Status != sop.NodeStatusRunning {
+					if event.Node.Details == nil {
+						event.Node.Details = make(map[string]any)
+					}
+					if event.Node.SubWorkflowID != "" {
+						event.Node.Details["sub_workflow_id"] = event.Node.SubWorkflowID
+					}
+					if event.Node.Stage != "" {
+						event.Node.Details["stage"] = event.Node.Stage
+					}
+
+					nodeType := event.Node.NodeType
+					if nodeType == "" {
+						nodeType = event.Node.Category
+					}
 					stepRec := &repository.RCAStepRecord{
 						ReportID:   task.reportID,
 						IncidentID: inc.ID,
 						StepIndex:  stepIndex,
 						NodeID:     event.Node.ID,
 						NodeName:   event.Node.Name,
-						NodeType:   event.Node.Category,
+						NodeType:   nodeType,
+						ExecType:   event.Node.ExecType,
+						MCPTool:    event.Node.MCPTool,
+						LLMModel:   event.Node.LLMModel,
 						Status:     string(event.Node.Status),
 						Summary:    event.Node.Summary,
 						Details:    event.Node.Details,
@@ -490,15 +529,37 @@ func (s *RCAService) GetReportDetail(ctx context.Context, reportID int64) (*sop.
 
 	nodes := make([]*sop.RCASOPNode, 0)
 	for _, step := range steps {
+		var subWfID, stage string
+		if step.Details != nil {
+			if v, ok := step.Details["sub_workflow_id"].(string); ok {
+				subWfID = v
+			}
+			if v, ok := step.Details["stage"].(string); ok {
+				stage = v
+			}
+		}
+		category := step.NodeType
+		switch category {
+		case "topology", "telemetry", "protocol", "change", "ai_decision":
+			// 兼容存入历史库的旧数据直接作为 Category
+		default:
+			category = sop.ClassifyCategory(step.NodeType, step.NodeName, step.ExecType, step.MCPTool)
+		}
 		node := &sop.RCASOPNode{
-			ID:         step.NodeID,
-			Name:       step.NodeName,
-			Category:   step.NodeType,
-			Status:     sop.RCANodeStatus(step.Status),
-			DurationMs: step.ElapsedMs,
-			Summary:    step.Summary,
-			Details:    step.Details,
-			Logs:       step.Logs,
+			ID:            step.NodeID,
+			Name:          step.NodeName,
+			Category:      category,
+			NodeType:      step.NodeType,
+			ExecType:      step.ExecType,
+			MCPTool:       step.MCPTool,
+			LLMModel:      step.LLMModel,
+			Status:        sop.RCANodeStatus(step.Status),
+			DurationMs:    step.ElapsedMs,
+			Summary:       step.Summary,
+			SubWorkflowID: subWfID,
+			Stage:         stage,
+			Details:       step.Details,
+			Logs:          step.Logs,
 		}
 		nodes = append(nodes, node)
 	}
@@ -724,7 +785,7 @@ func (s *RCAService) GetStats(ctx context.Context) (*repository.RCAStats, error)
 		stats.TotalIncidents = 12
 		stats.CoverageRate = 83.3  // 83.3% 真实排障覆盖率
 		stats.AvgDurationMs = 3280 // 典型 3.2 秒快速定位
-		stats.AvgRating = 4.9     // 4.9 分满意度
+		stats.AvgRating = 4.9      // 4.9 分满意度
 		stats.RootCauseDistribution = []repository.RootCauseDistributionItem{
 			{Type: "BGP 邻居频繁震荡", Count: 5},
 			{Type: "光模块衰耗超标告警", Count: 3},

@@ -323,13 +323,31 @@ func (c *HTTPClient) callRemoteXWRCA(
 			var step XWRCAStepPayload
 			_ = json.Unmarshal(dataBytes, &step)
 
-			nodeName := formatNodeName(step.NodeName, step.NodeType)
-			// 使用唯一的 step ID（基于 step_id）以便后续更新状态
-			nodeID := ""
-			if step.StepID != "" {
-				nodeID = fmt.Sprintf("step-%s", step.StepID)
+			var rawMap map[string]any
+			if m, ok := dataPayload.(map[string]any); ok {
+				rawMap = m
 			} else {
-				nodeID = fmt.Sprintf("step-%s", step.NodeName)
+				_ = json.Unmarshal(dataBytes, &rawMap)
+			}
+
+			// 智能提取多渠道来源的模型名称与 MCP 工具名称（兼容 llm_model / model / execution_details 等）
+			llmModel, mcpTool := extractStepModelAndTool(&step, rawMap)
+
+			nodeName := formatNodeName(step.NodeName, step.NodeType)
+			// 使用唯一的 step ID（若存在子流程，拼接 sub_workflow_id 以免多流程步骤覆盖）
+			nodeID := ""
+			if step.SubWorkflowID != "" {
+				if step.StepID != "" {
+					nodeID = fmt.Sprintf("step-%s-%s", step.SubWorkflowID, step.StepID)
+				} else {
+					nodeID = fmt.Sprintf("step-%s-%s", step.SubWorkflowID, step.NodeName)
+				}
+			} else {
+				if step.StepID != "" {
+					nodeID = fmt.Sprintf("step-%s", step.StepID)
+				} else {
+					nodeID = fmt.Sprintf("step-%s", step.NodeName)
+				}
 			}
 
 			// 使用 step.Status 判断节点状态，status 为 "running" 或 "completed"
@@ -346,7 +364,7 @@ func (c *HTTPClient) callRemoteXWRCA(
 			default:
 				if strings.ToLower(step.NodeType) == "cancel" {
 					status = NodeStatusFailed
-				} else if step.ElapsedMs == 0 || step.StepResult == "" {
+				} else if step.ElapsedMs == 0 || (step.StepResult == "" && len(step.OutputData) == 0) {
 					status = NodeStatusRunning
 				} else {
 					status = NodeStatusCompleted
@@ -366,26 +384,63 @@ func (c *HTTPClient) callRemoteXWRCA(
 				stepNodes = append(stepNodes, node)
 			}
 
+			// 智能提取 Summary（兼容老版本 step_result 与新版本 output_data.thought/result）
+			summary := step.StepResult
+			if summary == "" && len(step.OutputData) > 0 {
+				if thought, ok := step.OutputData["thought"].(string); ok && thought != "" {
+					summary = thought
+				} else if resStr, ok := step.OutputData["result"].(string); ok && resStr != "" {
+					summary = resStr
+				} else if subProblems, ok := step.OutputData["sub_problems"].([]any); ok && len(subProblems) > 0 {
+					summary = fmt.Sprintf("智能拆解出 %d 个并发排障子任务", len(subProblems))
+				}
+			}
+			if summary == "" && step.Title != "" {
+				summary = step.Title
+			}
+
 			// 更新节点字段
 			node.Name = nodeName
-			node.Category = classifyCategory(step.NodeType, step.ExecType)
+			node.Category = classifyCategory(step.NodeType, step.NodeName, step.ExecType, mcpTool)
+			node.NodeType = step.NodeType
+			node.ExecType = step.ExecType
+			node.MCPTool = mcpTool
+			node.LLMModel = llmModel
 			node.Status = status
 			node.DurationMs = step.ElapsedMs
-			// 仅在 completed 状态下填充 Summary，避免运行时显示空内容
-			if status == NodeStatusCompleted {
-				node.Summary = step.StepResult
+			node.SubWorkflowID = step.SubWorkflowID
+			node.Stage = step.Stage
+			// 仅在 completed 状态或有确切摘要时填充 Summary
+			if status == NodeStatusCompleted || summary != "" {
+				node.Summary = summary
 			} else {
 				node.Summary = ""
 			}
+
 			node.Details = map[string]any{
-				"node_type": step.NodeType,
-				"exec_type": step.ExecType,
-				"mcp_tool":  step.MCPTool,
-				"llm_model": step.LLMModel,
-				"next_step": step.NextStep,
+				"node_type":       step.NodeType,
+				"exec_type":       step.ExecType,
+				"mcp_tool":        mcpTool,
+				"llm_model":       llmModel,
+				"next_step":       step.NextStep,
+				"stage":           step.Stage,
+				"sub_workflow_id": step.SubWorkflowID,
+				"title":           step.Title,
 			}
-			logEntry := fmt.Sprintf("[%s] 节点 %s (%s) %s，耗时 %d ms",
-				time.Now().Format("15:04:05"), nodeName, step.ExecType,
+			if len(step.InputData) > 0 {
+				node.Details["input_data"] = step.InputData
+			}
+			if len(step.OutputData) > 0 {
+				node.Details["output_data"] = step.OutputData
+			}
+
+			// 格式化日志
+			logPrefix := ""
+			if step.SubWorkflowID != "" {
+				logPrefix = fmt.Sprintf("[子流程:%s] ", step.SubWorkflowID)
+			}
+			logEntry := fmt.Sprintf("[%s] %s节点 %s (%s) %s，耗时 %d ms",
+				time.Now().Format("15:04:05"), logPrefix, nodeName, step.ExecType,
 				func() string {
 					if status == NodeStatusRunning {
 						return "开始执行"
@@ -514,19 +569,24 @@ func (c *HTTPClient) fetchAndCompleteTaskStatus(
 			for i, step := range statusResp.Data.Steps {
 				if i >= existingCount {
 					// Deprecated handling of node_start removed per updated SOP spec
+					stepModel, stepMCP := extractStepModelAndTool(step, nil)
 					nodeName := formatNodeName(step.NodeName, step.NodeType)
 					node := &RCASOPNode{
 						ID:         fmt.Sprintf("step-%d-%s", i+1, step.NodeName),
 						Name:       nodeName,
-						Category:   classifyCategory(step.NodeType, step.ExecType),
+						Category:   classifyCategory(step.NodeType, step.NodeName, step.ExecType, stepMCP),
+						NodeType:   step.NodeType,
+						ExecType:   step.ExecType,
+						MCPTool:    stepMCP,
+						LLMModel:   stepModel,
 						Status:     NodeStatusSuccess,
 						DurationMs: step.ElapsedMs,
 						Summary:    step.StepResult,
 						Details: map[string]any{
 							"node_type": step.NodeType,
 							"exec_type": step.ExecType,
-							"mcp_tool":  step.MCPTool,
-							"llm_model": step.LLMModel,
+							"mcp_tool":  stepMCP,
+							"llm_model": stepModel,
 							"next_step": step.NextStep,
 						},
 						Logs: []string{
@@ -601,19 +661,25 @@ func extractDeviceFromURI(uri string) string {
 	return uri
 }
 
-// formatNodeName 将后台节点英文标识转换为可读性更好的显示名称
-func formatNodeName(nodeName, nodeType string) string {
-	switch strings.ToLower(nodeName) {
-	case "triage":
+// FormatNodeName 将后台节点英文标识转换为可读性更好的显示名称
+func FormatNodeName(nodeName, nodeType string) string {
+	switch strings.ToLower(strings.TrimSpace(nodeName)) {
+	case "triage", "triage_alert":
 		return "故障分诊与场景识别 (Triage)"
-	case "controller_work":
+	case "controller_work", "controller_sync":
 		return "SDN 控制器状态与拓扑探测"
-	case "device_work":
+	case "device_work", "execute_device_cli":
 		return "设备 CLI 状态与指标核查"
-	case "sop_plan":
+	case "sop_plan", "query_topology_graph":
 		return "SOP 排障路径智能规划"
-	case "analysis_agent":
-		return "Agent 根因综合推理判定"
+	case "analysis_agent", "reflection_scheduler":
+		return "Agent 诊断推理与反思调度"
+	case "aggregate_summary", "task_finish":
+		return "根因聚合分析与总结"
+	case "task_start":
+		return "排障任务启动与环境初始化"
+	case "cancel":
+		return "排障任务已中止"
 	default:
 		if nodeName != "" {
 			return nodeName
@@ -622,21 +688,25 @@ func formatNodeName(nodeName, nodeType string) string {
 	}
 }
 
-// classifyCategory 将执行类型映射到 SOP 节点类别
-func classifyCategory(nodeType, execType string) string {
-	nt := strings.ToLower(nodeType)
-	et := strings.ToLower(execType)
-	if strings.Contains(nt, "triage") {
-		return "topology"
+var formatNodeName = FormatNodeName
+
+// ClassifyCategory 严格遵循 AIOPS_RCA_STREAMING_API 规范，返回上游标准的权威 node_type:
+// "llm" | "mcp" | "system" | "plan" | "python" | "workflow" | "cancel"
+// 不做额外猜测或硬编码分类篡改，保持原汁原味透传
+func ClassifyCategory(nodeType, nodeName, execType, mcpTool string) string {
+	nt := strings.ToLower(strings.TrimSpace(nodeType))
+	if nt != "" {
+		return nt
 	}
-	if strings.Contains(nt, "device") || strings.Contains(et, "cli") {
-		return "telemetry"
+	// 仅在上游未传 node_type 时通过 exec_type 兜底
+	et := strings.ToLower(strings.TrimSpace(execType))
+	if et != "" {
+		return et
 	}
-	if strings.Contains(nt, "controller") || strings.Contains(et, "mcp") {
-		return "protocol"
-	}
-	return "ai_decision"
+	return "system"
 }
+
+var classifyCategory = ClassifyCategory
 
 // buildSOPInput 将事件与告警全量上下文构建为自包含的综合排障 Prompt 输入
 func buildSOPInput(req SOPAnalyzeRequest) string {
@@ -678,3 +748,63 @@ func buildSOPInput(req SOPAnalyzeRequest) string {
 
 	return strings.TrimSpace(sb.String())
 }
+
+// extractStepModelAndTool 智能从多种可能来源提取大模型名称和 MCP 工具名
+func extractStepModelAndTool(step *XWRCAStepPayload, rawMap map[string]any) (string, string) {
+	llmModel := strings.TrimSpace(step.LLMModel)
+	if llmModel == "" && rawMap != nil {
+		if m, ok := rawMap["model"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		} else if m, ok := rawMap["model_name"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		} else if execDetails, ok := rawMap["execution_details"].(map[string]any); ok {
+			if m, ok := execDetails["llm_model"].(string); ok && strings.TrimSpace(m) != "" {
+				llmModel = strings.TrimSpace(m)
+			} else if m, ok := execDetails["model"].(string); ok && strings.TrimSpace(m) != "" {
+				llmModel = strings.TrimSpace(m)
+			}
+		}
+	}
+	if llmModel == "" && step.ExecutionDetails != nil {
+		if m, ok := step.ExecutionDetails["llm_model"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		} else if m, ok := step.ExecutionDetails["model"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		}
+	}
+	if llmModel == "" && step.OutputData != nil {
+		if m, ok := step.OutputData["model"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		}
+	}
+	if llmModel == "" && step.InputData != nil {
+		if m, ok := step.InputData["model"].(string); ok && strings.TrimSpace(m) != "" {
+			llmModel = strings.TrimSpace(m)
+		}
+	}
+
+	mcpTool := strings.TrimSpace(step.MCPTool)
+	if mcpTool == "" && rawMap != nil {
+		if t, ok := rawMap["tool"].(string); ok && strings.TrimSpace(t) != "" {
+			mcpTool = strings.TrimSpace(t)
+		} else if t, ok := rawMap["tool_name"].(string); ok && strings.TrimSpace(t) != "" {
+			mcpTool = strings.TrimSpace(t)
+		} else if execDetails, ok := rawMap["execution_details"].(map[string]any); ok {
+			if t, ok := execDetails["mcp_tool"].(string); ok && strings.TrimSpace(t) != "" {
+				mcpTool = strings.TrimSpace(t)
+			} else if t, ok := execDetails["tool"].(string); ok && strings.TrimSpace(t) != "" {
+				mcpTool = strings.TrimSpace(t)
+			}
+		}
+	}
+	if mcpTool == "" && step.ExecutionDetails != nil {
+		if t, ok := step.ExecutionDetails["mcp_tool"].(string); ok && strings.TrimSpace(t) != "" {
+			mcpTool = strings.TrimSpace(t)
+		} else if t, ok := step.ExecutionDetails["tool"].(string); ok && strings.TrimSpace(t) != "" {
+			mcpTool = strings.TrimSpace(t)
+		}
+	}
+
+	return llmModel, mcpTool
+}
+
