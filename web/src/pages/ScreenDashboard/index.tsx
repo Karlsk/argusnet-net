@@ -674,12 +674,7 @@ export default function ScreenDashboard() {
                 </span>
               </div>
               <div className="screen-card__body">
-                <RCAMetricsCard
-                  totalSessions={rcaStats.totalSessions}
-                  avgDuration={rcaStats.avgDuration}
-                  accuracy={rcaStats.accuracy}
-                  activeSessions={rcaStats.activeSessions}
-                />
+                <RCAMetricsCard stats={rcaStats} />
               </div>
             </div>
 
