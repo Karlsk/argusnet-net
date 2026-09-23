@@ -586,7 +586,7 @@ export default function ScreenDashboard() {
                       fontWeight: 600,
                     }}
                   >
-                    近24小时
+                    近24小时 ({incidents.length})
                   </span>
                 </div>
                 <div
@@ -596,7 +596,7 @@ export default function ScreenDashboard() {
                     display: 'flex',
                     alignItems: 'center',
                     gap: 6,
-                    padding: '2px 9px',
+                    padding: '3px 10px',
                     borderRadius: 14,
                     background: 'linear-gradient(135deg, rgba(250, 140, 22, 0.18) 0%, rgba(32, 160, 255, 0.1) 100%)',
                     border: '1px solid rgba(250, 140, 22, 0.45)',
@@ -613,25 +613,11 @@ export default function ScreenDashboard() {
                     e.currentTarget.style.boxShadow = '0 0 10px rgba(250, 140, 22, 0.25)';
                     e.currentTarget.style.transform = 'none';
                   }}
-                  title="点击展开全网运维事件中心与流式排障"
+                  title="点击展开全网运维事件中心，查看历史与更多事件"
                 >
                   <ThunderboltOutlined style={{ color: '#fa8c16', fontSize: 11 }} />
                   <span style={{ fontSize: 11.5, fontWeight: 700, color: '#ffd591', letterSpacing: 0.5 }}>
                     事件中心
-                  </span>
-                  <span
-                    style={{
-                      background: incidents.length > 0 ? '#fa8c16' : 'rgba(32, 160, 255, 0.3)',
-                      color: '#ffffff',
-                      fontSize: 10,
-                      fontWeight: 800,
-                      padding: '0 5px',
-                      borderRadius: 8,
-                      lineHeight: '15px',
-                      boxShadow: incidents.length > 0 ? '0 0 6px rgba(250, 140, 22, 0.7)' : 'none',
-                    }}
-                  >
-                    {incidents.length}
                   </span>
                   <RightOutlined style={{ fontSize: 9, color: 'rgba(255, 213, 145, 0.75)' }} />
                 </div>

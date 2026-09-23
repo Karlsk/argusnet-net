@@ -315,7 +315,8 @@ export interface RCAResult {
 export async function runRCAAnalysisStream(
   incident: Incident,
   onNodeUpdate: (updatedNode: RCASOPNode, allNodes: RCASOPNode[], result?: RCAResult) => void,
-  force = false
+  force = false,
+  signal?: AbortSignal
 ): Promise<RCAResult> {
   const nodesMap = new Map<string, RCASOPNode>();
 
@@ -330,7 +331,7 @@ export async function runRCAAnalysisStream(
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { headers, signal });
     if (!response.ok || !response.body) {
       throw new Error(`SSE stream failed with status ${response.status}`);
     }

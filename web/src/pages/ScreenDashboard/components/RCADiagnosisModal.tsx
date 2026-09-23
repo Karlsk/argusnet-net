@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Modal, Tag, Space, Spin } from 'antd';
+import { Modal, Tag, Space, Spin, Tabs, Badge } from 'antd';
 import {
+  ApartmentOutlined,
   BranchesOutlined,
   ThunderboltOutlined,
   CheckCircleOutlined,
@@ -15,8 +16,6 @@ import {
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
-  fetchRCAReportsList,
-  fetchRCAReportDetail,
   parseSubWorkflowInfo,
   type Incident,
   type RCASOPNode,
@@ -33,45 +32,29 @@ interface RCADiagnosisModalProps {
 export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
   visible,
   incident,
-  mode = 'diagnose',
   onClose,
 }) => {
-  const [currentMode, setCurrentMode] = useState<'diagnose' | 'view'>('diagnose');
   const [running, setRunning] = useState(false);
-  const [loadingReport, setLoadingReport] = useState(false);
   const [nodes, setNodes] = useState<RCASOPNode[]>([]);
   const [result, setResult] = useState<RCAResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTabKey, setActiveTabKey] = useState<string>('');
   const activeIncidentIdRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  // 加载已归档的历史排障诊断报告
-  const loadReport = async (incidentId: string) => {
-    setLoadingReport(true);
-    setErrorMsg(null);
-    setResult(null);
-    setNodes([]);
-    try {
-      const list = await fetchRCAReportsList(incidentId);
-      if (!list || list.length === 0) {
-        setErrorMsg('未查询到该事件的历史排障报告');
-        return;
-      }
-      const latestReportId = list[0].id;
-      const detail = await fetchRCAReportDetail(latestReportId);
-      if (detail) {
-        setResult(detail.result || null);
-        setNodes(Array.isArray(detail.nodes) ? detail.nodes : []);
-      }
-    } catch (err: any) {
-      setErrorMsg(err.message || '加载排障报告失败');
-    } finally {
-      setLoadingReport(false);
-    }
-  };
-
+  // 统一采用流式 SSE 连接：
+  // 1. 若后台有正在执行的 Worker，自动附着并回放已完成节点，实时推演后续步骤；
+  // 2. 若任务已在历史完成，秒级秒开已完成的节点与最终结论。
   const startAnalysis = async (force = false) => {
     if (!incident) return;
-    setCurrentMode('diagnose');
+
+    // 中止上一次可能的未决读流连接
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const abortCtrl = new AbortController();
+    abortControllerRef.current = abortCtrl;
+
     setRunning(true);
     setErrorMsg(null);
     setResult(null);
@@ -86,19 +69,24 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
           setNodes([...allNodes]);
           if (finalRes) {
             setResult(finalRes);
+            setRunning(false);
           }
         },
-        force
+        force,
+        abortCtrl.signal
       );
       if (activeIncidentIdRef.current === incident.id) {
         setResult(res);
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || abortCtrl.signal.aborted) {
+        return;
+      }
       if (activeIncidentIdRef.current === incident.id) {
-        setErrorMsg(err.message || 'RCA 流式诊断发生错误');
+        setErrorMsg(err?.message || 'RCA 流式诊断发生错误');
       }
     } finally {
-      if (activeIncidentIdRef.current === incident.id) {
+      if (activeIncidentIdRef.current === incident.id && !abortCtrl.signal.aborted) {
         setRunning(false);
       }
     }
@@ -106,42 +94,79 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
 
   useEffect(() => {
     if (visible && incident) {
-      const initialMode = mode || 'diagnose';
-      setCurrentMode(initialMode);
-      if (initialMode === 'view') {
-        loadReport(incident.id);
-      } else {
-        startAnalysis(false);
-      }
+      startAnalysis(false);
     } else {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
       activeIncidentIdRef.current = null;
+      setActiveTabKey('');
       setRunning(false);
-      setLoadingReport(false);
       setNodes([]);
       setResult(null);
       setErrorMsg(null);
     }
-  }, [visible, incident?.id, mode]);
+  }, [visible, incident?.id]);
 
   if (!incident) return null;
 
-  // 按照阶段和并发子工作流组织节点
-  const triageNodes = nodes.filter(
-    (n) => (!n.sub_workflow_id && n.stage !== 'summary') || n.stage === 'triage'
-  );
-  const summaryNodes = nodes.filter((n) => n.stage === 'summary' && !n.sub_workflow_id);
+  const isCompleted = Boolean(result) && !running;
 
-  // 收集所有并发子工作流分组
+  // 格式化报告时间为 YYYY-MM-DD HH:mm:ss
+  const formatReportTime = (timeStr?: string): string => {
+    if (!timeStr) return '';
+    const d = new Date(timeStr);
+    if (isNaN(d.getTime())) return timeStr;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
+  // 按照阶段和并发子工作流组织节点（主干分诊 -> 并发分支Tab -> 汇总聚合合体）
+  const triageNodes: RCASOPNode[] = [];
+  const summaryNodes: RCASOPNode[] = [];
   const subWorkflowMap = new Map<string, RCASOPNode[]>();
+
+  let hasSeenSubWorkflow = false;
+
   nodes.forEach((n) => {
-    if (n.sub_workflow_id) {
+    if (n.sub_workflow_id && n.sub_workflow_id.trim() !== '') {
+      hasSeenSubWorkflow = true;
       if (!subWorkflowMap.has(n.sub_workflow_id)) {
         subWorkflowMap.set(n.sub_workflow_id, []);
       }
       subWorkflowMap.get(n.sub_workflow_id)!.push(n);
+    } else {
+      const isExplicitSummary =
+        n.stage === 'summary' ||
+        n.stage === 'agg' ||
+        n.stage === 'aggregate' ||
+        n.stage === 'aggregator' ||
+        n.stage === 'conclusion';
+      const isExplicitTriage = n.stage === 'triage';
+
+      if (isExplicitSummary) {
+        summaryNodes.push(n);
+      } else if (isExplicitTriage) {
+        triageNodes.push(n);
+      } else if (hasSeenSubWorkflow) {
+        // 在子工作流之后出现的无 sub_workflow_id 节点归入 agg/summary 合体阶段
+        summaryNodes.push(n);
+      } else {
+        // 在子工作流出现之前归入 triage 分诊主干
+        triageNodes.push(n);
+      }
     }
   });
+
   const subWorkflowEntries = Array.from(subWorkflowMap.entries());
+  const hasSubWorkflows = subWorkflowEntries.length > 0;
+
+  // 保证当前激活的 Tab Key 指向合法的子流程分支
+  const effectiveActiveKey =
+    activeTabKey && subWorkflowMap.has(activeTabKey)
+      ? activeTabKey
+      : subWorkflowEntries[0]?.[0] || '';
 
   // 渲染单个步骤卡片
   const renderSingleStepCard = (
@@ -198,13 +223,28 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
                 fontWeight: 500,
               }}
             >
-              {node.name}
+              {typeof index === 'number' ? `${index}. ` : ''}{node.name}
             </span>
           </div>
 
           <Space size={6}>
+            {(node.node_type || node.details?.node_type) && (
+              <Tag color="geekblue" style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                {(node.node_type || node.details?.node_type)?.toUpperCase()}
+              </Tag>
+            )}
+            {(node.llm_model || node.details?.llm_model) && (
+              <Tag color="purple" style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                🤖 {node.llm_model || node.details?.llm_model}
+              </Tag>
+            )}
+            {(node.mcp_tool || node.details?.mcp_tool) && (
+              <Tag color="cyan" style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
+                🔧 {node.mcp_tool || node.details?.mcp_tool}
+              </Tag>
+            )}
             {node.duration_ms !== undefined && (
-              <span style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.4)' }}>
+              <span style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.4)', fontFamily: 'monospace' }}>
                 {node.duration_ms} ms
               </span>
             )}
@@ -311,7 +351,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {currentMode === 'view' ? (
+          {isCompleted ? (
             <FileTextOutlined style={{ color: '#52c41a', fontSize: 20 }} />
           ) : (
             <ThunderboltOutlined style={{ color: '#00f0ff', fontSize: 20 }} />
@@ -320,16 +360,16 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
             style={{
               fontSize: 16,
               fontWeight: 700,
-              color: currentMode === 'view' ? '#52c41a' : '#00f0ff',
+              color: isCompleted ? '#52c41a' : '#00f0ff',
               letterSpacing: 1,
-              textShadow: currentMode === 'view' ? '0 0 8px rgba(82, 196, 26, 0.6)' : '0 0 8px rgba(0, 240, 255, 0.6)',
+              textShadow: isCompleted ? '0 0 8px rgba(82, 196, 26, 0.6)' : '0 0 8px rgba(0, 240, 255, 0.6)',
             }}
           >
-            {currentMode === 'view' ? 'AI 根因排障诊断报告' : 'AI 根因分析与 SOP 诊断流水线'}
+            {isCompleted ? 'AI 根因排障诊断报告' : 'AI 根因分析与 SOP 诊断流水线'}
           </span>
-          {currentMode === 'view' ? (
+          {isCompleted ? (
             <Tag color="success" icon={<SafetyCertificateOutlined />} style={{ margin: 0 }}>
-              已归档报告
+              已归档报告 {result?.completed_at ? `(${formatReportTime(result.completed_at)})` : ''}
             </Tag>
           ) : (
             running && (
@@ -344,7 +384,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
           <button
             className="screen-btn"
             style={{ padding: '4px 10px', fontSize: 12 }}
-            disabled={running || loadingReport}
+            disabled={running}
             onClick={() => startAnalysis(true)}
             title="强制重新执行排障诊断"
           >
@@ -402,21 +442,33 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
               {incident.severity.toUpperCase()}
             </Tag>
           </div>
-          <div style={{ fontSize: 12, color: 'rgba(255, 255, 255, 0.6)', display: 'flex', gap: 16 }}>
+          <div style={{ fontSize: 12, color: 'rgba(255, 255, 255, 0.6)', display: 'flex', gap: 16, flexWrap: 'wrap' }}>
             <span>受累实体: <code style={{ color: '#00f0ff' }}>{incident.primary_uri}</code></span>
             <span>关联告警: {incident.alerts ? incident.alerts.length : 0} 条</span>
+            {result?.completed_at && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <ClockCircleOutlined style={{ color: '#52c41a' }} />
+                报告生成时间:{' '}
+                <span style={{ color: '#52c41a', fontFamily: 'monospace' }}>
+                  {formatReportTime(result.completed_at)}
+                </span>
+              </span>
+            )}
           </div>
         </div>
 
-        {loadingReport ? (
-          <div style={{ padding: '40px 0', textAlign: 'center' }}>
-            <Spin indicator={<LoadingOutlined style={{ fontSize: 28, color: '#00f0ff' }} spin />} />
-            <div style={{ marginTop: 12, color: 'rgba(255, 255, 255, 0.7)', fontSize: 13 }}>
-              正在加载该事件已归档的根因诊断报告...
+        {nodes.length === 0 && running && !errorMsg && (
+          <div style={{ padding: '60px 0', textAlign: 'center' }}>
+            <Spin indicator={<LoadingOutlined style={{ fontSize: 32, color: '#00f0ff' }} spin />} />
+            <div style={{ marginTop: 16, color: '#00f0ff', fontSize: 14, fontWeight: 500, letterSpacing: 0.5 }}>
+              正在连接 AI 根因排障流水线，实时同步推演状态...
+            </div>
+            <div style={{ marginTop: 6, color: 'rgba(255, 255, 255, 0.45)', fontSize: 12 }}>
+              若任务已在后台执行，系统将自动回放已完成节点并持续流式追踪
             </div>
           </div>
-        ) : (
-          <>
+        )}
+
         {/* SOP 节点列表：支持三阶段（分诊 -> 并发多轨排障 -> 全局汇总） */}
         <div style={{ marginBottom: 20 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -431,113 +483,170 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
             )}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {/* 1. 阶段一：全局分诊与启动主干节点 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* 1. 阶段一：全局分诊与主干节点（单列展示，无 Tab） */}
             {triageNodes.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {triageNodes.map((node, index) => renderSingleStepCard(node, index, 'triage'))}
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#00f0ff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingLeft: 2,
+                  }}
+                >
+                  <ApartmentOutlined style={{ color: '#00f0ff' }} />
+                  <span>主干分诊 (Triage)</span>
+                  <Badge
+                    count={triageNodes.length}
+                    overflowCount={99}
+                    style={{
+                      backgroundColor: 'rgba(0, 240, 255, 0.2)',
+                      color: '#00f0ff',
+                      fontSize: 10,
+                      boxShadow: 'none',
+                    }}
+                  />
+                </div>
+                {triageNodes.map((node, index) => renderSingleStepCard(node, index + 1, 'triage'))}
               </div>
             )}
 
-            {/* 2. 阶段二：多工作流并发轨道（sub_workflow_id 分组） */}
-            {subWorkflowEntries.length > 0 && (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: subWorkflowEntries.length > 1 ? 'repeat(2, 1fr)' : '1fr',
-                  gap: 12,
-                }}
-              >
-                {subWorkflowEntries.map(([subId, subNodes]) => {
-                  const hasRunning = subNodes.some((n) => n.status === 'running');
-                  const isAllSuccess = subNodes.length > 0 && subNodes.every((n) => n.status === 'completed' || n.status === 'success');
-                  const subInfo = parseSubWorkflowInfo(subId, subNodes[0]?.details);
+            {/* 2. 阶段二：并发排查分支（在此处按 Tab 切换不同子流程） */}
+            {hasSubWorkflows && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2 }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#52c41a',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingLeft: 2,
+                  }}
+                >
+                  <BranchesOutlined style={{ color: '#52c41a' }} />
+                  <span>并发排查分支 (Sub-Workflows)</span>
+                  <Badge
+                    count={subWorkflowEntries.length}
+                    overflowCount={99}
+                    style={{
+                      backgroundColor: 'rgba(82, 196, 26, 0.2)',
+                      color: '#52c41a',
+                      fontSize: 10,
+                      boxShadow: 'none',
+                    }}
+                  />
+                </div>
 
-                  return (
-                    <div
-                      key={subId}
-                      style={{
-                        background: 'rgba(10, 24, 48, 0.65)',
-                        border: hasRunning
-                          ? '1px solid rgba(0, 240, 255, 0.45)'
-                          : '1px solid rgba(0, 240, 255, 0.2)',
-                        borderRadius: 8,
-                        padding: 12,
-                        boxShadow: hasRunning
-                          ? '0 0 15px rgba(0, 240, 255, 0.15)'
-                          : 'none',
-                        transition: 'all 0.3s',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                      }}
-                    >
-                      {/* 子工作流轨道头部 */}
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          paddingBottom: 8,
-                          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span
+                <Tabs
+                  activeKey={effectiveActiveKey}
+                  onChange={(key) => setActiveTabKey(key)}
+                  size="small"
+                  tabBarStyle={{
+                    marginBottom: 10,
+                    borderBottom: '1px solid rgba(0, 240, 255, 0.2)',
+                  }}
+                  items={subWorkflowEntries.map(([subId, subNodes]) => {
+                    const info = parseSubWorkflowInfo(subId, subNodes[0]?.details);
+                    const isRunning = subNodes.some((n) => n.status === 'running');
+                    const isFailed = subNodes.some((n) => n.status === 'failed');
+                    const isSuccess =
+                      subNodes.length > 0 &&
+                      subNodes.every((n) => n.status === 'completed' || n.status === 'success');
+                    const statusIcon = isRunning ? (
+                      <LoadingOutlined style={{ color: '#00f0ff', fontSize: 11 }} />
+                    ) : isFailed ? (
+                      <CloseCircleOutlined style={{ color: '#ff4d4f', fontSize: 11 }} />
+                    ) : isSuccess ? (
+                      <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 11 }} />
+                    ) : (
+                      <ClockCircleOutlined style={{ color: 'rgba(255, 255, 255, 0.35)', fontSize: 11 }} />
+                    );
+
+                    return {
+                      key: subId,
+                      label: (
+                        <Space size={6}>
+                          {statusIcon}
+                          <Tag
+                            color={info.color}
+                            style={{ margin: 0, fontSize: 11, padding: '0 6px', fontWeight: 600 }}
+                          >
+                            {info.badge}
+                          </Tag>
+                          <span style={{ fontSize: 12, color: '#e6f7ff' }}>{info.title}</span>
+                          <Badge
+                            count={subNodes.length}
+                            overflowCount={99}
                             style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: '50%',
-                              background: hasRunning ? '#00f0ff' : isAllSuccess ? '#52c41a' : '#faad14',
-                              boxShadow: hasRunning ? '0 0 8px #00f0ff' : 'none',
+                              backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                              color: '#fff',
+                              fontSize: 10,
+                              boxShadow: 'none',
                             }}
                           />
-                          <span style={{ fontSize: 13, fontWeight: 600, color: '#e6f7ff' }}>
-                            {subInfo.title}
-                          </span>
-                        </div>
-
-                        <Space size={6}>
-                          <Tag color={subInfo.color} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
-                            {subInfo.badge}
-                          </Tag>
-                          {hasRunning && (
-                            <Tag color="processing" icon={<LoadingOutlined />} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
-                              并发执行中
-                            </Tag>
-                          )}
-                          {isAllSuccess && (
-                            <Tag color="success" icon={<CheckCircleOutlined />} style={{ margin: 0, fontSize: 10, padding: '0 4px' }}>
-                              已闭环
-                            </Tag>
-                          )}
-                          <span style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.35)', fontFamily: 'monospace' }}>
-                            {subId.split('_').slice(-1)[0]}
-                          </span>
                         </Space>
-                      </div>
-
-                      {/* 子工作流步骤明细 */}
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {subNodes.map((node, index) => renderSingleStepCard(node, index, 'branch'))}
-                      </div>
-                    </div>
-                  );
-                })}
+                      ),
+                      children: (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {subNodes.map((node, nodeIdx) => renderSingleStepCard(node, nodeIdx + 1, 'branch'))}
+                        </div>
+                      ),
+                    };
+                  })}
+                />
               </div>
             )}
 
-            {/* 3. 阶段三：全局汇总收敛节点 */}
+            {/* 3. 阶段三：根因聚合与结论阶段（在此合体，单列统一展示） */}
             {summaryNodes.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {summaryNodes.map((node, index) => renderSingleStepCard(node, index, 'summary'))}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  borderTop: '1px dashed rgba(0, 240, 255, 0.25)',
+                  paddingTop: 12,
+                  marginTop: 4,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#ffd591',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingLeft: 2,
+                  }}
+                >
+                  <SafetyCertificateOutlined style={{ color: '#fa8c16' }} />
+                  <span>全局根因聚合与收敛 (Aggregator)</span>
+                  <Badge
+                    count={summaryNodes.length}
+                    overflowCount={99}
+                    style={{
+                      backgroundColor: 'rgba(250, 140, 22, 0.2)',
+                      color: '#ffd591',
+                      fontSize: 10,
+                      boxShadow: 'none',
+                    }}
+                  />
+                </div>
+                {summaryNodes.map((node, index) => renderSingleStepCard(node, index + 1, 'summary'))}
               </div>
             )}
 
-            {/* 降级兼容：若既无 triage 也无 sub_workflow_id，则降级线性单列展示 */}
-            {triageNodes.length === 0 && subWorkflowEntries.length === 0 && summaryNodes.length === 0 && (
+            {/* 降级兼容：若既无分诊也无子工作流，降级线性展示 */}
+            {triageNodes.length === 0 && !hasSubWorkflows && summaryNodes.length === 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {nodes.map((node, index) => renderSingleStepCard(node, index, 'legacy'))}
+                {nodes.map((node, index) => renderSingleStepCard(node, index + 1, 'legacy'))}
               </div>
             )}
           </div>
@@ -572,7 +681,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
               position: 'relative',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <SafetyCertificateOutlined style={{ color: '#52c41a', fontSize: 20 }} />
                 <span style={{ color: '#00f0ff', fontSize: 15, fontWeight: 700 }}>
@@ -580,18 +689,15 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
                 </span>
               </div>
 
-              {/* <Tag
-                color="cyan"
-                style={{
-                  fontSize: 13,
-                  padding: '2px 10px',
-                  borderRadius: 12,
-                  fontWeight: 600,
-                  boxShadow: '0 0 8px rgba(0, 240, 255, 0.4)',
-                }}
-              >
-                置信度: {result.confidence}%
-              </Tag> */}
+              {result.completed_at && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'rgba(255, 255, 255, 0.65)' }}>
+                  <ClockCircleOutlined style={{ color: '#52c41a' }} />
+                  <span>报告生成时间: </span>
+                  <span style={{ color: '#52c41a', fontFamily: 'monospace' }}>
+                    {formatReportTime(result.completed_at)}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
@@ -641,8 +747,6 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
               )}
             </div>
           </div>
-        )}
-          </>
         )}
       </div>
 

@@ -325,6 +325,15 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     return `${m}m ${s % 60}s`;
   };
 
+  // 格式化报告时间为 YYYY-MM-DD HH:mm:ss
+  const formatReportTime = (timeStr?: string): string => {
+    if (!timeStr) return '';
+    const d = new Date(timeStr);
+    if (isNaN(d.getTime())) return timeStr;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
   // 展示耗时：实时分析时用秒表，完成/历史报告用 DB 存储值
   const displayDurationMs = (): number => {
     if (analyzing) return elapsedMs;
@@ -868,6 +877,19 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                 {analyzing ? `计时中 ${formatDuration(elapsedMs)}` : `总耗时 ${formatDuration(displayDurationMs())}`}
               </Tag>
             )}
+            {(() => {
+              const currentReportTime =
+                selectedReportId !== 'live'
+                  ? historyReports.find((r) => r.id === selectedReportId)?.completed_at ||
+                    historyReports.find((r) => r.id === selectedReportId)?.created_at
+                  : result?.completed_at;
+              if (!currentReportTime) return null;
+              return (
+                <Tag icon={<ClockCircleOutlined />} color="default">
+                  报告时间: {formatReportTime(currentReportTime)}
+                </Tag>
+              );
+            })()}
 
             {analyzing ? (
               <Popconfirm
@@ -1320,19 +1342,27 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                 borderRadius: 8,
               }}
               title={
-                <Space>
-                  {isCancelled ? (
-                    <StopOutlined style={{ color: '#fa8c16' }} />
-                  ) : (
-                    <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 8, flexWrap: 'wrap', gap: 8 }}>
+                  <Space>
+                    {isCancelled ? (
+                      <StopOutlined style={{ color: '#fa8c16' }} />
+                    ) : (
+                      <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                    )}
+                    <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
+                      {isCancelled ? '排障分析已人工中止' : 'AIOps 智能根因分析结论'}
+                    </span>
+                    {isCancelled ? (
+                      <Tag color="warning">已手动终止</Tag>
+                    ) : null}
+                  </Space>
+                  {result.completed_at && (
+                    <span style={{ fontSize: 12, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
+                      <ClockCircleOutlined style={{ marginRight: 4, color: '#1677ff' }} />
+                      报告生成时间: <span style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>{formatReportTime(result.completed_at)}</span>
+                    </span>
                   )}
-                  <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
-                    {isCancelled ? '排障分析已人工中止' : 'AIOps 智能根因分析结论'}
-                  </span>
-                  {isCancelled ? (
-                    <Tag color="warning">已手动终止</Tag>
-                  ) : null}
-                </Space>
+                </div>
               }
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
