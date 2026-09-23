@@ -27,12 +27,14 @@ interface RCADiagnosisModalProps {
   incident: Incident | null;
   mode?: 'diagnose' | 'view';
   onClose: () => void;
+  onDiagnosingChange?: (diagnosing: boolean, incident: Incident | null) => void;
 }
 
 export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
   visible,
   incident,
   onClose,
+  onDiagnosingChange,
 }) => {
   const [running, setRunning] = useState(false);
   const [nodes, setNodes] = useState<RCASOPNode[]>([]);
@@ -56,6 +58,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
     abortControllerRef.current = abortCtrl;
 
     setRunning(true);
+    onDiagnosingChange?.(true, incident);
     setErrorMsg(null);
     setResult(null);
     setNodes([]);
@@ -70,6 +73,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
           if (finalRes) {
             setResult(finalRes);
             setRunning(false);
+            onDiagnosingChange?.(false, incident);
           }
         },
         force,
@@ -84,10 +88,12 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
       }
       if (activeIncidentIdRef.current === incident.id) {
         setErrorMsg(err?.message || 'RCA 流式诊断发生错误');
+        onDiagnosingChange?.(false, incident);
       }
     } finally {
       if (activeIncidentIdRef.current === incident.id && !abortCtrl.signal.aborted) {
         setRunning(false);
+        onDiagnosingChange?.(false, incident);
       }
     }
   };

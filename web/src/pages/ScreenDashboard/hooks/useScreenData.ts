@@ -5,6 +5,7 @@ import {
   fetchIncidentStats,
   fetchAlertsFeedPaged,
   fetchRCAStats,
+  fetchRCAReportsList,
   type Incident,
   type IncidentStats,
   type NormalizedAlert,
@@ -44,6 +45,8 @@ export interface UseScreenDataReturn {
   incidents: Incident[];
   incidentStats: IncidentStats;
   rcaStats: RCAStats;
+  /** 当前后端正在进行 RCA 推演分析（status=running）的事件 ID 集合，刷新页面后也能恢复 */
+  runningRCAIncidentIds: Set<string>;
   refresh: () => Promise<void>;
 }
 
@@ -78,6 +81,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     noise_reduction_rate: 0,
   });
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [runningRCAIncidentIds, setRunningRCAIncidentIds] = useState<Set<string>>(new Set());
   const [alerts, setAlerts] = useState<NormalizedAlert[]>([]);
   const [rcaStats, setRcaStats] = useState<RCAStats>({
     total_reports: 12,
@@ -125,13 +129,37 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
         fetchRCAStats().catch(() => null),
       ]);
 
+      const fetchedIncidents = incidentsRes.items || [];
       setDeviceTopo(devData || { nodes: [], count: 0 });
       setLogicalTopo(logicalData || { nodes: [], count: 0 });
       setIncidentStats(incStats);
-      setIncidents(incidentsRes.items || []);
+      setIncidents(fetchedIncidents);
       setAlerts(alertsRes.items || []);
       if (rcaData && rcaData.total_reports > 0) {
         setRcaStats(rcaData);
+      }
+
+      // 并发批量查询有 RCA 报告的事件，找出后端正在运行中（status=running）的诊断任务
+      // 只查询未解决的事件（resolved 的不会有 running 报告），且最多并发查 20 个（大屏场景不会太多）
+      const openIncidents = fetchedIncidents.filter((i) => i.status !== 'resolved' && i.has_rca_report);
+      if (openIncidents.length > 0) {
+        const reportResults = await Promise.allSettled(
+          openIncidents.slice(0, 20).map((inc) =>
+            fetchRCAReportsList(inc.id).catch(() => [])
+          )
+        );
+        const runningIds = new Set<string>();
+        reportResults.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            const hasRunning = res.value.some((r) => r.status === 'running');
+            if (hasRunning) {
+              runningIds.add(openIncidents[idx].id);
+            }
+          }
+        });
+        setRunningRCAIncidentIds(runningIds);
+      } else {
+        setRunningRCAIncidentIds(new Set());
       }
     } catch (err) {
       console.error('Failed to load real data for screen dashboard:', err);
@@ -395,6 +423,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     incidents,
     incidentStats,
     rcaStats,
+    runningRCAIncidentIds,
     refresh: loadAllData,
   };
 }

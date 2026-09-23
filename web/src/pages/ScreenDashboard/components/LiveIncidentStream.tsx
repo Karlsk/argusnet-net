@@ -11,6 +11,8 @@ import type { Incident, Severity } from '../../../api/alert';
 
 interface LiveIncidentStreamProps {
   incidents?: Incident[];
+  /** 当前后端正在运行 RCA 推演的事件 ID 集合，来自 effectiveRunningIds */
+  runningIncidentIds?: Set<string>;
   onStartRCA: (incident: Incident) => void;
   onViewReport?: (incident: Incident) => void;
   onSelectDevice?: (nameOrUri: string) => void;
@@ -55,6 +57,7 @@ function formatIncidentTime(timeStr?: string): string {
 
 export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
   incidents = [],
+  runningIncidentIds,
   onStartRCA,
   onViewReport,
   onSelectDevice,
@@ -102,6 +105,7 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
         const sev = severityConfig[inc.severity] || severityConfig.warning;
         const entityName = extractEntityName(inc.primary_uri);
         const hasReport = Boolean(inc.has_rca_report || (inc.rca_report_count && inc.rca_report_count > 0));
+        const isDiagnosing = Boolean(runningIncidentIds?.has(inc.id));
         const timeText = formatIncidentTime(inc.created_at || inc.window_start);
 
         return (
@@ -113,8 +117,8 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
               gap: 4,
               padding: '7px 9px',
               borderRadius: 4,
-              background: 'rgba(32, 160, 255, 0.04)',
-              border: '1px solid rgba(32, 160, 255, 0.1)',
+              background: isDiagnosing ? 'rgba(114, 46, 209, 0.08)' : 'rgba(32, 160, 255, 0.04)',
+              border: isDiagnosing ? '1px solid rgba(179, 127, 235, 0.35)' : '1px solid rgba(32, 160, 255, 0.1)',
               transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
             }}
             onMouseEnter={(e) => {
@@ -212,9 +216,32 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
                 <span style={{ fontFamily: 'monospace' }}>{entityName}</span>
               </div>
 
-              {/* 操作状态与按钮 */}
+              {/* 操作状态与按钮：运行中 > 有报告 > 可发起 */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {hasReport ? (
+                {isDiagnosing ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<ThunderboltOutlined spin style={{ color: '#00f0ff' }} />}
+                    onClick={() => onStartRCA(inc)}
+                    style={{
+                      fontSize: 11,
+                      height: 22,
+                      padding: '0 8px',
+                      background: 'linear-gradient(135deg, #722ed1 0%, #13c2c2 100%)',
+                      borderColor: '#b37feb',
+                      borderRadius: 3,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      boxShadow: '0 0 10px rgba(179, 127, 235, 0.65)',
+                      color: '#ffffff',
+                      fontWeight: 600,
+                    }}
+                    title="正在实时排障推演中，点击查看详情"
+                  >
+                    诊断推演中...
+                  </Button>
+                ) : hasReport ? (
                   <Button
                     size="small"
                     type="link"

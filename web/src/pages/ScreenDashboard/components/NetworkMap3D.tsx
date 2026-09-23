@@ -23,6 +23,7 @@ interface MapDeviceItem {
   worldZ: number;
   incidentCount?: number;
   relatedIncidents?: Incident[];
+  isDiagnosing?: boolean;
 }
 
 interface MapArcItem {
@@ -38,6 +39,8 @@ interface MapArcItem {
 interface NetworkMap3DProps {
   nodes?: TopologyNode[];
   incidents?: Incident[];
+  /** 当前后端正在进行 RCA 推演（status=running）的事件 ID 集合 */
+  runningIncidentIds?: Set<string>;
   onSelectNode?: (node: TopologyNode) => void;
 }
 
@@ -181,6 +184,7 @@ type RawDeviceEntry = {
   rawNode?: TopologyNode;
   incidentCount?: number;
   relatedIncidents?: Incident[];
+  isDiagnosing?: boolean;
 };
 
 // 3D 空间经纬度映射
@@ -242,6 +246,7 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
       worldZ,
       incidentCount: item.incidentCount,
       relatedIncidents: item.relatedIncidents,
+      isDiagnosing: item.isDiagnosing,
     };
   });
 }
@@ -250,6 +255,8 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
 const COLOR_NORMAL = 0x00ff88;
 const COLOR_WARN = 0xfa8c16;
 const COLOR_ERROR = 0xff4d4f;
+const COLOR_DIAGNOSING = 0xb37feb; // 赛博 AI 智算高维紫
+const COLOR_DIAGNOSING_CYAN = 0x00f0ff; // 电光青蓝配合
 
 // 文字 Sprite 纹理缓存
 const textTextureCache = new Map<string, THREE.CanvasTexture>();
@@ -258,9 +265,10 @@ function createTextTexture(
   text: string,
   color: string,
   incidentCount: number = 0,
-  badgeBgColor: string = '#fa8c16'
+  badgeBgColor: string = '#fa8c16',
+  isDiagnosing: boolean = false
 ): THREE.CanvasTexture {
-  const key = `${text}_${color}_${incidentCount}_${badgeBgColor}`;
+  const key = `${text}_${color}_${incidentCount}_${badgeBgColor}_${isDiagnosing}`;
   if (textTextureCache.has(key)) return textTextureCache.get(key)!;
 
   const canvas = document.createElement('canvas');
@@ -271,23 +279,48 @@ function createTextTexture(
     ctx.clearRect(0, 0, 256, 72);
 
     // 1. 主名称底框
-    ctx.fillStyle = 'rgba(6, 15, 32, 0.86)';
+    ctx.fillStyle = isDiagnosing ? 'rgba(28, 12, 54, 0.94)' : 'rgba(6, 15, 32, 0.86)';
     ctx.roundRect(10, 14, 236, 48, 8);
     ctx.fill();
 
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = isDiagnosing ? '#b37feb' : color;
+    ctx.lineWidth = isDiagnosing ? 2.5 : 2;
     ctx.stroke();
 
     // 2. 设备名称文本
-    ctx.font = 'bold 21px "Inter", "PingFang SC", sans-serif';
+    ctx.font = 'bold 20px "Inter", "PingFang SC", sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 128, 38);
 
-    // 3. 右上角告警数量 Badge 胶囊/圆形
-    if (incidentCount > 0) {
+    // 3. 右上角徽标：诊断中显示专属 ⚡ AI 诊断中，否则显示普通告警 Badge
+    if (isDiagnosing) {
+      const bx = 188;
+      const by = 15;
+      const bw = 96;
+      const bh = 22;
+
+      ctx.save();
+      ctx.shadowColor = '#b37feb';
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = '#722ed1';
+      ctx.beginPath();
+      ctx.roundRect(bx - bw / 2, by - bh / 2, bw, bh, 11);
+      ctx.fill();
+
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.font = 'bold 11px "Inter", "PingFang SC", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('⚡ AI 诊断中', bx, by + 0.5);
+      ctx.restore();
+    } else if (incidentCount > 0) {
       const badgeText = incidentCount > 9 ? '9+' : String(incidentCount);
       const bx = 226;
       const by = 16;
@@ -324,7 +357,12 @@ function createTextTexture(
 
 // ==================== 主组件 (3D 科技倾斜立体沙盘) ====================
 
-export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incidents = [], onSelectNode }) => {
+export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
+  nodes = [],
+  incidents = [],
+  runningIncidentIds = new Set(),
+  onSelectNode,
+}) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onSelectNodeRef = useRef(onSelectNode);
   onSelectNodeRef.current = onSelectNode;
@@ -342,7 +380,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
   const isVisibleRef = useRef<boolean>(true);
   const animFrameRef = useRef<number>(0);
 
-  // 1. 归一化设备列表 (关联实时 Incidents，计算告警级别与 Badge 数量)
+  // 1. 归一化设备列表 (关联实时 Incidents，计算告警级别与 Badge 数量，以及 AI 诊断态)
   const mapDevices: MapDeviceItem[] = useMemo(() => {
     const deviceNodes = nodes.filter((n) => {
       const labels = (n._labels as string[]) || [];
@@ -359,11 +397,14 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
         const hasCritical = finalIncidents.some((x) => x.severity === 'critical' || x.severity === 'major');
         const st: 'normal' | 'warn' | 'error' = hasCritical || d.status === 'error' ? 'error' : (count > 0 || d.status === 'warn' ? 'warn' : 'normal');
 
+        const isDiagnosing = finalIncidents.some((inc) => runningIncidentIds.has(inc.id));
+
         return {
           ...d,
           status: st,
           incidentCount: count,
           relatedIncidents: finalIncidents,
+          isDiagnosing,
         };
       });
       return distributeAndSpreadNodes(defaultWithIncidents);
@@ -392,6 +433,8 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
         status = 'warn'; // 有事件或告警时显示黄色
       }
 
+      const isDiagnosing = matchedIncidents.some((inc) => runningIncidentIds.has(inc.id));
+
       return {
         name,
         uri,
@@ -403,11 +446,12 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
         rawNode: n,
         incidentCount: count,
         relatedIncidents: matchedIncidents,
+        isDiagnosing,
       };
     });
 
     return distributeAndSpreadNodes(rawList);
-  }, [nodes, incidents]);
+  }, [nodes, incidents, runningIncidentIds]);
 
   // 2. 提取 3D 高拱抛物线飞线 (支持物理链路与逻辑隧道双模)
   const mapArcs: MapArcItem[] = useMemo(() => {
@@ -713,6 +757,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
 
         deviceGroupRef.current.children.forEach((devObj) => {
           devObj.children.forEach((child) => {
+            // 1. 常规呼吸光环 (正常设备呼吸，告警设备急促)
             if ((child as any)._isHalo) {
               const isAbnormal = (child as any)._isAbnormal;
               const wave = isAbnormal ? fastWave : slowWave;
@@ -724,6 +769,27 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
               if (mat) {
                 const baseOp = (child as any)._baseOpacity || 0.45;
                 mat.opacity = baseOp * (0.4 + pulseRatio * 0.6);
+              }
+            }
+
+            // 2. 诊断中设备的同心雷达扫描脉冲波 (持续向外扩展并正弦衰减淡出)
+            if ((child as any)._isRadarPulse) {
+              const phase = (child as any)._radarPhase || 0;
+              const t = (tick * 0.032 + phase) % 1; // 周期性 0 ~ 1 扩散
+              const scale = 1.0 + t * 2.8; // 半径从 1.0 扩散至 3.8
+              const opRatio = Math.sin(t * Math.PI); // 正弦衰减两头淡出，中段最亮
+              child.scale.set(scale, 1, scale);
+              const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+              if (mat) {
+                mat.opacity = Math.max(0, opRatio * 0.85);
+              }
+            }
+
+            // 3. 诊断中垂直光柱的高能 AI 数据流吞吐呼吸
+            if ((child as any)._isDiagnosingPillar) {
+              const mat = (child as THREE.Mesh).material as THREE.MeshLambertMaterial;
+              if (mat) {
+                mat.emissiveIntensity = 0.55 + 0.35 * Math.sin(tick * 0.12);
               }
             }
           });
@@ -772,8 +838,21 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
     const sphereGeom = new THREE.SphereGeometry(0.65, 12, 12);
 
     mapDevices.forEach((dev) => {
-      const colorHex = dev.status === 'error' ? COLOR_ERROR : dev.status === 'warn' ? COLOR_WARN : COLOR_NORMAL;
-      const colorStr = dev.status === 'error' ? '#ff4d4f' : dev.status === 'warn' ? '#fa8c16' : '#00ff88';
+      const isDiagnosing = Boolean(dev.isDiagnosing);
+      const colorHex = isDiagnosing
+        ? COLOR_DIAGNOSING
+        : dev.status === 'error'
+        ? COLOR_ERROR
+        : dev.status === 'warn'
+        ? COLOR_WARN
+        : COLOR_NORMAL;
+      const colorStr = isDiagnosing
+        ? '#b37feb'
+        : dev.status === 'error'
+        ? '#ff4d4f'
+        : dev.status === 'warn'
+        ? '#fa8c16'
+        : '#00ff88';
 
       const devObj = new THREE.Group();
       devObj.position.set(dev.worldX, 1.05, dev.worldZ);
@@ -788,15 +867,18 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
       const pillarMat = new THREE.MeshLambertMaterial({
         color: colorHex,
         emissive: colorHex,
-        emissiveIntensity: 0.35,
+        emissiveIntensity: isDiagnosing ? 0.75 : 0.35,
         transparent: true,
-        opacity: 0.6,
+        opacity: isDiagnosing ? 0.85 : 0.6,
       });
       const pillarMesh = new THREE.Mesh(pillarGeom, pillarMat);
+      if (isDiagnosing) {
+        (pillarMesh as any)._isDiagnosingPillar = true;
+      }
       devObj.add(pillarMesh);
 
-      // 3. 顶部发光微球
-      const sphereMat = new THREE.MeshBasicMaterial({ color: colorHex });
+      // 3. 顶部发光微球 (诊断中为纯净璀璨高能白光)
+      const sphereMat = new THREE.MeshBasicMaterial({ color: isDiagnosing ? 0xffffff : colorHex });
       const sphereMesh = new THREE.Mesh(sphereGeom, sphereMat);
       sphereMesh.position.y = 5.5;
       devObj.add(sphereMesh);
@@ -805,7 +887,13 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
       const isAbnormal = dev.status === 'error' || dev.status === 'warn';
       const haloGeom = new THREE.RingGeometry(1.3, 1.75, 16);
       haloGeom.rotateX(-Math.PI / 2);
-      const baseOpacity = dev.status === 'error' ? 0.85 : dev.status === 'warn' ? 0.7 : 0.42;
+      const baseOpacity = isDiagnosing
+        ? 0.75
+        : dev.status === 'error'
+        ? 0.85
+        : dev.status === 'warn'
+        ? 0.7
+        : 0.42;
       const haloMat = new THREE.MeshBasicMaterial({
         color: colorHex,
         side: THREE.DoubleSide,
@@ -819,9 +907,34 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({ nodes = [], incident
       (haloMesh as any)._isAbnormal = isAbnormal;
       devObj.add(haloMesh);
 
-      // 5. 悬浮文字标签 Sprite (右上角带数字 Badge)
+      // 4.2 专属雷达声呐波纹脉冲环 (诊断中的设备拥有 2 道由内向外扩散的同心发光波)
+      if (isDiagnosing) {
+        for (let r = 0; r < 2; r++) {
+          const radarGeom = new THREE.RingGeometry(0.85, 1.35, 24);
+          radarGeom.rotateX(-Math.PI / 2);
+          const radarMat = new THREE.MeshBasicMaterial({
+            color: r === 0 ? COLOR_DIAGNOSING : COLOR_DIAGNOSING_CYAN,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.8,
+          });
+          const radarMesh = new THREE.Mesh(radarGeom, radarMat);
+          radarMesh.position.y = 0.03 + r * 0.01;
+          (radarMesh as any)._isRadarPulse = true;
+          (radarMesh as any)._radarPhase = r * 0.5; // 相位差交替扩散
+          devObj.add(radarMesh);
+        }
+      }
+
+      // 5. 悬浮文字标签 Sprite (右上角带数字 Badge 或 ⚡ AI 诊断中动态胶囊)
       const badgeBgColor = dev.status === 'error' ? '#ff4d4f' : '#fa8c16';
-      const texture = createTextTexture(dev.name, colorStr, dev.incidentCount || 0, badgeBgColor);
+      const texture = createTextTexture(
+        dev.name,
+        colorStr,
+        dev.incidentCount || 0,
+        badgeBgColor,
+        isDiagnosing
+      );
       const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
       const sprite = new THREE.Sprite(spriteMat);
       sprite.scale.set(10.5, 2.9, 1);
