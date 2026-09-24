@@ -252,6 +252,8 @@ export default function ScreenDashboard() {
                 nodes={filteredNodes}
                 incidents={incidents}
                 runningIncidentIds={effectiveRunningIds}
+                selectedNode={selectedNode}
+                isLogicalMode={activeBottomNav === 'logical'}
                 onSelectNode={handleSelectNode}
               />
 
@@ -437,6 +439,27 @@ export default function ScreenDashboard() {
                       </Tag>
                     </div>
                   </div>
+
+                  {/* 2.2 逻辑拓扑维度专属：业务通道提示 */}
+                  {activeBottomNav === 'logical' && (
+                    <div
+                      style={{
+                        background: 'rgba(114, 46, 209, 0.15)',
+                        border: '1px solid rgba(179, 127, 235, 0.35)',
+                        borderRadius: 6,
+                        padding: '6px 10px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <span style={{ color: '#d3adf7', fontWeight: 600 }}>✦ 逻辑业务通道 (Overlay)</span>
+                      <span style={{ color: '#00f0ff', fontSize: 11, fontFamily: 'monospace' }}>
+                        已在沙盘高亮直达隧道
+                      </span>
+                    </div>
+                  )}
 
                   {/* 3. 关联事件与智能排障靶向区 */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 }}>

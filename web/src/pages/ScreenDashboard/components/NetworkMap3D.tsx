@@ -31,6 +31,10 @@ interface MapArcItem {
   status: 'normal' | 'warn' | 'error';
   fromDevId: string;
   toDevId: string;
+  fromDevName?: string;
+  toDevName?: string;
+  fromDevUri?: string;
+  toDevUri?: string;
   curve: THREE.QuadraticBezierCurve3;
   isTunnel?: boolean;
   tunnelName?: string;
@@ -41,6 +45,10 @@ interface NetworkMap3DProps {
   incidents?: Incident[];
   /** 当前后端正在进行 RCA 推演（status=running）的事件 ID 集合 */
   runningIncidentIds?: Set<string>;
+  /** 当前选中的设备节点（用于路径聚焦） */
+  selectedNode?: TopologyNode | null;
+  /** 是否处于逻辑拓扑模式 */
+  isLogicalMode?: boolean;
   onSelectNode?: (node: TopologyNode) => void;
 }
 
@@ -361,6 +369,8 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
   nodes = [],
   incidents = [],
   runningIncidentIds = new Set(),
+  selectedNode = null,
+  isLogicalMode = false,
   onSelectNode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -533,6 +543,10 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
           status: isDown ? 'error' : 'normal',
           fromDevId: srcDev.id,
           toDevId: dstDev.id,
+          fromDevName: srcDev.name,
+          toDevName: dstDev.name,
+          fromDevUri: srcDev.uri,
+          toDevUri: dstDev.uri,
           curve,
           isTunnel,
           tunnelName: String(l.tunnel_name || l.name || l.tunnel_id || ''),
@@ -563,6 +577,10 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
           status: hasErr ? 'error' : 'normal',
           fromDevId: d1.id,
           toDevId: d2.id,
+          fromDevName: d1.name,
+          toDevName: d2.name,
+          fromDevUri: d1.uri,
+          toDevUri: d2.uri,
           curve,
           isTunnel: isLogicalMode,
           tunnelName: isLogicalMode ? `SRv6-Policy-Tunnel-${i + 1}` : undefined,
@@ -571,7 +589,44 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     }
 
     return arcs.slice(0, 24);
-  }, [nodes, mapDevices]);
+  }, [nodes, mapDevices, isLogicalMode]);
+
+  // 2.2 计算当前选中设备直连的飞线（隧道/链路）与对端设备集合
+  const { relatedArcs, peerDeviceNames } = useMemo(() => {
+    if (!selectedNode) {
+      return { relatedArcs: [] as MapArcItem[], peerDeviceNames: new Set<string>() };
+    }
+    const targetName = String(selectedNode.name || selectedNode.hostname || '').toUpperCase().trim();
+    const targetUri = String(selectedNode.uri || '').toUpperCase().trim();
+    const targetId = String(selectedNode.id || '').toUpperCase().trim();
+
+    const matches = (id?: string, name?: string, uri?: string) => {
+      const uId = String(id || '').toUpperCase().trim();
+      const uName = String(name || '').toUpperCase().trim();
+      const uUri = String(uri || '').toUpperCase().trim();
+
+      if (targetName && (uName === targetName || uName.includes(targetName) || targetName.includes(uName))) return true;
+      if (targetUri && (uUri === targetUri || uUri.includes(targetUri) || targetUri.includes(uUri))) return true;
+      if (targetId && (uId === targetId || uId.includes(targetId) || targetId.includes(uId))) return true;
+      return false;
+    };
+
+    const related: MapArcItem[] = [];
+    const peers = new Set<string>();
+
+    mapArcs.forEach((arc) => {
+      const srcMatch = matches(arc.fromDevId, arc.fromDevName, arc.fromDevUri);
+      const dstMatch = matches(arc.toDevId, arc.toDevName, arc.toDevUri);
+
+      if (srcMatch || dstMatch) {
+        related.push(arc);
+        if (srcMatch && arc.toDevName) peers.add(arc.toDevName.toUpperCase());
+        if (dstMatch && arc.fromDevName) peers.add(arc.fromDevName.toUpperCase());
+      }
+    });
+
+    return { relatedArcs: related, peerDeviceNames: peers };
+  }, [selectedNode, mapArcs]);
 
   // 3. 初始化 Three.js 场景与渲染器
   useEffect(() => {
@@ -738,30 +793,34 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         controlsRef.current.update();
       }
 
-      // 飞线流光彗星粒子
+      // 飞线流光彗星粒子 (聚焦关联飞线加速流动)
       if (cometGroupRef.current && cometGroupRef.current.children.length > 0) {
         cometGroupRef.current.children.forEach((child, idx) => {
           const arc = (child as any)._arcData as MapArcItem;
+          const speedMul = (child as any)._speedMultiplier || 1.0;
           if (arc && arc.curve) {
-            const t = (tick * 0.012 + idx * 0.16) % 1;
+            const t = (tick * 0.012 * speedMul + idx * 0.16) % 1;
             const pt = arc.curve.getPoint(t);
             child.position.copy(pt);
           }
         });
       }
 
-      // 全网设备底座全息呼吸脉冲光环 (正常设备平缓优雅，异常设备强烈警示)
+      // 全网设备底座全息呼吸脉冲光环 (正常设备平缓优雅，异常设备强烈警示，聚焦设备高频动态光环)
       if (deviceGroupRef.current) {
         const fastWave = Math.sin(tick * 0.08); // 快速脉冲 (异常设备)
         const slowWave = Math.sin(tick * 0.035); // 平缓优雅呼吸 (正常绿色设备)
+        const focusWave = Math.sin(tick * 0.1); // 聚焦设备高频动态脉冲
 
         deviceGroupRef.current.children.forEach((devObj) => {
           devObj.children.forEach((child) => {
-            // 1. 常规呼吸光环 (正常设备呼吸，告警设备急促)
+            // 1. 常规呼吸光环 (正常设备呼吸，告警设备急促，选中设备更具动感)
             if ((child as any)._isHalo) {
               const isAbnormal = (child as any)._isAbnormal;
-              const wave = isAbnormal ? fastWave : slowWave;
-              const scale = 1 + wave * (isAbnormal ? 0.22 : 0.12);
+              const isSelected = (child as any)._isSelected;
+              const isPeer = (child as any)._isPeer;
+              const wave = isSelected ? focusWave : isAbnormal ? fastWave : slowWave;
+              const scale = 1 + wave * (isSelected ? 0.32 : isPeer ? 0.24 : isAbnormal ? 0.22 : 0.12);
               const pulseRatio = 0.5 + 0.5 * wave;
 
               child.scale.set(scale, 1, scale);
@@ -820,7 +879,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     };
   }, []);
 
-  // 4. 当设备数据变更时构建 3D 光柱与节点
+  // 4. 当设备数据或选中状态变更时构建 3D 光柱与节点
   useEffect(() => {
     const devGroup = deviceGroupRef.current;
     if (!devGroup) return;
@@ -836,17 +895,31 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     pillarGeom.translate(0, 2.75, 0);
 
     const sphereGeom = new THREE.SphereGeometry(0.65, 12, 12);
+    const hasSelection = Boolean(selectedNode);
 
     mapDevices.forEach((dev) => {
       const isDiagnosing = Boolean(dev.isDiagnosing);
-      const colorHex = isDiagnosing
+      const devNameUpper = dev.name.toUpperCase().trim();
+      const devUriUpper = (dev.uri || '').toUpperCase().trim();
+
+      const isSelected = Boolean(
+        selectedNode &&
+          (dev.id === selectedNode.id ||
+            devNameUpper === String(selectedNode.name || selectedNode.hostname || '').toUpperCase().trim() ||
+            devUriUpper === String(selectedNode.uri || '').toUpperCase().trim())
+      );
+
+      const isPeer = Boolean(selectedNode && !isSelected && peerDeviceNames.has(devNameUpper));
+      const isDimmedDev = hasSelection && !isSelected && !isPeer;
+
+      let colorHex = isDiagnosing
         ? COLOR_DIAGNOSING
         : dev.status === 'error'
         ? COLOR_ERROR
         : dev.status === 'warn'
         ? COLOR_WARN
         : COLOR_NORMAL;
-      const colorStr = isDiagnosing
+      let colorStr = isDiagnosing
         ? '#b37feb'
         : dev.status === 'error'
         ? '#ff4d4f'
@@ -854,12 +927,26 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         ? '#fa8c16'
         : '#00ff88';
 
+      // 选中的主设备赋予电光青高亮，直连对端设备赋予亮流光紫
+      if (isSelected) {
+        colorHex = 0x00f0ff;
+        colorStr = '#00f0ff';
+      } else if (isPeer) {
+        colorHex = 0xd3adf7;
+        colorStr = '#d3adf7';
+      }
+
       const devObj = new THREE.Group();
       devObj.position.set(dev.worldX, 1.05, dev.worldZ);
       (devObj as any)._deviceData = dev;
 
       // 1. 底座发光环
-      const ringMat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: isDimmedDev ? 0.2 : 0.85,
+      });
       const ringMesh = new THREE.Mesh(ringGeom, ringMat);
       devObj.add(ringMesh);
 
@@ -867,9 +954,9 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
       const pillarMat = new THREE.MeshLambertMaterial({
         color: colorHex,
         emissive: colorHex,
-        emissiveIntensity: isDiagnosing ? 0.75 : 0.35,
+        emissiveIntensity: isSelected ? 0.95 : isPeer ? 0.7 : isDiagnosing ? 0.75 : 0.35,
         transparent: true,
-        opacity: isDiagnosing ? 0.85 : 0.6,
+        opacity: isDimmedDev ? 0.18 : isSelected ? 0.95 : isPeer ? 0.8 : isDiagnosing ? 0.85 : 0.6,
       });
       const pillarMesh = new THREE.Mesh(pillarGeom, pillarMat);
       if (isDiagnosing) {
@@ -877,17 +964,25 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
       }
       devObj.add(pillarMesh);
 
-      // 3. 顶部发光微球 (诊断中为纯净璀璨高能白光)
-      const sphereMat = new THREE.MeshBasicMaterial({ color: isDiagnosing ? 0xffffff : colorHex });
+      // 3. 顶部发光微球 (诊断中为高能白光，选中为亮白微球)
+      const sphereMat = new THREE.MeshBasicMaterial({
+        color: isSelected ? 0xffffff : isDiagnosing ? 0xffffff : colorHex,
+        transparent: true,
+        opacity: isDimmedDev ? 0.3 : 1.0,
+      });
       const sphereMesh = new THREE.Mesh(sphereGeom, sphereMat);
       sphereMesh.position.y = 5.5;
       devObj.add(sphereMesh);
 
-      // 4. 底座全息脉冲光环 (正常设备平缓呼吸，异常设备强烈波纹)
+      // 4. 底座全息脉冲光环 (正常呼吸 / 故障急促 / 聚焦主选与对端呼应)
       const isAbnormal = dev.status === 'error' || dev.status === 'warn';
       const haloGeom = new THREE.RingGeometry(1.3, 1.75, 16);
       haloGeom.rotateX(-Math.PI / 2);
-      const baseOpacity = isDiagnosing
+      const baseOpacity = isSelected
+        ? 0.95
+        : isPeer
+        ? 0.8
+        : isDiagnosing
         ? 0.75
         : dev.status === 'error'
         ? 0.85
@@ -898,16 +993,54 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         color: colorHex,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: baseOpacity,
+        opacity: isDimmedDev ? 0.15 : baseOpacity,
       });
       const haloMesh = new THREE.Mesh(haloGeom, haloMat);
-      haloMesh.position.y = 0.02; // 微抬高 0.02，避免与底座和地图地面发生 Z-fighting 撕裂
+      haloMesh.position.y = 0.02; // 微抬高 0.02，避免 Z-fighting
       (haloMesh as any)._isHalo = true;
-      (haloMesh as any)._baseOpacity = baseOpacity;
+      (haloMesh as any)._baseOpacity = isDimmedDev ? 0.15 : baseOpacity;
       (haloMesh as any)._isAbnormal = isAbnormal;
+      (haloMesh as any)._isSelected = isSelected;
+      (haloMesh as any)._isPeer = isPeer;
       devObj.add(haloMesh);
 
-      // 4.2 专属雷达声呐波纹脉冲环 (诊断中的设备拥有 2 道由内向外扩散的同心发光波)
+      // 4.1 选中设备专属高亮外环光圈
+      if (isSelected) {
+        const selectRingGeom = new THREE.RingGeometry(1.9, 2.4, 24);
+        selectRingGeom.rotateX(-Math.PI / 2);
+        const selectRingMat = new THREE.MeshBasicMaterial({
+          color: 0x00f0ff,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const selectRingMesh = new THREE.Mesh(selectRingGeom, selectRingMat);
+        selectRingMesh.position.y = 0.03;
+        (selectRingMesh as any)._isHalo = true;
+        (selectRingMesh as any)._baseOpacity = 0.85;
+        (selectRingMesh as any)._isSelected = true;
+        devObj.add(selectRingMesh);
+      }
+
+      // 4.2 对端设备专属关联紫色呼应光圈
+      if (isPeer) {
+        const peerRingGeom = new THREE.RingGeometry(1.8, 2.2, 24);
+        peerRingGeom.rotateX(-Math.PI / 2);
+        const peerRingMat = new THREE.MeshBasicMaterial({
+          color: 0xb37feb,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.75,
+        });
+        const peerRingMesh = new THREE.Mesh(peerRingGeom, peerRingMat);
+        peerRingMesh.position.y = 0.03;
+        (peerRingMesh as any)._isHalo = true;
+        (peerRingMesh as any)._baseOpacity = 0.75;
+        (peerRingMesh as any)._isPeer = true;
+        devObj.add(peerRingMesh);
+      }
+
+      // 4.3 专属雷达声呐波纹脉冲环 (诊断中的设备拥有 2 道由内向外扩散的同心发光波)
       if (isDiagnosing) {
         for (let r = 0; r < 2; r++) {
           const radarGeom = new THREE.RingGeometry(0.85, 1.35, 24);
@@ -921,31 +1054,36 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
           const radarMesh = new THREE.Mesh(radarGeom, radarMat);
           radarMesh.position.y = 0.03 + r * 0.01;
           (radarMesh as any)._isRadarPulse = true;
-          (radarMesh as any)._radarPhase = r * 0.5; // 相位差交替扩散
+          (radarMesh as any)._radarPhase = r * 0.5;
           devObj.add(radarMesh);
         }
       }
 
-      // 5. 悬浮文字标签 Sprite (右上角带数字 Badge 或 ⚡ AI 诊断中动态胶囊)
+      // 5. 悬浮文字标签 Sprite
       const badgeBgColor = dev.status === 'error' ? '#ff4d4f' : '#fa8c16';
+      const labelText = isSelected ? `★ ${dev.name}` : isPeer ? `⚡ ${dev.name}` : dev.name;
       const texture = createTextTexture(
-        dev.name,
+        labelText,
         colorStr,
         dev.incidentCount || 0,
         badgeBgColor,
         isDiagnosing
       );
-      const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+      const spriteMat = new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        opacity: isDimmedDev ? 0.35 : 1.0,
+      });
       const sprite = new THREE.Sprite(spriteMat);
-      sprite.scale.set(10.5, 2.9, 1);
-      sprite.position.set(0, 7.3, 0);
+      sprite.scale.set(isSelected ? 11.5 : 10.5, isSelected ? 3.2 : 2.9, 1);
+      sprite.position.set(0, isSelected ? 7.6 : 7.3, 0);
       devObj.add(sprite);
 
       devGroup.add(devObj);
     });
-  }, [mapDevices]);
+  }, [mapDevices, selectedNode, peerDeviceNames]);
 
-  // 5. 当链路数据变更时构建 3D 空间抛物线
+  // 5. 当链路数据或选中设备变更时构建 3D 空间抛物线
   useEffect(() => {
     const aGroup = arcGroupRef.current;
     const cGroup = cometGroupRef.current;
@@ -954,13 +1092,28 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     while (aGroup.children.length > 0) aGroup.remove(aGroup.children[0]);
     while (cGroup.children.length > 0) cGroup.remove(cGroup.children[0]);
 
-    const cometGeom = new THREE.SphereGeometry(0.55, 8, 8);
+    const hasSelection = Boolean(selectedNode);
+    const relatedArcIdSet = new Set(relatedArcs.map((a) => a.id));
 
     mapArcs.forEach((arc) => {
       const isError = arc.status === 'error';
       const isTunnel = Boolean(arc.isTunnel);
-      // 物理链路为科技青蓝，逻辑隧道为梦幻高维流光紫 (0xb37feb)
-      const colorHex = isError ? COLOR_ERROR : isTunnel ? 0xb37feb : COLOR_NORMAL;
+      const isRelated = !hasSelection || relatedArcIdSet.has(arc.id);
+      const isDimmed = hasSelection && !isRelated;
+
+      // 关联隧道采用更鲜艳的极光白紫 (0xd3adf7)，非关联隧道弱化
+      let colorHex = isError ? COLOR_ERROR : isTunnel ? 0xb37feb : COLOR_NORMAL;
+      if (hasSelection && isRelated) {
+        colorHex = isTunnel ? 0xd3adf7 : 0x00f0ff;
+      }
+
+      // 透明度阶梯：非关联弱化至 0.06，聚焦关联提升至 0.95，普通态 0.4~0.65
+      let opacity = isError ? 0.75 : isTunnel ? 0.65 : 0.4;
+      if (isDimmed) {
+        opacity = 0.06;
+      } else if (hasSelection && isRelated) {
+        opacity = isTunnel ? 0.95 : 0.85;
+      }
 
       // 1. 三维空间高拱底线
       const points = arc.curve.getPoints(40);
@@ -968,21 +1121,31 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
       const lineMat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: isError ? 0.75 : isTunnel ? 0.65 : 0.4,
-        linewidth: isTunnel ? 2 : 1,
+        opacity,
+        linewidth: hasSelection && isRelated ? (isTunnel ? 3 : 2) : isTunnel ? 2 : 1,
       });
       const line = new THREE.Line(lineGeom, lineMat);
       aGroup.add(line);
 
-      // 2. 沿抛物线飞驰的流光彗星粒子
-      const cometMat = new THREE.MeshBasicMaterial({
-        color: isError ? 0xff4d4f : isTunnel ? 0xd3adf7 : 0x00f0ff,
-      });
-      const comet = new THREE.Mesh(cometGeom, cometMat);
-      (comet as any)._arcData = arc;
-      cGroup.add(comet);
+      // 2. 沿抛物线飞驰的流光彗星粒子（非关联弱化飞线隐藏彗星，消除视觉噪音）
+      if (!isDimmed) {
+        const cometRadius = hasSelection && isRelated ? (isTunnel ? 0.8 : 0.65) : 0.55;
+        const cometGeom = new THREE.SphereGeometry(cometRadius, 8, 8);
+        const cometColor = isError
+          ? 0xff4d4f
+          : isTunnel
+          ? hasSelection && isRelated
+            ? 0xffffff
+            : 0xd3adf7
+          : 0x00f0ff;
+        const cometMat = new THREE.MeshBasicMaterial({ color: cometColor });
+        const comet = new THREE.Mesh(cometGeom, cometMat);
+        (comet as any)._arcData = arc;
+        (comet as any)._speedMultiplier = hasSelection && isRelated ? 1.6 : 1.0;
+        cGroup.add(comet);
+      }
     });
-  }, [mapArcs]);
+  }, [mapArcs, selectedNode, relatedArcs]);
 
   // 6. 射线拾取交互
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
@@ -1096,6 +1259,84 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
       onMouseMove={handlePointerMove}
       onClick={handleClick}
     >
+      {/* 顶部中央：路径/隧道聚焦提示胶囊 */}
+      {selectedNode && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 14,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 35,
+            background: 'rgba(8, 16, 36, 0.92)',
+            border: isLogicalMode
+              ? '1px solid rgba(179, 127, 235, 0.75)'
+              : '1px solid rgba(0, 240, 255, 0.6)',
+            boxShadow: isLogicalMode
+              ? '0 6px 24px rgba(0, 0, 0, 0.75), 0 0 16px rgba(179, 127, 235, 0.35)'
+              : '0 6px 24px rgba(0, 0, 0, 0.75), 0 0 16px rgba(0, 240, 255, 0.25)',
+            borderRadius: 20,
+            padding: '5px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 12,
+            backdropFilter: 'blur(10px)',
+            pointerEvents: 'auto',
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-block',
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background: isLogicalMode ? '#b37feb' : '#00f0ff',
+              boxShadow: isLogicalMode ? '0 0 8px #b37feb' : '0 0 8px #00f0ff',
+            }}
+          />
+          <span style={{ color: isLogicalMode ? '#d3adf7' : '#00f0ff', fontWeight: 700 }}>
+            {isLogicalMode ? '逻辑隧道聚焦' : '链路路径聚焦'}:
+          </span>
+          <span style={{ color: '#ffffff', fontFamily: 'monospace', fontWeight: 700 }}>
+            {selectedNode.name || selectedNode.hostname || selectedNode.id}
+          </span>
+          <span style={{ color: 'rgba(210, 235, 255, 0.8)' }}>
+            {relatedArcs.length > 0 ? (
+              <>
+                已高亮 <b style={{ color: isLogicalMode ? '#d3adf7' : '#00ff88' }}>{relatedArcs.length}</b> 条{isLogicalMode ? '逻辑隧道' : '链路'}
+                {peerDeviceNames.size > 0 && (
+                  <>（直连 <b style={{ color: '#00f0ff' }}>{peerDeviceNames.size}</b> 台对端设备）</>
+                )}
+              </>
+            ) : (
+              <>暂无直连{isLogicalMode ? '隧道' : '链路'}</>
+            )}
+          </span>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectNodeRef.current?.(null as any);
+            }}
+            style={{
+              marginLeft: 4,
+              background: 'rgba(255, 255, 255, 0.12)',
+              border: '1px solid rgba(255, 255, 255, 0.25)',
+              borderRadius: 10,
+              color: 'rgba(255, 255, 255, 0.85)',
+              cursor: 'pointer',
+              fontSize: 10.5,
+              padding: '2px 8px',
+              lineHeight: '16px',
+              transition: 'all 0.2s',
+            }}
+            title="退出聚焦模式"
+          >
+            ✕ 退出聚焦
+          </button>
+        </div>
+      )}
+
       {/* 右上角 3D 视角控制栏 */}
       <div
         style={{
