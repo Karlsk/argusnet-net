@@ -463,7 +463,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     return distributeAndSpreadNodes(rawList);
   }, [nodes, incidents, runningIncidentIds]);
 
-  // 2. 提取 3D 高拱抛物线飞线 (支持物理链路与逻辑隧道双模)
+  // 2. 提取 3D 高拱抛物线飞线 (支持物理链路与逻辑隧道严格双模隔离 + 双向多重边分轨偏移)
   const mapArcs: MapArcItem[] = useMemo(() => {
     const devMap = new Map<string, MapDeviceItem>();
     mapDevices.forEach((d) => {
@@ -472,32 +472,44 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
       devMap.set(d.id, d);
     });
 
-    const isLogicalMode = nodes.some((n) => {
-      const labels = (n._labels as string[]) || [];
-      const uri = (n.uri as string) || '';
-      return labels.includes('Tunnel') || labels.includes('VPN') || uri.startsWith('tunnel:') || uri.startsWith('vpn:');
-    });
-
-    // 筛选出所有物理链路 Link 与逻辑隧道 Tunnel
+    // 严格按当前拓扑维度 (isLogicalMode) 分离提取链路与逻辑隧道
     const lineNodes = nodes.filter((n) => {
       const labels = (n._labels as string[]) || [];
       const uri = (n.uri as string) || '';
-      return (
-        labels.includes('Link') ||
-        uri.startsWith('link:') ||
+      const isTunnelNode =
         labels.includes('Tunnel') ||
+        labels.includes('VPN') ||
         uri.startsWith('tunnel:') ||
-        Boolean(n.tunnel_id)
-      );
+        uri.startsWith('vpn:') ||
+        Boolean(n.tunnel_id || n.tunnel_name);
+
+      if (isLogicalMode) {
+        return isTunnelNode;
+      } else {
+        // 物理拓扑模式：排除纯逻辑隧道，只保留物理链路
+        return !isTunnelNode && (labels.includes('Link') || uri.startsWith('link:') || Boolean(n.src_device || n.source_node || n.from));
+      }
     });
 
-    const arcs: MapArcItem[] = [];
+    type PendingRawArc = {
+      id: string;
+      status: 'normal' | 'warn' | 'error';
+      srcDev: MapDeviceItem;
+      dstDev: MapDeviceItem;
+      isTunnel: boolean;
+      tunnelName?: string;
+      pairKey: string;
+    };
+
+    const pendingArcs: PendingRawArc[] = [];
 
     lineNodes.forEach((l, idx) => {
-      const isTunnel =
+      const isTunnel = Boolean(
+        isLogicalMode ||
         ((l._labels as string[]) || []).includes('Tunnel') ||
         ((l.uri as string) || '').startsWith('tunnel:') ||
-        Boolean(l.tunnel_id || l.tunnel_name);
+        Boolean(l.tunnel_id || l.tunnel_name)
+      );
 
       const srcName = String(
         l.src_device || l.source_node || l.from || l.source || l.ingress_node || ''
@@ -513,49 +525,33 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         devMap.get(`device:${cleanSrc}`) ||
         devMap.get(cleanSrc) ||
         Array.from(devMap.values()).find(
-          (d) => d.name.toUpperCase() === cleanSrc || d.name.toUpperCase().includes(cleanSrc)
+          (d) => d.name.toUpperCase() === cleanSrc || d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanSrc
         );
       const dstDev =
         devMap.get(`device:${cleanDst}`) ||
         devMap.get(cleanDst) ||
         Array.from(devMap.values()).find(
-          (d) => d.name.toUpperCase() === cleanDst || d.name.toUpperCase().includes(cleanDst)
+          (d) => d.name.toUpperCase() === cleanDst || d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanDst
         );
 
       if (srcDev && dstDev && srcDev.uri !== dstDev.uri) {
         const isDown = String(l.status).toLowerCase() === 'down';
-        const p1 = new THREE.Vector3(srcDev.worldX, 1.2, srcDev.worldZ);
-        const p2 = new THREE.Vector3(dstDev.worldX, 1.2, dstDev.worldZ);
+        const pairKey = [srcDev.id, dstDev.id].sort().join('---');
 
-        const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
-        // 逻辑隧道 (Tunnel) 拱起更高，代表高维 Overlay 跨域业务通道
-        const archHeight = isTunnel ? Math.min(dist * 0.58, 28) : Math.min(dist * 0.42, 22);
-        const midPoint = new THREE.Vector3(
-          (p1.x + p2.x) / 2,
-          1.2 + archHeight,
-          (p1.z + p2.z) / 2
-        );
-
-        const curve = new THREE.QuadraticBezierCurve3(p1, midPoint, p2);
-
-        arcs.push({
+        pendingArcs.push({
           id: (l.uri as string) || `arc-${idx}`,
           status: isDown ? 'error' : 'normal',
-          fromDevId: srcDev.id,
-          toDevId: dstDev.id,
-          fromDevName: srcDev.name,
-          toDevName: dstDev.name,
-          fromDevUri: srcDev.uri,
-          toDevUri: dstDev.uri,
-          curve,
+          srcDev,
+          dstDev,
           isTunnel,
           tunnelName: String(l.tunnel_name || l.name || l.tunnel_id || ''),
+          pairKey,
         });
       }
     });
 
     // 优雅保底飞线：当拓扑未提供成对连接时生成符合维度的保底飞线
-    if (arcs.length === 0 && mapDevices.length > 1) {
+    if (pendingArcs.length === 0 && mapDevices.length > 1) {
       const maxCount = isLogicalMode ? Math.min(mapDevices.length, 8) : Math.min(mapDevices.length, 12);
       for (let i = 0; i < maxCount; i++) {
         const d1 = mapDevices[i];
@@ -565,49 +561,131 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         if (d1.id === d2.id) continue;
 
         const hasErr = d1.status === 'error' || d2.status === 'error';
-        const p1 = new THREE.Vector3(d1.worldX, 1.2, d1.worldZ);
-        const p2 = new THREE.Vector3(d2.worldX, 1.2, d2.worldZ);
-        const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
-        const archHeight = isLogicalMode ? Math.min(dist * 0.55, 26) : Math.min(dist * 0.42, 20);
-        const midPoint = new THREE.Vector3((p1.x + p2.x) / 2, 1.2 + archHeight, (p1.z + p2.z) / 2);
-        const curve = new THREE.QuadraticBezierCurve3(p1, midPoint, p2);
+        const pairKey = [d1.id, d2.id].sort().join('---');
 
-        arcs.push({
+        pendingArcs.push({
           id: `arc-auto-${isLogicalMode ? 'tunnel' : 'link'}-${i}`,
           status: hasErr ? 'error' : 'normal',
-          fromDevId: d1.id,
-          toDevId: d2.id,
-          fromDevName: d1.name,
-          toDevName: d2.name,
-          fromDevUri: d1.uri,
-          toDevUri: d2.uri,
-          curve,
+          srcDev: d1,
+          dstDev: d2,
           isTunnel: isLogicalMode,
           tunnelName: isLogicalMode ? `SRv6-Policy-Tunnel-${i + 1}` : undefined,
+          pairKey,
         });
       }
     }
 
-    return arcs.slice(0, 24);
-  }, [nodes, mapDevices, isLogicalMode]);
+    // 按无向设备对 pairKey 进行分组，为同一对设备间的双向/多重链路计算空间分轨偏移
+    const pairGroups = new Map<string, PendingRawArc[]>();
+    pendingArcs.forEach((item) => {
+      const list = pairGroups.get(item.pairKey) || [];
+      list.push(item);
+      pairGroups.set(item.pairKey, list);
+    });
 
-  // 2.2 计算当前选中设备直连的飞线（隧道/链路）与对端设备集合
+    const arcs: MapArcItem[] = [];
+
+    pairGroups.forEach((groupItems) => {
+      const totalInPair = groupItems.length;
+
+      groupItems.forEach((item, idxInPair) => {
+        const p1 = new THREE.Vector3(item.srcDev.worldX, 1.2, item.srcDev.worldZ);
+        const p2 = new THREE.Vector3(item.dstDev.worldX, 1.2, item.dstDev.worldZ);
+
+        const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+        // 基础拱高 (逻辑隧道 Overlay 业务通道拱起更高)
+        const baseArchHeight = item.isTunnel ? Math.min(dist * 0.58, 28) : Math.min(dist * 0.42, 22);
+
+        // 计算从 p1 到 p2 在 XZ 地平面上的垂直法线方向，用于分轨微侧移
+        const dx = p2.x - p1.x;
+        const dz = p2.z - p1.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len;
+        const nz = dx / len;
+
+        let lateralOffset = 0;
+        let heightOffset = 0;
+
+        if (totalInPair === 2) {
+          // 双向对称车道分轨（左/右分道 + 错落高度），彻底避免完全几何重合
+          const laneSpread = Math.min(dist * 0.08 + 1.2, 3.2);
+          lateralOffset = (idxInPair === 0 ? 1 : -1) * laneSpread;
+          heightOffset = idxInPair === 0 ? 1.5 : -1.0;
+        } else if (totalInPair > 2) {
+          // 3 条及以上多重平行链路 (LAG 聚合口 / 多条 Policy 隧道)，像彩虹桥般展开
+          const offsetIndex = idxInPair - (totalInPair - 1) / 2;
+          const laneSpread = Math.min(dist * 0.06 + 0.9, 2.4);
+          lateralOffset = offsetIndex * laneSpread;
+          heightOffset = offsetIndex * 1.8;
+        }
+
+        const midPoint = new THREE.Vector3(
+          (p1.x + p2.x) / 2 + nx * lateralOffset,
+          1.2 + baseArchHeight + heightOffset,
+          (p1.z + p2.z) / 2 + nz * lateralOffset
+        );
+
+        const curve = new THREE.QuadraticBezierCurve3(p1, midPoint, p2);
+
+        arcs.push({
+          id: item.id,
+          status: item.status,
+          fromDevId: item.srcDev.id,
+          toDevId: item.dstDev.id,
+          fromDevName: item.srcDev.name,
+          toDevName: item.dstDev.name,
+          fromDevUri: item.srcDev.uri,
+          toDevUri: item.dstDev.uri,
+          curve,
+          isTunnel: item.isTunnel,
+          tunnelName: item.tunnelName,
+        });
+      });
+    });
+
+    // 如果当前有选中的焦点节点，优先保留与焦点节点直连的高亮链路，防止被截断
+    const selName = String(selectedNode?.name || selectedNode?.hostname || '').toUpperCase().trim();
+    const selUri = String(selectedNode?.uri || '').toUpperCase().trim();
+
+    arcs.sort((a, b) => {
+      const aHit =
+        (selName && (a.fromDevName?.toUpperCase() === selName || a.toDevName?.toUpperCase() === selName)) ||
+        (selUri && (a.fromDevUri?.toUpperCase() === selUri || a.toDevUri?.toUpperCase() === selUri));
+      const bHit =
+        (selName && (b.fromDevName?.toUpperCase() === selName || b.toDevName?.toUpperCase() === selName)) ||
+        (selUri && (b.fromDevUri?.toUpperCase() === selUri || b.toDevUri?.toUpperCase() === selUri));
+      if (aHit && !bHit) return -1;
+      if (!aHit && bHit) return 1;
+      return 0;
+    });
+
+    // 放宽限制至最多 64 条
+    return arcs.slice(0, 64);
+  }, [nodes, mapDevices, isLogicalMode, selectedNode]);
+
+  // 2.2 计算当前选中设备直连的飞线（隧道/链路）与对端设备集合 (精确匹配)
   const { relatedArcs, peerDeviceNames } = useMemo(() => {
     if (!selectedNode) {
       return { relatedArcs: [] as MapArcItem[], peerDeviceNames: new Set<string>() };
     }
-    const targetName = String(selectedNode.name || selectedNode.hostname || '').toUpperCase().trim();
-    const targetUri = String(selectedNode.uri || '').toUpperCase().trim();
-    const targetId = String(selectedNode.id || '').toUpperCase().trim();
+    const cleanStr = (s?: string) =>
+      String(s || '')
+        .toUpperCase()
+        .trim()
+        .replace(/^DEVICE:/, '');
+
+    const targetName = cleanStr(selectedNode.name || selectedNode.hostname);
+    const targetUri = cleanStr(selectedNode.uri);
+    const targetId = cleanStr(selectedNode.id);
 
     const matches = (id?: string, name?: string, uri?: string) => {
-      const uId = String(id || '').toUpperCase().trim();
-      const uName = String(name || '').toUpperCase().trim();
-      const uUri = String(uri || '').toUpperCase().trim();
+      const uId = cleanStr(id);
+      const uName = cleanStr(name);
+      const uUri = cleanStr(uri);
 
-      if (targetName && (uName === targetName || uName.includes(targetName) || targetName.includes(uName))) return true;
-      if (targetUri && (uUri === targetUri || uUri.includes(targetUri) || targetUri.includes(uUri))) return true;
-      if (targetId && (uId === targetId || uId.includes(targetId) || targetId.includes(uId))) return true;
+      if (targetId && (uId === targetId || uName === targetId || uUri === targetId)) return true;
+      if (targetUri && (uUri === targetUri || uName === targetUri || uId === targetUri)) return true;
+      if (targetName && (uName === targetName || uUri === targetName || uId === targetName)) return true;
       return false;
     };
 
@@ -1306,7 +1384,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
               <>
                 已高亮 <b style={{ color: isLogicalMode ? '#d3adf7' : '#00ff88' }}>{relatedArcs.length}</b> 条{isLogicalMode ? '逻辑隧道' : '链路'}
                 {peerDeviceNames.size > 0 && (
-                  <>（直连 <b style={{ color: '#00f0ff' }}>{peerDeviceNames.size}</b> 台对端设备）</>
+                  <>（直连 <b style={{ color: '#00f0ff' }}>{peerDeviceNames.size}</b> 台对端设备{relatedArcs.length > peerDeviceNames.size ? '，含双向/多路由分轨' : ''}）</>
                 )}
               </>
             ) : (
