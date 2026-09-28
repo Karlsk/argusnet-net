@@ -668,7 +668,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     if (!selectedNode) {
       return { relatedArcs: [] as MapArcItem[], peerDeviceNames: new Set<string>() };
     }
-    const cleanStr = (s?: string) =>
+    const cleanStr = (s?: unknown) =>
       String(s || '')
         .toUpperCase()
         .trim()
@@ -678,7 +678,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     const targetUri = cleanStr(selectedNode.uri);
     const targetId = cleanStr(selectedNode.id);
 
-    const matches = (id?: string, name?: string, uri?: string) => {
+    const matches = (id?: unknown, name?: unknown, uri?: unknown) => {
       const uId = cleanStr(id);
       const uName = cleanStr(name);
       const uUri = cleanStr(uri);
@@ -1377,7 +1377,7 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
             {isLogicalMode ? '逻辑隧道聚焦' : '链路路径聚焦'}:
           </span>
           <span style={{ color: '#ffffff', fontFamily: 'monospace', fontWeight: 700 }}>
-            {selectedNode.name || selectedNode.hostname || selectedNode.id}
+            {String(selectedNode.name || selectedNode.hostname || selectedNode.id || '')}
           </span>
           <span style={{ color: 'rgba(210, 235, 255, 0.8)' }}>
             {relatedArcs.length > 0 ? (
