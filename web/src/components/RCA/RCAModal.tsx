@@ -270,9 +270,11 @@ interface RCAModalProps {
   open: boolean;
   incident: Incident | null;
   onClose: () => void;
+  /** 当该事件正在进行/结束排查时触发状态变更回调 */
+  onAnalyzingChange?: (incidentId: string, analyzing: boolean) => void;
 }
 
-export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
+export default function RCAModal({ open, incident, onClose, onAnalyzingChange }: RCAModalProps) {
   const [nodes, setNodes] = useState<RCASOPNode[]>([]);
   const [result, setResult] = useState<RCAResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -355,6 +357,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
     setSelectedNodeId(null);
     setElapsedMs(0);
     setAnalyzing(true);
+    onAnalyzingChange?.(incident.id, true);
     // 启动秒表
     startTimeRef.current = Date.now();
     if (timerRef.current) clearInterval(timerRef.current);
@@ -372,6 +375,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         if (finalRes) {
           setResult(finalRes);
           setAnalyzing(false);
+          onAnalyzingChange?.(incident.id, false);
           // 停止秒表
           if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
           refreshHistoryList(incident.id);
@@ -416,6 +420,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         message.error(`RCA 分析发生异常：${errMsg}`);
       }
       setAnalyzing(false);
+      onAnalyzingChange?.(incident.id, false);
       if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
       refreshHistoryList(incident.id);
     });
@@ -458,6 +463,7 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
         completed_at: new Date().toISOString(),
       });
       setAnalyzing(false);
+      onAnalyzingChange?.(incident.id, false);
       if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
       await cancelRCAAnalysis(incident.id);
       message.warning('已成功中途中止当前排障分析');

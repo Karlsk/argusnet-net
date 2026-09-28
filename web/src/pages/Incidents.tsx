@@ -17,6 +17,7 @@ import {
   Input,
   DatePicker,
   Tooltip,
+  Alert as AntdAlert,
 } from 'antd';
 import {
   FireOutlined,
@@ -29,6 +30,9 @@ import {
   ClearOutlined,
   DeleteOutlined,
   FileSearchOutlined,
+  SyncOutlined,
+  ThunderboltOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {
@@ -86,6 +90,21 @@ export default function Incidents() {
   // RCA 模态窗状态
   const [rcaOpen, setRcaOpen] = useState(false);
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
+
+  // 记录当前全链路正在排查中的 Incident ID 集合
+  const [activeRCAIncidentIds, setActiveRCAIncidentIds] = useState<Set<string>>(new Set());
+
+  const handleAnalyzingChange = useCallback((incidentId: string, analyzing: boolean) => {
+    setActiveRCAIncidentIds((prev) => {
+      const next = new Set(prev);
+      if (analyzing) {
+        next.add(incidentId);
+      } else {
+        next.delete(incidentId);
+      }
+      return next;
+    });
+  }, []);
 
   // 当 URL 中的参数变动时同步定位并展开
   useEffect(() => {
@@ -174,12 +193,34 @@ export default function Incidents() {
         fetchIncidentStats().catch(() => null),
       ]);
 
-      setIncidents(pagedRes.items || []);
+      const items = pagedRes.items || [];
+      setIncidents(items);
       setTotal(pagedRes.total || 0);
       setPage(pagedRes.page || targetPage);
       setPageSize(pagedRes.page_size || targetPageSize);
       if (statsRes) {
         setStats(statsRes);
+      }
+
+      // 探查活跃事件是否有后台正在运行中的 RCA 排查任务 (status=running)
+      const openCandidates = items.filter((i) => i.status !== 'resolved');
+      if (openCandidates.length > 0) {
+        Promise.allSettled(
+          openCandidates.slice(0, 15).map((inc) => fetchRCAReportsList(inc.id).catch(() => []))
+        ).then((results) => {
+          setActiveRCAIncidentIds((prev) => {
+            const next = new Set(prev);
+            results.forEach((res, idx) => {
+              if (res.status === 'fulfilled') {
+                const isRunning = res.value.some((r) => r.status === 'running');
+                if (isRunning) {
+                  next.add(openCandidates[idx].id);
+                }
+              }
+            });
+            return next;
+          });
+        });
       }
     } catch (err: unknown) {
       message.error(`加载聚合事件失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -307,11 +348,30 @@ export default function Incidents() {
       key: 'title',
       render: (title: string, r: Incident) => {
         const isResolved = r.status === 'resolved';
+        const isAnalyzing = activeRCAIncidentIds.has(r.id) || r.status === 'analyzing';
         return (
           <div style={{ opacity: isResolved ? 0.75 : 1 }}>
-            <strong style={{ color: isResolved ? 'var(--text-secondary)' : 'var(--text-primary)', fontSize: 14 }}>
-              {title}
-            </strong>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <strong style={{ color: isResolved ? 'var(--text-secondary)' : 'var(--text-primary)', fontSize: 14 }}>
+                {title}
+              </strong>
+              {isAnalyzing && (
+                <Tag
+                  color="purple"
+                  icon={<SyncOutlined spin />}
+                  style={{
+                    borderRadius: 10,
+                    fontSize: 11,
+                    border: '1px solid rgba(146, 84, 222, 0.5)',
+                    background: 'rgba(114, 46, 209, 0.18)',
+                    color: '#d3adf7',
+                    fontWeight: 500,
+                  }}
+                >
+                  AI 正在排查
+                </Tag>
+              )}
+            </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
               ID: <Text copyable={{ text: r.id }} style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.id.substring(0, 12)}...</Text>
             </div>
@@ -375,17 +435,43 @@ export default function Incidents() {
       key: 'status_rca',
       width: 170,
       render: (_: any, r: Incident) => {
+        const isAnalyzing = activeRCAIncidentIds.has(r.id) || r.status === 'analyzing';
         const hasRCA = r.has_rca_report;
         const reportCount = r.rca_report_count || 0;
         return (
           <Space direction="vertical" size={4} style={{ display: 'flex' }}>
             <div>
-              {r.status === 'resolved' && <Tag color="default">RESOLVED</Tag>}
-              {r.status === 'analyzing' && <Tag color="processing">ANALYZING</Tag>}
-              {r.status !== 'resolved' && r.status !== 'analyzing' && <Tag color="error">OPEN</Tag>}
+              {isAnalyzing ? (
+                <Tag color="purple" icon={<SyncOutlined spin />} style={{ fontWeight: 600 }}>
+                  ANALYZING
+                </Tag>
+              ) : r.status === 'resolved' ? (
+                <Tag color="default">RESOLVED</Tag>
+              ) : (
+                <Tag color="error">OPEN</Tag>
+              )}
             </div>
             <div>
-              {hasRCA ? (
+              {isAnalyzing ? (
+                <Tooltip title="AI 专家系统正在分析遥测拓扑与链路指标，推导根本原因中... 点击直接查看推导进程">
+                  <Tag
+                    color="purple"
+                    icon={<LoadingOutlined />}
+                    style={{
+                      margin: 0,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      background: 'rgba(114, 46, 209, 0.2)',
+                      border: '1px solid #722ed1',
+                      color: '#d3adf7',
+                      fontWeight: 600,
+                    }}
+                    onClick={() => handleOpenRCA(r)}
+                  >
+                    AI 实时推导中
+                  </Tag>
+                </Tooltip>
+              ) : hasRCA ? (
                 <Tooltip title={`已完成根因分析推导，累计生成 ${reportCount} 个排障诊断版本`}>
                   <Tag
                     color="cyan"
@@ -437,10 +523,26 @@ export default function Incidents() {
       key: 'action',
       width: 190,
       render: (_: any, r: Incident) => {
+        const isAnalyzing = activeRCAIncidentIds.has(r.id) || r.status === 'analyzing';
         const hasRCA = r.has_rca_report;
         return (
           <Space size="small">
-            {hasRCA ? (
+            {isAnalyzing ? (
+              <Button
+                type="primary"
+                size="small"
+                icon={<SyncOutlined spin />}
+                onClick={() => handleOpenRCA(r)}
+                style={{
+                  background: 'linear-gradient(135deg, #722ed1 0%, #1677ff 100%)',
+                  borderColor: '#722ed1',
+                  boxShadow: '0 0 10px rgba(114, 46, 209, 0.5)',
+                  fontWeight: 600,
+                }}
+              >
+                排查中 (查看)
+              </Button>
+            ) : hasRCA ? (
               <Button
                 type="primary"
                 size="small"
@@ -765,6 +867,84 @@ export default function Incidents() {
             </div>
           </div>
 
+          {/* 排查中事件专属呼吸发光动画样式 */}
+          <style>{`
+            @keyframes rcaPulseGlow {
+              0% {
+                box-shadow: inset 4px 0 0 #722ed1, 0 0 0 rgba(114, 46, 209, 0);
+              }
+              50% {
+                box-shadow: inset 4px 0 0 #b37feb, 0 0 14px rgba(114, 46, 209, 0.45);
+              }
+              100% {
+                box-shadow: inset 4px 0 0 #722ed1, 0 0 0 rgba(114, 46, 209, 0);
+              }
+            }
+            .highlight-rca-analyzing-incident {
+              background: rgba(114, 46, 209, 0.08) !important;
+              animation: rcaPulseGlow 2.5s infinite ease-in-out;
+            }
+            .highlight-rca-analyzing-incident td {
+              background: transparent !important;
+            }
+            .highlight-rca-analyzing-incident:hover td {
+              background: rgba(114, 46, 209, 0.15) !important;
+            }
+          `}</style>
+
+          {/* 正在排障中事件全局感知提示横幅 */}
+          {activeRCAIncidentIds.size > 0 && (
+            <AntdAlert
+              style={{
+                marginBottom: 16,
+                background: 'rgba(114, 46, 209, 0.12)',
+                border: '1px solid rgba(146, 84, 222, 0.45)',
+                borderRadius: 8,
+              }}
+              message={
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                  <Space>
+                    <ThunderboltOutlined style={{ color: '#b37feb', fontSize: 16 }} />
+                    <span style={{ color: '#d3adf7', fontWeight: 600 }}>
+                      当前有 {activeRCAIncidentIds.size} 个运维事件正在执行 AI 根因推导 (RCA)
+                    </span>
+                  </Space>
+                  <Space wrap size={8}>
+                    {Array.from(activeRCAIncidentIds).map((id) => {
+                      const inc = incidents.find((i) => i.id === id);
+                      const displayTitle = inc ? (inc.title.length > 22 ? inc.title.substring(0, 22) + '...' : inc.title) : `${id.substring(0, 8)}...`;
+                      return (
+                        <Button
+                          key={id}
+                          size="small"
+                          icon={<SyncOutlined spin />}
+                          style={{
+                            borderColor: '#722ed1',
+                            color: '#d3adf7',
+                            background: 'rgba(114, 46, 209, 0.25)',
+                            fontSize: 12,
+                            fontWeight: 500,
+                          }}
+                          onClick={() => {
+                            if (inc) {
+                              handleOpenRCA(inc);
+                            } else {
+                              setSearchKeyword(id);
+                              loadData(1, pageSize, { keyword: id });
+                            }
+                          }}
+                        >
+                          {displayTitle} (查看推导)
+                        </Button>
+                      );
+                    })}
+                  </Space>
+                </div>
+              }
+              type="info"
+            />
+          )}
+
           <Table
             dataSource={incidents}
             columns={columns}
@@ -784,7 +964,12 @@ export default function Incidents() {
             size="middle"
             style={{ background: 'transparent' }}
             locale={{ emptyText: hasActiveFilters ? '未找到符合筛选条件的运维事件' : '暂无聚合运维事件' }}
-            rowClassName={(record) => (record.id === targetIncidentId ? 'highlight-target-incident' : '')}
+            rowClassName={(record) => {
+              const isAnalyzing = activeRCAIncidentIds.has(record.id) || record.status === 'analyzing';
+              if (isAnalyzing) return 'highlight-rca-analyzing-incident';
+              if (record.id === targetIncidentId) return 'highlight-target-incident';
+              return '';
+            }}
             expandable={{
               expandedRowKeys: expandedRowKeys,
               onExpandedRowsChange: (keys) => setExpandedRowKeys(keys as string[]),
@@ -871,6 +1056,7 @@ export default function Incidents() {
       <RCAModal
         open={rcaOpen}
         incident={selectedIncident}
+        onAnalyzingChange={handleAnalyzingChange}
         onClose={() => {
           setRcaOpen(false);
           setSelectedIncident(null);
