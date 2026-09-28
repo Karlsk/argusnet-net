@@ -21,6 +21,7 @@ import {
   type RCASOPNode,
   type RCAResult,
 } from '../../../api/alert';
+import { AIReasoningViewer } from '../../../components/RCA/AIReasoningViewer';
 
 interface RCADiagnosisModalProps {
   visible: boolean;
@@ -722,10 +723,11 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
                 <Tag style={{ marginLeft: 8, fontSize: 11 }}>{result.root_cause_type}</Tag>
               </div>
 
-              <div>
-                <span style={{ color: 'rgba(255, 255, 255, 0.5)' }}>结论描述: </span>
-                <span style={{ color: '#fff' }}>{result.description || result.title}</span>
-              </div>
+              <AIReasoningViewer
+                content={result.description || result.title}
+                theme="dark"
+                prefixLabel={<span style={{ color: 'rgba(255, 255, 255, 0.5)' }}>结论描述: </span>}
+              />
 
               {result.mitigation_action && (
                 <div

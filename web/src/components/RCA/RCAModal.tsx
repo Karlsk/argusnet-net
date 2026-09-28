@@ -45,6 +45,7 @@ import {
   type RCAReportSummary,
   type Severity,
 } from '../../api/alert';
+import { AIReasoningViewer } from './AIReasoningViewer';
 
 const { Text } = Typography;
 
@@ -1376,9 +1377,11 @@ export default function RCAModal({ open, incident, onClose }: RCAModalProps) {
                       {result.root_cause_type || 'Unknown'}
                     </Tag>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-                    {result.description}
-                  </div>
+                  <AIReasoningViewer
+                    content={result.description}
+                    theme="light"
+                    style={{ marginBottom: 6 }}
+                  />
                   <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>影响实体范围:</span>
                     {result.impact_scope?.map((uri) => (

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -459,17 +460,19 @@ func (c *HTTPClient) callRemoteXWRCA(
 			var res XWRCAResultPayload
 			_ = json.Unmarshal(dataBytes, &res)
 
-			conclusion := res.FinalConclusion
+			conclusion := CleanAIThinkingTags(res.FinalConclusion)
 			if conclusion == "" {
 				conclusion = "全流程排障完成"
 			}
 
 			slog.Info("xw-rca result received", "task_id", taskID, "conclusion_len", len(conclusion))
 
+			rootCauseType := ExtractDynamicRootCauseType(stepNodes, conclusion)
+
 			finalResult := &RCAResult{
 				IncidentID:       req.IncidentID,
 				RootCauseURI:     req.PrimaryURI,
-				RootCauseType:    "AIOps_Agent_Derivation",
+				RootCauseType:    rootCauseType,
 				Title:            fmt.Sprintf("[AIOps 根因分析] %s 诊断报告", req.PrimaryURI),
 				Description:      conclusion,
 				Confidence:       98,
@@ -613,10 +616,13 @@ func (c *HTTPClient) fetchAndCompleteTaskStatus(
 				conclusion = "全流程智能排障诊断完成，状态正常。"
 			}
 
+			conclusion = CleanAIThinkingTags(conclusion)
+			rootCauseType := ExtractDynamicRootCauseType(existingNodes, conclusion)
+
 			finalResult := &RCAResult{
 				IncidentID:       req.IncidentID,
 				RootCauseURI:     req.PrimaryURI,
-				RootCauseType:    "AIOps_Agent_Derivation",
+				RootCauseType:    rootCauseType,
 				Title:            fmt.Sprintf("[AIOps 根因分析] %s 诊断报告", req.PrimaryURI),
 				Description:      conclusion,
 				Confidence:       98,
@@ -807,4 +813,104 @@ func extractStepModelAndTool(step *XWRCAStepPayload, rawMap map[string]any) (str
 
 	return llmModel, mcpTool
 }
+
+var aiThinkingTagRegex = regexp.MustCompile(`(?is)<(?:think|thought|reasoning|reflection|scratchpad|inner_monologue|analysis)(?:\s+[^>]*)?>.*?(?:<\/(?:think|thought|reasoning|reflection|scratchpad|inner_monologue|analysis)>|$)`)
+var aiThinkingCodeBlockRegex = regexp.MustCompile(`(?is)` + "```" + `(?:think|thought|reasoning|reflection|scratchpad|inner_monologue|analysis)[\r\n]+.*?` + "```")
+
+// CleanAIThinkingTags 清洗大模型输出中的内部思考链标签（如 <think>...</think>、<thought>...</thought> 等）
+func CleanAIThinkingTags(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	text := aiThinkingTagRegex.ReplaceAllString(raw, "")
+	text = aiThinkingCodeBlockRegex.ReplaceAllString(text, "")
+	cleaned := strings.TrimSpace(text)
+	if cleaned == "" {
+		// 若剥离后正文为空，保底保留原文本，避免空报告
+		return strings.TrimSpace(raw)
+	}
+	return cleaned
+}
+
+// ExtractDynamicRootCauseType 从诊断节点与结论文本中动态推导精确的故障根因分类
+func ExtractDynamicRootCauseType(nodes []*RCASOPNode, conclusion string) string {
+	// 1. 优先从 triage_alert 节点提取 fault_type 或 runbook_id
+	for _, n := range nodes {
+		if n.Name == "triage_alert" && n.Details != nil {
+			if subProblems, ok := n.Details["sub_problems"].([]any); ok && len(subProblems) > 0 {
+				if first, ok := subProblems[0].(map[string]any); ok {
+					if ft, ok := first["fault_type"].(string); ok && strings.TrimSpace(ft) != "" {
+						return strings.TrimSpace(ft)
+					}
+					if rb, ok := first["runbook_id"].(string); ok && strings.TrimSpace(rb) != "" {
+						return formatRunbookToFaultType(rb)
+					}
+				}
+			}
+		}
+	}
+
+	// 2. 从执行过的子工作流 ID 中推导
+	for _, n := range nodes {
+		if n.SubWorkflowID != "" {
+			swId := strings.ToLower(n.SubWorkflowID)
+			if strings.Contains(swId, "bgp") {
+				return "BGP协议异常"
+			}
+			if strings.Contains(swId, "isis") || strings.Contains(swId, "is_is") {
+				return "ISIS协议异常"
+			}
+			if strings.Contains(swId, "ospf") {
+				return "OSPF协议异常"
+			}
+			if strings.Contains(swId, "optical") || strings.Contains(swId, "power") {
+				return "光模块衰耗超标"
+			}
+			if strings.Contains(swId, "crc") || strings.Contains(swId, "drop") {
+				return "接口CRC错包"
+			}
+		}
+	}
+
+	// 3. 依据最终结论文本关键字匹配
+	lowerConc := strings.ToLower(conclusion)
+	if strings.Contains(lowerConc, "bgp") {
+		return "BGP会话异常"
+	}
+	if strings.Contains(lowerConc, "isis") || strings.Contains(lowerConc, "is-is") {
+		return "ISIS邻居异常"
+	}
+	if strings.Contains(lowerConc, "ospf") {
+		return "OSPF邻居异常"
+	}
+	if strings.Contains(lowerConc, "crc") || strings.Contains(lowerConc, "错包") {
+		return "接口CRC丢包"
+	}
+	if strings.Contains(lowerConc, "光衰") || strings.Contains(lowerConc, "光模块") || strings.Contains(lowerConc, "optical") {
+		return "光模块衰耗超标"
+	}
+	if strings.Contains(lowerConc, "link") || strings.Contains(lowerConc, "链路") {
+		return "物理链路故障"
+	}
+
+	return "网络协议/链路异常"
+}
+
+func formatRunbookToFaultType(rb string) string {
+	lower := strings.ToLower(rb)
+	if strings.Contains(lower, "bgp") {
+		return "BGP协议异常"
+	}
+	if strings.Contains(lower, "isis") || strings.Contains(lower, "is_is") {
+		return "ISIS协议异常"
+	}
+	if strings.Contains(lower, "ospf") {
+		return "OSPF协议异常"
+	}
+	if strings.Contains(lower, "interface") || strings.Contains(lower, "port") {
+		return "接口链路故障"
+	}
+	return "网络协议/链路异常"
+}
+
 
