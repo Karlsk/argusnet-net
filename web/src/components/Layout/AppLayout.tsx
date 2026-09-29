@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Layout, Menu, Typography, Space, Button, Tooltip, Avatar, Dropdown, Tag } from 'antd';
+import { useState, useEffect, useCallback } from 'react';
+import { Layout, Menu, Typography, Space, Button, Tooltip, Avatar, Dropdown, Tag, Popover, Divider } from 'antd';
 import {
   DashboardOutlined,
   ApartmentOutlined,
@@ -20,6 +20,8 @@ import {
   KeyOutlined,
   TeamOutlined,
   FundProjectionScreenOutlined,
+  LoadingOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -116,6 +118,10 @@ export default function AppLayout() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [healthLatency, setHealthLatency] = useState<number | undefined>(undefined);
+  const [healthVersion, setHealthVersion] = useState<string>('v2.0.0');
+  const [lastCheckedTime, setLastCheckedTime] = useState<string>('');
+  const [isCheckingHealth, setIsCheckingHealth] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(getCachedUser());
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const { resolvedMode, toggleTheme } = useTheme();
@@ -126,15 +132,30 @@ export default function AppLayout() {
     });
   }, []);
 
-  useEffect(() => {
-    const poll = async () => {
-      const ok = await checkHealth();
-      setHealthy(ok);
-    };
-    poll();
-    const timer = setInterval(poll, 60000);
-    return () => clearInterval(timer);
+  const pollHealth = useCallback(async () => {
+    setIsCheckingHealth(true);
+    try {
+      const res = await checkHealth();
+      setHealthy(res.ok);
+      setHealthLatency(res.latency);
+      if (res.info?.version) {
+        setHealthVersion(res.info.version);
+      }
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const ss = String(now.getSeconds()).padStart(2, '0');
+      setLastCheckedTime(`${hh}:${mm}:${ss}`);
+    } finally {
+      setIsCheckingHealth(false);
+    }
   }, []);
+
+  useEffect(() => {
+    pollHealth();
+    const timer = setInterval(pollHealth, 60000);
+    return () => clearInterval(timer);
+  }, [pollHealth]);
 
   return (
     <Layout style={{ height: '100vh' }}>
@@ -197,14 +218,11 @@ export default function AppLayout() {
             padding: '0 24px',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
+            justifyContent: 'flex-end',
             height: 56,
             lineHeight: '56px',
           }}
         >
-          <Text style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
-            网络智能运维平台
-          </Text>
           <Space size={16}>
             {/* <Tooltip title="以深色大屏态势展示网络孪生拓扑与故障推演">
               <Button
@@ -229,18 +247,121 @@ export default function AppLayout() {
                 style={{ color: 'var(--text-secondary)', fontSize: 16 }}
               />
             </Tooltip>
-            <Space size={6}>
-              <span
-                className={`status-dot ${healthy === true ? 'online' : healthy === false ? 'offline' : ''}`}
-              />
-              <Text style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                {healthy === null
-                  ? '检测中...'
-                  : healthy
-                    ? '服务在线'
-                    : '服务离线'}
-              </Text>
-            </Space>
+            {/* 系统服务健康状态 (现代化 Popover 卡片式指示器) */}
+            <Popover
+              placement="bottomRight"
+              arrow
+              content={
+                <div style={{ width: 230, padding: '4px 0' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10,
+                      paddingBottom: 8,
+                      borderBottom: '1px solid var(--border-color)',
+                    }}
+                  >
+                    <Space size={6}>
+                      <span
+                        className={`status-dot ${healthy === true ? 'online' : healthy === false ? 'offline' : ''}`}
+                        style={{ margin: 0 }}
+                      />
+                      <Text strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                        {healthy === null
+                          ? '正在检测服务...'
+                          : healthy
+                            ? '系统运行正常'
+                            : '后端服务无法连接'}
+                      </Text>
+                    </Space>
+                    {isCheckingHealth && <LoadingOutlined style={{ fontSize: 12, color: 'var(--text-secondary)' }} />}
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: 'var(--text-secondary)' }}>API 网关</Text>
+                      <Tag
+                        color={healthy ? 'success' : healthy === false ? 'error' : 'default'}
+                        style={{ margin: 0, padding: '0 6px', fontSize: 11, borderRadius: 4 }}
+                      >
+                        {healthy === null ? '检测中' : healthy ? 'Connected' : 'Disconnected'}
+                      </Tag>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: 'var(--text-secondary)' }}>响应时延 (RTT)</Text>
+                      <Text style={{ fontFamily: 'monospace', fontWeight: 600, color: healthLatency && healthLatency < 100 ? '#52c41a' : 'var(--text-primary)' }}>
+                        {healthLatency !== undefined ? `${healthLatency} ms` : '-'}
+                      </Text>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: 'var(--text-secondary)' }}>核心引擎版本</Text>
+                      <Text code style={{ fontSize: 11, margin: 0 }}>
+                        {healthVersion}
+                      </Text>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginTop: 4,
+                        paddingTop: 8,
+                        borderTop: '1px dashed var(--border-color)',
+                      }}
+                    >
+                      <Text style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+                        检测于 {lastCheckedTime || '-'}
+                      </Text>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<ReloadOutlined style={{ fontSize: 11 }} />}
+                        loading={isCheckingHealth}
+                        style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          pollHealth();
+                        }}
+                      >
+                        刷新
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              }
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  background: healthy === false ? 'rgba(239, 68, 68, 0.12)' : 'rgba(255, 255, 255, 0.03)',
+                  border: healthy === false ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid transparent',
+                }}
+              >
+                <span
+                  className={`status-dot ${healthy === true ? 'online' : healthy === false ? 'offline' : ''}`}
+                  style={{ margin: 0 }}
+                />
+                {healthy === false && (
+                  <Text style={{ color: '#ff4d4f', fontSize: 12, fontWeight: 500 }}>服务离线</Text>
+                )}
+                {healthy === null && (
+                  <Text style={{ color: 'var(--text-secondary)', fontSize: 12 }}>检测中...</Text>
+                )}
+              </div>
+            </Popover>
+
+            <Divider type="vertical" style={{ height: 18, margin: '0 4px', borderColor: 'var(--border-color)' }} />
 
             {/* 用户身份与退出菜单 */}
             {currentUser && (

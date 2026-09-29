@@ -324,7 +324,7 @@ export default function AlertCorrelation() {
         <h1 className="page-title">
           <Space>
             <BranchesOutlined />
-            事件关联与收敛规则 (Keep Correlation Rules)
+            事件关联与收敛规则 
           </Space>
         </h1>
       </div>
