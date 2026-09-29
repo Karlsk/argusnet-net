@@ -34,6 +34,7 @@ interface RCADiagnosisModalProps {
 export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
   visible,
   incident,
+  mode = 'diagnose',
   onClose,
   onDiagnosingChange,
 }) => {
@@ -101,7 +102,8 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
 
   useEffect(() => {
     if (visible && incident) {
-      startAnalysis(false);
+      const force = mode === 'diagnose';
+      startAnalysis(force);
     } else {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
@@ -114,7 +116,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
       setResult(null);
       setErrorMsg(null);
     }
-  }, [visible, incident?.id]);
+  }, [visible, incident?.id, mode]);
 
   if (!incident) return null;
 

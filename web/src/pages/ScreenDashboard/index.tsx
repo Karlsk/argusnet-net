@@ -72,13 +72,23 @@ export default function ScreenDashboard() {
     setActiveBottomNav(key);
   };
 
-  // 发起流式 RCA 智能排障
+  // 发起流式 RCA 智能排障 或 查看正在执行中的推演进度
   const handleStartRCA = (incident: Incident) => {
     setSelectedIncidentForRCA(incident);
-    setRcaModalMode('diagnose');
+    // 关键判断：如果该事件已经在排障运行中（如事件中心已发起，或沙盘节点正在推演）
+    // 此时用户意图是“查看推演进度”，必须设为 'view' (force=false)，后端会自动附着到既有 Worker 续接进度，绝不重启！
+    // 只有在空闲状态下，才设为 'diagnose' (force=true) 启动全新排查推演。
+    const isAlreadyRunning = effectiveRunningIds.has(incident.id);
+    setRcaModalMode(isAlreadyRunning ? 'view' : 'diagnose');
     setRcaModalVisible(true);
-    // 乐观更新：立即展示雷达波效果，不等待 30秒轮询
-    setOptimisticRunningIds((prev) => { const next = new Set(Array.from(prev)); next.add(incident.id); return next; });
+    if (!isAlreadyRunning) {
+      // 乐观更新：立即展示雷达波效果，不等待 30秒轮询
+      setOptimisticRunningIds((prev) => {
+        const next = new Set(Array.from(prev));
+        next.add(incident.id);
+        return next;
+      });
+    }
   };
 
   // 查看已归档的 RCA 历史报告
@@ -119,30 +129,52 @@ export default function ScreenDashboard() {
   const selectedNodeIncidents = useMemo(() => {
     if (!selectedNode) return [];
     const name = String(selectedNode.name || selectedNode.id || '');
+    const rawName = String((selectedNode as any)?.rawName || '');
     const uri = String(selectedNode.uri || '');
-    return incidents.filter((inc) => isIncidentMatchesDevice(inc, name, uri));
+    return incidents
+      .filter(
+        (inc) =>
+          isIncidentMatchesDevice(inc, name, uri) ||
+          (rawName && isIncidentMatchesDevice(inc, rawName, uri))
+      )
+      .sort((a, b) => {
+        const ta = new Date(a.updated_at || a.created_at || 0).getTime();
+        const tb = new Date(b.updated_at || b.created_at || 0).getTime();
+        return tb - ta;
+      });
   }, [selectedNode, incidents]);
 
   // 当前选中设备是否正在处于 RCA 智能推演排障中
   const isSelectedNodeDiagnosing = useMemo(() => {
     if (!selectedNode || effectiveRunningIds.size === 0) return false;
     const name = String(selectedNode.name || selectedNode.id || '');
+    const rawName = String((selectedNode as any)?.rawName || '');
     const uri = String(selectedNode.uri || '');
     // 检查 selectedNode 对应的任意事件是否在 effectiveRunningIds 中
-    return selectedNodeIncidents.some((inc) => effectiveRunningIds.has(inc.id)) ||
-      incidents.some((inc) => effectiveRunningIds.has(inc.id) && isIncidentMatchesDevice(inc, name, uri));
+    return (
+      selectedNodeIncidents.some((inc) => effectiveRunningIds.has(inc.id)) ||
+      incidents.some(
+        (inc) =>
+          effectiveRunningIds.has(inc.id) &&
+          (isIncidentMatchesDevice(inc, name, uri) || (rawName && isIncidentMatchesDevice(inc, rawName, uri)))
+      )
+    );
   }, [selectedNode, effectiveRunningIds, selectedNodeIncidents, incidents]);
 
   // 当前选中设备对应的正在运行的 RCA 事件（用于“查看进度”按钮的跳转）
   const activeDiagnosingIncidentForNode = useMemo(() => {
     if (!isSelectedNodeDiagnosing) return null;
-    return selectedNodeIncidents.find((inc) => effectiveRunningIds.has(inc.id)) ||
+    return (
+      selectedNodeIncidents.find((inc) => effectiveRunningIds.has(inc.id)) ||
       incidents.find((inc) => {
         if (!effectiveRunningIds.has(inc.id)) return false;
         const name = String(selectedNode?.name || selectedNode?.id || '');
+        const rawName = String((selectedNode as any)?.rawName || '');
         const uri = String(selectedNode?.uri || '');
-        return isIncidentMatchesDevice(inc, name, uri);
-      }) || null;
+        return isIncidentMatchesDevice(inc, name, uri) || (rawName && isIncidentMatchesDevice(inc, rawName, uri));
+      }) ||
+      null
+    );
   }, [isSelectedNodeDiagnosing, selectedNodeIncidents, effectiveRunningIds, incidents, selectedNode]);
 
   return (
@@ -552,8 +584,17 @@ export default function ScreenDashboard() {
                                     ? '主要'
                                     : '告警'}
                                 </Tag>
-                                <span style={{ fontSize: 10.5, color: 'rgba(255, 255, 255, 0.45)' }}>
-                                  {inc.created_at ? inc.created_at.slice(11, 19) : '--:--'}
+                                <span
+                                  style={{ fontSize: 10.5, color: 'rgba(255, 255, 255, 0.45)' }}
+                                  title={
+                                    (inc.updated_at || inc.created_at)
+                                      ? `最近更新: ${(inc.updated_at || inc.created_at).replace('T', ' ').slice(0, 19)}`
+                                      : undefined
+                                  }
+                                >
+                                  {(inc.updated_at || inc.created_at)
+                                    ? (inc.updated_at || inc.created_at).slice(11, 19)
+                                    : '--:--'}
                                 </span>
                               </div>
 

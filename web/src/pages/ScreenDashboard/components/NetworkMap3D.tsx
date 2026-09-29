@@ -10,6 +10,8 @@ import type { Incident } from '../../../api/alert';
 interface MapDeviceItem {
   id: string;
   name: string;
+  rawName?: string;
+  cityName?: string;
   uri: string;
   lat: number;
   lng: number;
@@ -32,7 +34,9 @@ interface MapArcItem {
   fromDevId: string;
   toDevId: string;
   fromDevName?: string;
+  fromRawName?: string;
   toDevName?: string;
+  toRawName?: string;
   fromDevUri?: string;
   toDevUri?: string;
   curve: THREE.QuadraticBezierCurve3;
@@ -206,6 +210,29 @@ function geoTo3D(lng: number, lat: number): [number, number] {
   return [x, z];
 }
 
+/**
+ * 根据设备在地图上的实际归属城市坐标，将设备显示名称的前缀映射为城市中文名
+ * 示例：
+ *   rawName: "NJ-SCT-SW01", cityName: "北京" => "北京-SCT-SW01"
+ *   rawName: "NJ-SCT-R01",  cityName: "广州" => "广州-SCT-R01"
+ *   rawName: "SH-SPINE-01", cityName: "南京" => "南京-SPINE-01"
+ *   rawName: "Switch01",    cityName: "武汉" => "武汉-Switch01"
+ */
+function formatDeviceDisplayName(rawName: string, cityName: string): string {
+  if (!rawName) return cityName || '未知设备';
+  const clean = rawName.trim().replace(/^device:/i, '');
+
+  // 匹配开头的第一段（字母/数字/中文），后跟 '-' 或 '_' 分隔符及后续内容
+  const match = clean.match(/^([a-zA-Z0-9\u4e00-\u9fa5]+)([-_].+)$/);
+  if (match) {
+    // 替换第一段为所在城市名，保留后续的角色/业务与编号
+    return `${cityName}${match[2]}`;
+  }
+
+  // 若无连字符（如 Router01），直接拼接城市前缀
+  return `${cityName}-${clean}`;
+}
+
 function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
   const cityHitCounter = new Map<string, number>();
 
@@ -213,8 +240,10 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
     const hub = matchStrategicHub(item.name);
     let lat: number;
     let lng: number;
+    let assignedCity = '北京';
 
     if (hub) {
+      assignedCity = hub.name;
       const count = (cityHitCounter.get(hub.key) || 0) + 1;
       cityHitCounter.set(hub.key, count);
       if (count === 1) {
@@ -229,6 +258,7 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
     } else {
       const hubIdx = (idx * 11 + 3) % STRATEGIC_HUBS.length;
       const baseHub = STRATEGIC_HUBS[hubIdx];
+      assignedCity = baseHub.name;
       const cycle = Math.floor(idx / STRATEGIC_HUBS.length);
       const angle = ((idx * 2.39996) + cycle * 1.2) % (Math.PI * 2);
       const offsetDist = 2.5 + cycle * 3.5;
@@ -237,10 +267,13 @@ function distributeAndSpreadNodes(rawList: RawDeviceEntry[]): MapDeviceItem[] {
     }
 
     const [worldX, worldZ] = geoTo3D(lng, lat);
+    const displayName = formatDeviceDisplayName(item.name, assignedCity);
 
     return {
       id: item.uri || `device-${idx}`,
-      name: item.name,
+      name: displayName,
+      rawName: item.name,
+      cityName: assignedCity,
       uri: item.uri,
       lat,
       lng,
@@ -468,8 +501,16 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     const devMap = new Map<string, MapDeviceItem>();
     mapDevices.forEach((d) => {
       devMap.set(d.uri, d);
+      devMap.set(d.uri.toUpperCase(), d);
       devMap.set(d.name, d);
+      devMap.set(d.name.toUpperCase(), d);
+      if (d.rawName) {
+        devMap.set(d.rawName, d);
+        devMap.set(d.rawName.toUpperCase(), d);
+        devMap.set(`device:${d.rawName.toUpperCase()}`, d);
+      }
       devMap.set(d.id, d);
+      devMap.set(d.id.toUpperCase(), d);
     });
 
     // 严格按当前拓扑维度 (isLogicalMode) 分离提取链路与逻辑隧道
@@ -525,13 +566,25 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         devMap.get(`device:${cleanSrc}`) ||
         devMap.get(cleanSrc) ||
         Array.from(devMap.values()).find(
-          (d) => d.name.toUpperCase() === cleanSrc || d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanSrc
+          (d) =>
+            d.name.toUpperCase() === cleanSrc ||
+            d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanSrc ||
+            (d.rawName && (
+              d.rawName.toUpperCase() === cleanSrc ||
+              d.rawName.toUpperCase().replace(/^DEVICE:/, '') === cleanSrc
+            ))
         );
       const dstDev =
         devMap.get(`device:${cleanDst}`) ||
         devMap.get(cleanDst) ||
         Array.from(devMap.values()).find(
-          (d) => d.name.toUpperCase() === cleanDst || d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanDst
+          (d) =>
+            d.name.toUpperCase() === cleanDst ||
+            d.name.toUpperCase().replace(/^DEVICE:/, '') === cleanDst ||
+            (d.rawName && (
+              d.rawName.toUpperCase() === cleanDst ||
+              d.rawName.toUpperCase().replace(/^DEVICE:/, '') === cleanDst
+            ))
         );
 
       if (srcDev && dstDev && srcDev.uri !== dstDev.uri) {
@@ -633,7 +686,9 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
           fromDevId: item.srcDev.id,
           toDevId: item.dstDev.id,
           fromDevName: item.srcDev.name,
+          fromRawName: item.srcDev.rawName,
           toDevName: item.dstDev.name,
+          toRawName: item.dstDev.rawName,
           fromDevUri: item.srcDev.uri,
           toDevUri: item.dstDev.uri,
           curve,
@@ -645,14 +700,17 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
 
     // 如果当前有选中的焦点节点，优先保留与焦点节点直连的高亮链路，防止被截断
     const selName = String(selectedNode?.name || selectedNode?.hostname || '').toUpperCase().trim();
+    const selRawName = String((selectedNode as any)?.rawName || '').toUpperCase().trim();
     const selUri = String(selectedNode?.uri || '').toUpperCase().trim();
 
     arcs.sort((a, b) => {
       const aHit =
         (selName && (a.fromDevName?.toUpperCase() === selName || a.toDevName?.toUpperCase() === selName)) ||
+        (selRawName && (a.fromRawName?.toUpperCase() === selRawName || a.toRawName?.toUpperCase() === selRawName)) ||
         (selUri && (a.fromDevUri?.toUpperCase() === selUri || a.toDevUri?.toUpperCase() === selUri));
       const bHit =
         (selName && (b.fromDevName?.toUpperCase() === selName || b.toDevName?.toUpperCase() === selName)) ||
+        (selRawName && (b.fromRawName?.toUpperCase() === selRawName || b.toRawName?.toUpperCase() === selRawName)) ||
         (selUri && (b.fromDevUri?.toUpperCase() === selUri || b.toDevUri?.toUpperCase() === selUri));
       if (aHit && !bHit) return -1;
       if (!aHit && bHit) return 1;
@@ -675,17 +733,20 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         .replace(/^DEVICE:/, '');
 
     const targetName = cleanStr(selectedNode.name || selectedNode.hostname);
+    const targetRawName = cleanStr((selectedNode as any)?.rawName);
     const targetUri = cleanStr(selectedNode.uri);
     const targetId = cleanStr(selectedNode.id);
 
-    const matches = (id?: unknown, name?: unknown, uri?: unknown) => {
+    const matches = (id?: unknown, name?: unknown, uri?: unknown, rawName?: unknown) => {
       const uId = cleanStr(id);
       const uName = cleanStr(name);
       const uUri = cleanStr(uri);
+      const uRaw = cleanStr(rawName);
 
-      if (targetId && (uId === targetId || uName === targetId || uUri === targetId)) return true;
-      if (targetUri && (uUri === targetUri || uName === targetUri || uId === targetUri)) return true;
-      if (targetName && (uName === targetName || uUri === targetName || uId === targetName)) return true;
+      if (targetId && (uId === targetId || uName === targetId || uUri === targetId || uRaw === targetId)) return true;
+      if (targetUri && (uUri === targetUri || uName === targetUri || uId === targetUri || uRaw === targetUri)) return true;
+      if (targetName && (uName === targetName || uUri === targetName || uId === targetName || uRaw === targetName)) return true;
+      if (targetRawName && (uName === targetRawName || uUri === targetRawName || uId === targetRawName || uRaw === targetRawName)) return true;
       return false;
     };
 
@@ -693,13 +754,19 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     const peers = new Set<string>();
 
     mapArcs.forEach((arc) => {
-      const srcMatch = matches(arc.fromDevId, arc.fromDevName, arc.fromDevUri);
-      const dstMatch = matches(arc.toDevId, arc.toDevName, arc.toDevUri);
+      const srcMatch = matches(arc.fromDevId, arc.fromDevName, arc.fromDevUri, arc.fromRawName);
+      const dstMatch = matches(arc.toDevId, arc.toDevName, arc.toDevUri, arc.toRawName);
 
       if (srcMatch || dstMatch) {
         related.push(arc);
-        if (srcMatch && arc.toDevName) peers.add(arc.toDevName.toUpperCase());
-        if (dstMatch && arc.fromDevName) peers.add(arc.fromDevName.toUpperCase());
+        if (srcMatch && arc.toDevName) {
+          peers.add(arc.toDevName.toUpperCase());
+          if (arc.toRawName) peers.add(arc.toRawName.toUpperCase());
+        }
+        if (dstMatch && arc.fromDevName) {
+          peers.add(arc.fromDevName.toUpperCase());
+          if (arc.fromRawName) peers.add(arc.fromRawName.toUpperCase());
+        }
       }
     });
 
@@ -978,16 +1045,27 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     mapDevices.forEach((dev) => {
       const isDiagnosing = Boolean(dev.isDiagnosing);
       const devNameUpper = dev.name.toUpperCase().trim();
+      const devRawUpper = (dev.rawName || '').toUpperCase().trim();
       const devUriUpper = (dev.uri || '').toUpperCase().trim();
+
+      const selNameUpper = String(selectedNode?.name || selectedNode?.hostname || '').toUpperCase().trim();
+      const selRawUpper = String((selectedNode as any)?.rawName || '').toUpperCase().trim();
+      const selUriUpper = String(selectedNode?.uri || '').toUpperCase().trim();
 
       const isSelected = Boolean(
         selectedNode &&
           (dev.id === selectedNode.id ||
-            devNameUpper === String(selectedNode.name || selectedNode.hostname || '').toUpperCase().trim() ||
-            devUriUpper === String(selectedNode.uri || '').toUpperCase().trim())
+            devNameUpper === selNameUpper ||
+            (devRawUpper && (devRawUpper === selNameUpper || devRawUpper === selRawUpper)) ||
+            (devNameUpper && devNameUpper === selRawUpper) ||
+            devUriUpper === selUriUpper)
       );
 
-      const isPeer = Boolean(selectedNode && !isSelected && peerDeviceNames.has(devNameUpper));
+      const isPeer = Boolean(
+        selectedNode &&
+          !isSelected &&
+          (peerDeviceNames.has(devNameUpper) || (devRawUpper && peerDeviceNames.has(devRawUpper)))
+      );
       const isDimmedDev = hasSelection && !isSelected && !isPeer;
 
       let colorHex = isDiagnosing
@@ -1284,11 +1362,18 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
         if (topGroup && (topGroup as any)._deviceData && onSelectNodeRef.current) {
           const dev = (topGroup as any)._deviceData as MapDeviceItem;
           if (dev.rawNode) {
-            onSelectNodeRef.current(dev.rawNode);
+            onSelectNodeRef.current({
+              ...dev.rawNode,
+              name: dev.name,
+              rawName: dev.rawName,
+              cityName: dev.cityName,
+            } as any);
           } else {
             onSelectNodeRef.current({
               id: dev.id,
               name: dev.name,
+              rawName: dev.rawName,
+              cityName: dev.cityName,
               uri: dev.uri,
               status: dev.status,
               ip: dev.ip,
@@ -1556,7 +1641,11 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
           </div>
 
           <div style={{ fontSize: 12, color: 'rgba(226, 240, 253, 0.75)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {hoveredDevice.rawName && hoveredDevice.rawName !== hoveredDevice.name && (
+              <div>原始名称: <span style={{ color: '#d3adf7', fontFamily: 'monospace' }}>{hoveredDevice.rawName}</span></div>
+            )}
             <div>实体 URI: <span style={{ color: '#00f0ff', fontFamily: 'monospace' }}>{hoveredDevice.uri}</span></div>
+            <div>所属城市: <span style={{ color: '#00ff88' }}>{hoveredDevice.cityName || '核心节点'}</span></div>
             {hoveredDevice.ip && <div>管理 IP: <span style={{ color: '#ffffff', fontFamily: 'monospace' }}>{hoveredDevice.ip}</span></div>}
             {hoveredDevice.vendor && <div>设备厂商: <span style={{ color: '#faad14' }}>{hoveredDevice.vendor} {hoveredDevice.model ? `(${hoveredDevice.model})` : ''}</span></div>}
             <div>设备类别: <span style={{ color: '#00ff88', textTransform: 'capitalize' }}>{hoveredDevice.deviceType}</span></div>

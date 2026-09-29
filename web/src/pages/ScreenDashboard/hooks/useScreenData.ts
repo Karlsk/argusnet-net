@@ -305,7 +305,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     const oneDayAgo = now - 24 * 3600 * 1000;
 
     incidents.forEach((inc) => {
-      const incTime = new Date(inc.created_at || inc.window_start || inc.updated_at).getTime();
+      const incTime = new Date(inc.updated_at || inc.created_at || inc.window_start).getTime();
       if (isNaN(incTime) || incTime < oneDayAgo) return;
 
       const dateObj = new Date(incTime);

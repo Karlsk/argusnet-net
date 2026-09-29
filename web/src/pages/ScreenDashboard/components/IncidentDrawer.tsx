@@ -470,9 +470,12 @@ export const IncidentDrawer: React.FC<IncidentDrawerProps> = ({
                     <span style={{ color: 'rgba(255,255,255,0.35)' }}>|</span>
                     <span>告警 {inc.alerts ? inc.alerts.length : 0}</span>
                     <span>影响 {inc.affected_uris ? inc.affected_uris.length : 0}</span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'rgba(255,255,255,0.4)' }}>
+                    <span
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'rgba(255,255,255,0.4)' }}
+                      title={`最近更新: ${new Date(inc.updated_at || inc.created_at).toLocaleString()}`}
+                    >
                       <ClockCircleOutlined style={{ fontSize: 10 }} />
-                      {new Date(inc.created_at).toLocaleTimeString()}
+                      {new Date(inc.updated_at || inc.created_at).toLocaleTimeString()}
                     </span>
                   </div>
 

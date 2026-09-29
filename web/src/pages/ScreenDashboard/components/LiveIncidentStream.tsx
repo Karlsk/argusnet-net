@@ -62,11 +62,11 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
   onViewReport,
   onSelectDevice,
 }) => {
-  // 按发生时间倒序排列，优先展示最新告警故障
+  // 按最近更新/发生时间倒序排列，优先展示最新活跃告警事件
   const sortedIncidents = useMemo(() => {
     return [...incidents].sort((a, b) => {
-      const ta = new Date(a.created_at || a.window_start || 0).getTime();
-      const tb = new Date(b.created_at || b.window_start || 0).getTime();
+      const ta = new Date(a.updated_at || a.created_at || a.window_start || 0).getTime();
+      const tb = new Date(b.updated_at || b.created_at || b.window_start || 0).getTime();
       return tb - ta;
     });
   }, [incidents]);
@@ -106,7 +106,7 @@ export const LiveIncidentStream: React.FC<LiveIncidentStreamProps> = ({
         const entityName = extractEntityName(inc.primary_uri);
         const hasReport = Boolean(inc.has_rca_report || (inc.rca_report_count && inc.rca_report_count > 0));
         const isDiagnosing = Boolean(runningIncidentIds?.has(inc.id));
-        const timeText = formatIncidentTime(inc.created_at || inc.window_start);
+        const timeText = formatIncidentTime(inc.updated_at || inc.created_at || inc.window_start);
 
         return (
           <div
