@@ -823,10 +823,7 @@ export default function ScreenDashboard() {
       {/* 4. 运维管理事件中心抽屉 */}
       <IncidentDrawer
         visible={incidentDrawerVisible}
-        onClose={() => {
-          setIncidentDrawerVisible(false);
-          refresh();
-        }}
+        onClose={() => setIncidentDrawerVisible(false)}
         onStartRCA={handleStartRCA}
         onViewReport={handleViewReport}
       />
@@ -839,21 +836,32 @@ export default function ScreenDashboard() {
         onClose={() => setRcaModalVisible(false)}
         onDiagnosingChange={(diagnosing, inc) => {
           if (!diagnosing) {
-            // RCA 结束：从乐观集合移除该事件，并触发轮询以获取后端最新状态
+            // RCA 结束：仅当处于有效运行状态时，才从乐观集合移除该事件
+            let hadRunning = false;
             if (inc) {
               setOptimisticRunningIds((prev) => {
+                if (!prev.has(inc.id)) return prev;
+                hadRunning = true;
                 const next = new Set(prev);
                 next.delete(inc.id);
                 return next;
               });
             } else {
               setOptimisticRunningIds(new Set());
+              hadRunning = true;
             }
-            refresh();
+            // 仅在真实诊断任务结束（而非只读查看报告）时，触发轻量刷新更新告警事件与指标（不重新拉取静态拓扑）
+            if (rcaModalMode === 'diagnose' || hadRunning || (inc && effectiveRunningIds.has(inc.id))) {
+              refresh(false);
+            }
           } else if (inc) {
             // RCA 开始（含"重新诊断"路径）：确保 id 在乐观集合中
-            // handleStartRCA 已覆盖首次发起，这里兜底"重新诊断"触发的场景
-            setOptimisticRunningIds((prev) => { const next = new Set(Array.from(prev)); next.add(inc.id); return next; });
+            setOptimisticRunningIds((prev) => {
+              if (prev.has(inc.id)) return prev;
+              const next = new Set(Array.from(prev));
+              next.add(inc.id);
+              return next;
+            });
           }
         }}
       />

@@ -59,12 +59,25 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
     const abortCtrl = new AbortController();
     abortControllerRef.current = abortCtrl;
 
+    const isDiagnoseAction = force || mode === 'diagnose';
+    let endNotified = false;
+
     setRunning(true);
-    onDiagnosingChange?.(true, incident);
+    // 仅在真实发起排障推演时才通知外部修改诊断状态，避免查看历史报告时误触发父组件状态变更与刷新
+    if (isDiagnoseAction) {
+      onDiagnosingChange?.(true, incident);
+    }
     setErrorMsg(null);
     setResult(null);
     setNodes([]);
     activeIncidentIdRef.current = incident.id;
+
+    const notifyEndOnce = () => {
+      if (!endNotified && isDiagnoseAction) {
+        endNotified = true;
+        onDiagnosingChange?.(false, incident);
+      }
+    };
 
     try {
       const res = await runRCAAnalysisStream(
@@ -75,7 +88,7 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
           if (finalRes) {
             setResult(finalRes);
             setRunning(false);
-            onDiagnosingChange?.(false, incident);
+            notifyEndOnce();
           }
         },
         force,
@@ -90,12 +103,12 @@ export const RCADiagnosisModal: React.FC<RCADiagnosisModalProps> = ({
       }
       if (activeIncidentIdRef.current === incident.id) {
         setErrorMsg(err?.message || 'RCA 流式诊断发生错误');
-        onDiagnosingChange?.(false, incident);
+        notifyEndOnce();
       }
     } finally {
       if (activeIncidentIdRef.current === incident.id && !abortCtrl.signal.aborted) {
         setRunning(false);
-        onDiagnosingChange?.(false, incident);
+        notifyEndOnce();
       }
     }
   };

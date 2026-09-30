@@ -175,7 +175,10 @@ export const DeviceAlarmTop5: React.FC<{
       {shouldScroll ? (
         <div
           style={{
-            animation: `topAlarmMarquee ${duration}s linear infinite`,
+            animationName: 'topAlarmMarquee',
+            animationDuration: `${duration}s`,
+            animationTimingFunction: 'linear',
+            animationIterationCount: 'infinite',
             animationPlayState: isPaused ? 'paused' : 'running',
             willChange: 'transform',
           }}

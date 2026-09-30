@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef} from 'react';
 import { fetchAllTopology } from '../../../api/topology';
 import {
   fetchIncidentsPaged,
@@ -47,7 +47,7 @@ export interface UseScreenDataReturn {
   rcaStats: RCAStats;
   /** 当前后端正在进行 RCA 推演分析（status=running）的事件 ID 集合，刷新页面后也能恢复 */
   runningRCAIncidentIds: Set<string>;
-  refresh: () => Promise<void>;
+  refresh: (includeTopology?: boolean) => Promise<void>;
 }
 
 // 默认 24 小时告警平滑基准采样点（在没有历史告警时优雅保底）
@@ -97,8 +97,11 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     ],
   });
 
-  // 1. 批量加载系统真实数据
-  const loadAllData = useCallback(async () => {
+  // 缓存：记录已经确认全部报告都是 completed 状态的事件ID及探测时间，避免轮询或刷新时对每个事件都重复调用 fetchRCAReportsList
+  const completedReportsCacheRef = useRef<Map<string, { updatedAt?: string; checkTime: number }>>(new Map());
+
+  // 1. 批量加载系统真实数据 (默认包含拓扑，定时更新或业务刷新时可按需跳过拓扑查询)
+  const loadAllData = useCallback(async (includeTopology = true) => {
     try {
       // 精确锁定最新 24 小时起始时间点 (RFC3339 格式)
       const oneDayAgoISO = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -111,10 +114,14 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
         alertsRes,
         rcaData,
       ] = await Promise.all([
-        // 物理拓扑：获取 Device 与 Link 节点
-        fetchAllTopology(['Device', 'Link'], 500).catch(() => ({ nodes: [], count: 0 })),
-        // 逻辑拓扑：获取 VPN、Tunnel、SegmentList 节点
-        fetchAllTopology(['VPN', 'Tunnel', 'SegmentList'], 200).catch(() => ({ nodes: [], count: 0 })),
+        // 物理拓扑：仅当 includeTopology 为 true 时重新获取
+        includeTopology
+          ? fetchAllTopology(['Device', 'Link'], 500).catch(() => ({ nodes: [], count: 0 }))
+          : Promise.resolve(null),
+        // 逻辑拓扑：仅当 includeTopology 为 true 时重新获取
+        includeTopology
+          ? fetchAllTopology(['VPN', 'Tunnel', 'SegmentList'], 200).catch(() => ({ nodes: [], count: 0 }))
+          : Promise.resolve(null),
         fetchIncidentStats().catch(() => ({
           total_open: 0,
           critical_count: 0,
@@ -130,8 +137,8 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       ]);
 
       const fetchedIncidents = incidentsRes.items || [];
-      setDeviceTopo(devData || { nodes: [], count: 0 });
-      setLogicalTopo(logicalData || { nodes: [], count: 0 });
+      if (devData) setDeviceTopo(devData);
+      if (logicalData) setLogicalTopo(logicalData);
       setIncidentStats(incStats);
       setIncidents(fetchedIncidents);
       setAlerts(alertsRes.items || []);
@@ -140,24 +147,53 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       }
 
       // 并发批量查询有 RCA 报告的事件，找出后端正在运行中（status=running）的诊断任务
-      // 只查询未解决的事件（resolved 的不会有 running 报告），且最多并发查 20 个（大屏场景不会太多）
+      // 优化：借助短期缓存过滤掉 60 秒内已确认 completed 且未更新的事件，消除无休止的 N+1 并发请求
       const openIncidents = fetchedIncidents.filter((i) => i.status !== 'resolved' && i.has_rca_report);
       if (openIncidents.length > 0) {
-        const reportResults = await Promise.allSettled(
-          openIncidents.slice(0, 20).map((inc) =>
-            fetchRCAReportsList(inc.id).catch(() => [])
-          )
-        );
-        const runningIds = new Set<string>();
-        reportResults.forEach((res, idx) => {
-          if (res.status === 'fulfilled') {
-            const hasRunning = res.value.some((r) => r.status === 'running');
-            if (hasRunning) {
-              runningIds.add(openIncidents[idx].id);
+        const now = Date.now();
+        const cache = completedReportsCacheRef.current;
+
+        const candidates = openIncidents.slice(0, 20).filter((inc) => {
+          const cached = cache.get(inc.id);
+          if (cached) {
+            const isFresh = now - cached.checkTime < 60000;
+            const notUpdated = cached.updatedAt === (inc.updated_at || inc.created_at);
+            if (isFresh && notUpdated) {
+              return false; // 已确认已完成且无更新，跳过查询
             }
           }
+          return true;
         });
-        setRunningRCAIncidentIds(runningIds);
+
+        if (candidates.length > 0) {
+          const reportResults = await Promise.allSettled(
+            candidates.map((inc) =>
+              fetchRCAReportsList(inc.id).catch(() => [])
+            )
+          );
+
+          setRunningRCAIncidentIds((prevRunning) => {
+            const nextRunning = new Set(prevRunning);
+            reportResults.forEach((res, idx) => {
+              const targetInc = candidates[idx];
+              if (res.status === 'fulfilled') {
+                const reports = res.value;
+                const hasRunning = reports.some((r) => r.status === 'running');
+                if (hasRunning) {
+                  nextRunning.add(targetInc.id);
+                  cache.delete(targetInc.id);
+                } else {
+                  nextRunning.delete(targetInc.id);
+                  cache.set(targetInc.id, {
+                    updatedAt: targetInc.updated_at || targetInc.created_at,
+                    checkTime: now,
+                  });
+                }
+              }
+            });
+            return nextRunning;
+          });
+        }
       } else {
         setRunningRCAIncidentIds(new Set());
       }
@@ -168,11 +204,11 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     }
   }, []);
 
-  // 初始加载与 30 秒静默轮询更新
+  // 初始加载 (全量含拓扑) 与 30 秒静默轮询更新 (仅动态告警与事件，避免对图数据库施压)
   useEffect(() => {
-    loadAllData();
+    loadAllData(true);
     const timer = setInterval(() => {
-      loadAllData();
+      loadAllData(false);
     }, 30000);
     return () => clearInterval(timer);
   }, [loadAllData]);
