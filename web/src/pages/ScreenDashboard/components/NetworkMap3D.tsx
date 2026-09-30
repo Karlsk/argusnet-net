@@ -722,9 +722,9 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
   }, [nodes, mapDevices, isLogicalMode, selectedNode]);
 
   // 2.2 计算当前选中设备直连的飞线（隧道/链路）与对端设备集合 (精确匹配)
-  const { relatedArcs, peerDeviceNames } = useMemo(() => {
+  const { relatedArcs, peerDeviceNames, peerDeviceCount } = useMemo(() => {
     if (!selectedNode) {
-      return { relatedArcs: [] as MapArcItem[], peerDeviceNames: new Set<string>() };
+      return { relatedArcs: [] as MapArcItem[], peerDeviceNames: new Set<string>(), peerDeviceCount: 0 };
     }
     const cleanStr = (s?: unknown) =>
       String(s || '')
@@ -751,7 +751,8 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
     };
 
     const related: MapArcItem[] = [];
-    const peers = new Set<string>();
+    const peerNames = new Set<string>();
+    const peerIds = new Set<string>();
 
     mapArcs.forEach((arc) => {
       const srcMatch = matches(arc.fromDevId, arc.fromDevName, arc.fromDevUri, arc.fromRawName);
@@ -759,18 +760,34 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
 
       if (srcMatch || dstMatch) {
         related.push(arc);
-        if (srcMatch && arc.toDevName) {
-          peers.add(arc.toDevName.toUpperCase());
-          if (arc.toRawName) peers.add(arc.toRawName.toUpperCase());
+        if (srcMatch) {
+          // 使用唯一标识 (URI / ID) 去重统计真实对端设备数量
+          const peerKey = arc.toDevUri || arc.toDevId || arc.toRawName || arc.toDevName;
+          if (peerKey) peerIds.add(String(peerKey).toUpperCase());
+
+          // 将各种别名存入 peerNames 供 3D 渲染高亮匹配
+          if (arc.toDevName) peerNames.add(arc.toDevName.toUpperCase());
+          if (arc.toRawName) peerNames.add(arc.toRawName.toUpperCase());
+          if (arc.toDevId) peerNames.add(arc.toDevId.toUpperCase());
         }
-        if (dstMatch && arc.fromDevName) {
-          peers.add(arc.fromDevName.toUpperCase());
-          if (arc.fromRawName) peers.add(arc.fromRawName.toUpperCase());
+        if (dstMatch) {
+          // 使用唯一标识 (URI / ID) 去重统计真实对端设备数量
+          const peerKey = arc.fromDevUri || arc.fromDevId || arc.fromRawName || arc.fromDevName;
+          if (peerKey) peerIds.add(String(peerKey).toUpperCase());
+
+          // 将各种别名存入 peerNames 供 3D 渲染高亮匹配
+          if (arc.fromDevName) peerNames.add(arc.fromDevName.toUpperCase());
+          if (arc.fromRawName) peerNames.add(arc.fromRawName.toUpperCase());
+          if (arc.fromDevId) peerNames.add(arc.fromDevId.toUpperCase());
         }
       }
     });
 
-    return { relatedArcs: related, peerDeviceNames: peers };
+    return {
+      relatedArcs: related,
+      peerDeviceNames: peerNames,
+      peerDeviceCount: peerIds.size,
+    };
   }, [selectedNode, mapArcs]);
 
   // 3. 初始化 Three.js 场景与渲染器
@@ -1468,8 +1485,8 @@ export const NetworkMap3D: React.FC<NetworkMap3DProps> = ({
             {relatedArcs.length > 0 ? (
               <>
                 已高亮 <b style={{ color: isLogicalMode ? '#d3adf7' : '#00ff88' }}>{relatedArcs.length}</b> 条{isLogicalMode ? '逻辑隧道' : '链路'}
-                {peerDeviceNames.size > 0 && (
-                  <>（直连 <b style={{ color: '#00f0ff' }}>{peerDeviceNames.size}</b> 台对端设备{relatedArcs.length > peerDeviceNames.size ? '，含双向/多路由分轨' : ''}）</>
+                {peerDeviceCount > 0 && (
+                  <>（直连 <b style={{ color: '#00f0ff' }}>{peerDeviceCount}</b> 台对端设备{relatedArcs.length > peerDeviceCount ? '，含双向/多路由分轨' : ''}）</>
                 )}
               </>
             ) : (
