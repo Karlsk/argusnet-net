@@ -836,7 +836,7 @@ func CleanAIThinkingTags(raw string) string {
 func ExtractDynamicRootCauseType(nodes []*RCASOPNode, conclusion string) string {
 	// 1. 优先从 triage_alert 节点提取 fault_type 或 runbook_id
 	for _, n := range nodes {
-		if n.Name == "triage_alert" && n.Details != nil {
+		if n.Stage == "triage" && n.Details != nil {
 			if subProblems, ok := n.Details["sub_problems"].([]any); ok && len(subProblems) > 0 {
 				if first, ok := subProblems[0].(map[string]any); ok {
 					if ft, ok := first["fault_type"].(string); ok && strings.TrimSpace(ft) != "" {
@@ -912,5 +912,3 @@ func formatRunbookToFaultType(rb string) string {
 	}
 	return "网络协议/链路异常"
 }
-
-
