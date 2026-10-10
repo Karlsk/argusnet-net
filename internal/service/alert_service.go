@@ -55,6 +55,18 @@ func (s *AlertService) InitFromRepo(ctx context.Context) error {
 		slog.Info("open incidents preloaded into memory", "count", len(openIncidents))
 	}
 
+	// 3. 预热最近活跃告警流（包含未聚类独立告警）
+	openAlerts, err := s.repo.ListAlertsPaged(ctx, alert.AlertQueryParams{
+		Page:     1,
+		PageSize: 1000,
+	})
+	if err != nil {
+		slog.Warn("load open alerts from repo failed", "error", err)
+	} else if openAlerts != nil && len(openAlerts.Items) > 0 {
+		s.aggregator.LoadAlerts(openAlerts.Items)
+		slog.Info("active alerts preloaded into memory", "count", len(openAlerts.Items))
+	}
+
 	return nil
 }
 
@@ -69,9 +81,18 @@ func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert
 		return nil, fmt.Errorf("ingest alerts: %w", err)
 	}
 
-	// 同步持久化 Incidents 到数据库
-	if err := s.repo.SaveIncidentsBatch(ctx, incidents); err != nil {
-		slog.Error("persist incidents to repo failed", "error", err)
+	// 1. 同步持久化 Incidents 到数据库 (若存在生成的事件)
+	if len(incidents) > 0 {
+		if err := s.repo.SaveIncidentsBatch(ctx, incidents); err != nil {
+			slog.Error("persist incidents to repo failed", "error", err)
+		}
+	}
+
+	// 2. 将所有归一化告警全量落盘（包含未聚类独立告警，incident_id 允许为 NULL）
+	if len(normList) > 0 {
+		if err := s.repo.SaveAlertsBatch(ctx, normList); err != nil {
+			slog.Error("persist normalized alerts to repo failed", "error", err)
+		}
 	}
 
 	slog.Info("alerts ingested and aggregated",
@@ -118,14 +139,33 @@ func (s *AlertService) GetIncidentStats(ctx context.Context) (*alert.IncidentSta
 	return s.aggregator.GetStats(), nil
 }
 
-// ListAlertsPaged 分页与多维检索查询所有已归一化告警流（Alerts Feed）。
+// ListAlertsPaged 分页与多维检索查询所有已归一化告警流（Alerts Feed，优先从持久化数据库读取）。
 func (s *AlertService) ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error) {
+	// 优先从持久化数据库读取
+	res, err := s.repo.ListAlertsPaged(ctx, query)
+	if err == nil && (res.Total > 0 || len(res.Items) > 0 || res.ActiveTotal > 0 || res.DismissedTotal > 0) {
+		return res, nil
+	}
+	if err != nil {
+		slog.Warn("list alerts from repo failed, falling back to memory", "error", err)
+	}
+	// Fallback 到内存
 	return s.aggregator.ListAlertsPaged(query), nil
 }
 
 // ListAlerts 查询所有已归一化告警流（兼容旧包装器）。
 func (s *AlertService) ListAlerts(ctx context.Context, limit int, severity, providerID, keyword string) ([]*alert.NormalizedAlert, error) {
-	return s.aggregator.ListAlerts(limit, severity, providerID, keyword), nil
+	res, err := s.ListAlertsPaged(ctx, alert.AlertQueryParams{
+		Page:       1,
+		PageSize:   limit,
+		Severity:   alert.Severity(severity),
+		ProviderID: providerID,
+		Keyword:    keyword,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
 }
 
 // GetIncident 获取单个事件详情。

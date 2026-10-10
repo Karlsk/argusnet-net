@@ -150,3 +150,68 @@ func TestMemAlertRepository_HasRCAFilter(t *testing.T) {
 	assert.Equal(t, 0, notAnalyzedRes.Items[0].RCAReportCount)
 }
 
+func TestMemAlertRepository_SaveAlertsBatchAndListAlertsPaged(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewMemAlertRepository()
+	now := time.Now()
+
+	// 1. 创建两个告警：一个已聚合 (带有 IncidentID)，一个未聚类 (IncidentID 为空)
+	alertClustered := &alert.NormalizedAlert{
+		ID:          "alt-clustered-01",
+		Fingerprint: "fp-clustered",
+		Name:        "BGPNeighborLoss",
+		Severity:    alert.SeverityCritical,
+		EntityURI:   "device:core-01",
+		IncidentID:  "inc-001",
+		StartedAt:   now.Add(-5 * time.Minute),
+		LastSeenAt:  now.Add(-5 * time.Minute),
+		Count:       1,
+	}
+
+	alertUnclustered := &alert.NormalizedAlert{
+		ID:          "alt-unclustered-02",
+		Fingerprint: "fp-unclustered",
+		Name:        "Telemetry连接失败",
+		Severity:    alert.SeverityWarning,
+		EntityURI:   "device:NJ-CORE-RT-ZX-M6KS-02-WLC11",
+		IncidentID:  "", // 独立未聚类告警
+		StartedAt:   now,
+		LastSeenAt:  now,
+		Count:       2,
+	}
+
+	// 2. 落盘
+	err := repo.SaveAlertsBatch(ctx, []*alert.NormalizedAlert{alertClustered, alertUnclustered})
+	require.NoError(t, err)
+
+	// 3. 动态流全量查询
+	pageRes, err := repo.ListAlertsPaged(ctx, alert.AlertQueryParams{
+		Page:     1,
+		PageSize: 10,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, pageRes.Total)
+	assert.Equal(t, 2, pageRes.ActiveTotal)
+	assert.Equal(t, 0, pageRes.DismissedTotal)
+	require.Len(t, pageRes.Items, 2)
+
+	// 验证未聚类告警正确落库且 IncidentID 保持为空
+	var foundUnclustered *alert.NormalizedAlert
+	for _, item := range pageRes.Items {
+		if item.Name == "Telemetry连接失败" {
+			foundUnclustered = item
+		}
+	}
+	require.NotNil(t, foundUnclustered)
+	assert.Empty(t, foundUnclustered.IncidentID, "未聚类的告警其 IncidentID 必须为空")
+	assert.Equal(t, 2, foundUnclustered.Count)
+
+	// 4. 按关键字过滤
+	kwRes, err := repo.ListAlertsPaged(ctx, alert.AlertQueryParams{
+		Keyword: "Telemetry",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, kwRes.Total)
+	assert.Equal(t, "Telemetry连接失败", kwRes.Items[0].Name)
+}
+

@@ -331,6 +331,9 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 			"entity", norm.EntityURI,
 			"severity", norm.Severity,
 		)
+		// 显式清理关联，确保未聚合告警不会残留旧事件信息
+		norm.IncidentID = ""
+		norm.IncidentTitle = ""
 		return nil
 	}
 
@@ -407,12 +410,20 @@ func (a *AlertAggregator) groupIntoIncidentLocked(norm *NormalizedAlert, now tim
 		newInc.AffectedURIs = append(newInc.AffectedURIs, deviceRootURI)
 	}
 
+	// 正向绑定告警与生成的事件
+	norm.IncidentID = newInc.ID
+	norm.IncidentTitle = newInc.Title
+
 	a.incidents[newInc.ID] = newInc
 	return newInc
 }
 
 // appendAlertToIncident 向已有 Incident 追加告警并更新窗口与级别。
 func (a *AlertAggregator) appendAlertToIncident(inc *Incident, norm *NormalizedAlert, now time.Time) {
+	// 正向绑定告警与事件
+	norm.IncidentID = inc.ID
+	norm.IncidentTitle = inc.Title
+
 	// 更新时间窗口
 	if now.After(inc.WindowEnd) {
 		inc.WindowEnd = now
@@ -634,27 +645,18 @@ func (a *AlertAggregator) ListAlertsPaged(query AlertQueryParams) *AlertPageResu
 		pageSize = 50
 	}
 
-	// 构建 fingerprint -> (incident_id, incident_title) 映射
-	type incInfo struct {
-		id    string
-		title string
-	}
-	fpToInc := make(map[string]incInfo)
-	for _, inc := range a.incidents {
-		for _, alt := range inc.Alerts {
-			if alt != nil && alt.Fingerprint != "" {
-				fpToInc[alt.Fingerprint] = incInfo{id: inc.ID, title: inc.Title}
-			}
-		}
-	}
-
 	alertMap := make(map[string]*NormalizedAlert)
 	for fp, alt := range a.activeAlerts {
 		if alt != nil {
 			cp := *alt
-			if info, ok := fpToInc[fp]; ok {
-				cp.IncidentID = info.id
-				cp.IncidentTitle = info.title
+			if cp.IncidentID != "" {
+				if inc, exists := a.incidents[cp.IncidentID]; exists {
+					cp.IncidentTitle = inc.Title
+				} else {
+					// 关联的 Incident 已被删除，清除失效关联
+					cp.IncidentID = ""
+					cp.IncidentTitle = ""
+				}
 			}
 			alertMap[fp] = &cp
 		}
@@ -664,7 +666,10 @@ func (a *AlertAggregator) ListAlertsPaged(query AlertQueryParams) *AlertPageResu
 			if alt != nil {
 				if existing, ok := alertMap[alt.Fingerprint]; !ok || alt.LastSeenAt.After(existing.LastSeenAt) {
 					cp := *alt
-					cp.IncidentID = inc.ID
+					// 若从事件中回填，保持其事件属性
+					if cp.IncidentID == "" {
+						cp.IncidentID = inc.ID
+					}
 					cp.IncidentTitle = inc.Title
 					alertMap[alt.Fingerprint] = &cp
 				}
@@ -807,10 +812,27 @@ func (a *AlertAggregator) LoadIncidents(incidents []*Incident) {
 			continue
 		}
 		a.incidents[inc.ID] = inc
-		// 恢复 activeAlerts 缓存，保障去重窗口连续
+		// 恢复 activeAlerts 缓存，保障去重窗口连续并正向设置关联
 		for _, alt := range inc.Alerts {
 			if alt != nil && alt.Fingerprint != "" {
+				alt.IncidentID = inc.ID
+				alt.IncidentTitle = inc.Title
 				a.activeAlerts[alt.Fingerprint] = alt
+			}
+		}
+	}
+}
+
+// LoadAlerts 从外部持久化存储中预热恢复最近的活跃告警流（包含未聚类独立告警）。
+func (a *AlertAggregator) LoadAlerts(alerts []*NormalizedAlert) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for _, alt := range alerts {
+		if alt != nil && alt.Fingerprint != "" {
+			if existing, ok := a.activeAlerts[alt.Fingerprint]; !ok || alt.LastSeenAt.After(existing.LastSeenAt) {
+				cp := *alt
+				a.activeAlerts[alt.Fingerprint] = &cp
 			}
 		}
 	}
@@ -839,6 +861,12 @@ func (a *AlertAggregator) DeleteIncident(id string) error {
 		return ErrIncidentNotFound
 	}
 	delete(a.incidents, id)
+	for _, alt := range a.activeAlerts {
+		if alt != nil && alt.IncidentID == id {
+			alt.IncidentID = ""
+			alt.IncidentTitle = ""
+		}
+	}
 	return nil
 }
 

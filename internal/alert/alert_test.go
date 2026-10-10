@@ -738,5 +738,69 @@ func TestAlertAggregator_UnmatchedAlertStrategy(t *testing.T) {
 	require.Len(t, incs3, 1, "严谨模式下命中了规则的告警必须正常生成 Incident")
 }
 
+func TestAlertAggregator_UnmatchedAlertGhostIncidentPrevention(t *testing.T) {
+	now := time.Now()
+	// 1. 初始化宽松模式，先产生一个已归纳到 Incident 的历史告警
+	cfg := alert.AggregatorConfig{
+		UnmatchedAlertStrategy: alert.StrategyFallbackIncident,
+		Rules:                  []alert.CorrelationRule{},
+	}
+	agg := alert.NewAlertAggregator(cfg)
+
+	raw := alert.RawAlert{
+		Source:     "controller",
+		Name:       "Telemetry连接失败",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now.Add(-10 * time.Minute),
+		EntityName: "NJ-CORE-RT-ZX-M6KS-02-WLC11",
+		Labels: map[string]string{
+			"device": "NJ-CORE-RT-ZX-M6KS-02-WLC11",
+		},
+	}
+
+	_, incs, err := agg.Ingest([]alert.RawAlert{raw})
+	require.NoError(t, err)
+	require.Len(t, incs, 1, "初始状态下生成了历史 Incident")
+	historyIncID := incs[0].ID
+
+	// 2. 切换为场景驱动模式 (StrategyIgnore)
+	cfg.UnmatchedAlertStrategy = alert.StrategyIgnore
+	agg.UpdateConfig(cfg)
+
+	// 3. 产生新的同名告警 (新时间戳)
+	rawNew := alert.RawAlert{
+		Source:     "controller",
+		Name:       "Telemetry连接失败",
+		Severity:   alert.SeverityCritical,
+		StartedAt:  now,
+		EntityName: "NJ-CORE-RT-ZX-M6KS-02-WLC11",
+		Labels: map[string]string{
+			"device": "NJ-CORE-RT-ZX-M6KS-02-WLC11",
+		},
+	}
+
+	_, newIncs, err := agg.Ingest([]alert.RawAlert{rawNew})
+	require.NoError(t, err)
+	require.Empty(t, newIncs, "场景驱动模式下未命中规则不应产生新 Incident")
+
+	// 4. 查询告警流 (ListAlertsPaged)
+	pageResult := agg.ListAlertsPaged(alert.AlertQueryParams{
+		Page:     1,
+		PageSize: 10,
+	})
+	require.NotEmpty(t, pageResult.Items)
+
+	// 找到该告警，断言其 IncidentID 不应被错误回填为历史 Incident 的 ID
+	var targetAlert *alert.NormalizedAlert
+	for _, a := range pageResult.Items {
+		if a.Name == "Telemetry连接失败" {
+			targetAlert = a
+			break
+		}
+	}
+	require.NotNil(t, targetAlert)
+	assert.Empty(t, targetAlert.IncidentID, "场景驱动模式下被忽略的告警，其 IncidentID 应保持为空，不能被幽灵关联历史事件 %s", historyIncID)
+}
+
 
 

@@ -28,6 +28,10 @@ type AlertRepository interface {
 	ResolveIncident(ctx context.Context, id string) error
 	DeleteIncident(ctx context.Context, id string) error
 
+	// 告警全量落盘与动态流分页查询接口
+	SaveAlertsBatch(ctx context.Context, alerts []*alert.NormalizedAlert) error
+	ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error)
+
 
 	// 规则专表接口
 	ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error)
@@ -173,6 +177,313 @@ func (r *PGAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents []
 	}
 
 	return tx.Commit(ctx)
+}
+
+// SaveAlertsBatch 批量持久化已归一化告警（支持 incident_id 为 NULL 的独立告警以及已聚合告警）。
+func (r *PGAlertRepository) SaveAlertsBatch(ctx context.Context, alerts []*alert.NormalizedAlert) error {
+	if len(alerts) == 0 {
+		return nil
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx for save alerts: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	upsertWithIncidentSQL := `
+		INSERT INTO incident_alerts (
+			incident_id, alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity,
+			count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		ON CONFLICT (incident_id, fingerprint) DO UPDATE SET
+			alert_id = COALESCE(EXCLUDED.alert_id, incident_alerts.alert_id),
+			provider_id = EXCLUDED.provider_id,
+			provider_name = EXCLUDED.provider_name,
+			severity = EXCLUDED.severity,
+			count = EXCLUDED.count,
+			flap_count = EXCLUDED.flap_count,
+			labels = EXCLUDED.labels,
+			description = EXCLUDED.description,
+			last_seen_at = EXCLUDED.last_seen_at,
+			dismissed_at = COALESCE(EXCLUDED.dismissed_at, incident_alerts.dismissed_at),
+			dismissed_by = COALESCE(EXCLUDED.dismissed_by, incident_alerts.dismissed_by)
+	`
+
+	upsertNullIncidentSQL := `
+		INSERT INTO incident_alerts (
+			incident_id, alert_id, fingerprint, provider_id, provider_name, entity_uri, entity_type, source, name, severity,
+			count, flap_count, labels, description, started_at, last_seen_at, dismissed_at, dismissed_by
+		) VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		ON CONFLICT (fingerprint) WHERE incident_id IS NULL DO UPDATE SET
+			alert_id = COALESCE(EXCLUDED.alert_id, incident_alerts.alert_id),
+			provider_id = EXCLUDED.provider_id,
+			provider_name = EXCLUDED.provider_name,
+			severity = EXCLUDED.severity,
+			count = EXCLUDED.count,
+			flap_count = EXCLUDED.flap_count,
+			labels = EXCLUDED.labels,
+			description = EXCLUDED.description,
+			last_seen_at = EXCLUDED.last_seen_at,
+			dismissed_at = COALESCE(EXCLUDED.dismissed_at, incident_alerts.dismissed_at),
+			dismissed_by = COALESCE(EXCLUDED.dismissed_by, incident_alerts.dismissed_by)
+	`
+
+	deleteNullSQL := `DELETE FROM incident_alerts WHERE fingerprint = $1 AND incident_id IS NULL`
+
+	for _, a := range alerts {
+		if a == nil {
+			continue
+		}
+		alertID := a.ID
+		if alertID == "" {
+			alertID = a.Fingerprint
+		}
+		labelsJSON, _ := json.Marshal(a.Labels)
+
+		if a.IncidentID != "" {
+			_, err := tx.Exec(ctx, upsertWithIncidentSQL,
+				a.IncidentID,
+				alertID,
+				a.Fingerprint,
+				a.ProviderID,
+				a.ProviderName,
+				a.EntityURI,
+				a.EntityType,
+				a.Source,
+				a.Name,
+				string(a.Severity),
+				a.Count,
+				a.FlapCount,
+				labelsJSON,
+				a.Description,
+				a.StartedAt,
+				a.LastSeenAt,
+				a.DismissedAt,
+				a.DismissedBy,
+			)
+			if err != nil {
+				return fmt.Errorf("upsert incident alert %s: %w", alertID, err)
+			}
+			// 清除该指纹之前未聚类(incident_id IS NULL)的记录，避免冗余
+			_, _ = tx.Exec(ctx, deleteNullSQL, a.Fingerprint)
+		} else {
+			_, err := tx.Exec(ctx, upsertNullIncidentSQL,
+				alertID,
+				a.Fingerprint,
+				a.ProviderID,
+				a.ProviderName,
+				a.EntityURI,
+				a.EntityType,
+				a.Source,
+				a.Name,
+				string(a.Severity),
+				a.Count,
+				a.FlapCount,
+				labelsJSON,
+				a.Description,
+				a.StartedAt,
+				a.LastSeenAt,
+				a.DismissedAt,
+				a.DismissedBy,
+			)
+			if err != nil {
+				return fmt.Errorf("upsert unclustered alert %s: %w", alertID, err)
+			}
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// ListAlertsPaged 从数据库分页与多维检索查询告警流（优先读取 DB）。
+func (r *PGAlertRepository) ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error) {
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+
+	// 1. 全局活跃数与屏蔽数统计
+	var activeTotal, dismissedTotal int
+	statsQuery := `
+		SELECT 
+			COALESCE(COUNT(*) FILTER (WHERE dismissed_at IS NULL), 0),
+			COALESCE(COUNT(*) FILTER (WHERE dismissed_at IS NOT NULL), 0)
+		FROM incident_alerts
+	`
+	if err := r.pool.QueryRow(ctx, statsQuery).Scan(&activeTotal, &dismissedTotal); err != nil {
+		slog.Warn("query alert stats failed", "error", err)
+	}
+
+	// 2. 动态拼装过滤条件
+	conditions := []string{"1=1"}
+	var args []any
+	argIdx := 1
+
+	dismissedFilter := strings.ToLower(strings.TrimSpace(query.Dismissed))
+	if query.DismissedOnly {
+		dismissedFilter = "only"
+	} else if query.IncludeDismissed && dismissedFilter == "" {
+		dismissedFilter = "all"
+	}
+	if dismissedFilter == "" {
+		dismissedFilter = "false"
+	}
+
+	switch dismissedFilter {
+	case "only", "true":
+		conditions = append(conditions, "ia.dismissed_at IS NOT NULL")
+	case "all":
+		// 不加软屏蔽过滤
+	default:
+		conditions = append(conditions, "ia.dismissed_at IS NULL")
+	}
+
+	if query.FlappingOnly {
+		conditions = append(conditions, "ia.flap_count > 0")
+	}
+
+	if query.Severity != "" {
+		conditions = append(conditions, fmt.Sprintf("LOWER(ia.severity) = LOWER($%d)", argIdx))
+		args = append(args, string(query.Severity))
+		argIdx++
+	}
+
+	if query.ProviderID != "" {
+		conditions = append(conditions, fmt.Sprintf("(LOWER(ia.provider_id) = LOWER($%d) OR LOWER(ia.provider_name) LIKE '%%' || LOWER($%d) || '%%')", argIdx, argIdx))
+		args = append(args, query.ProviderID)
+		argIdx++
+	}
+
+	if query.Keyword != "" {
+		kw := "%" + strings.ToLower(strings.TrimSpace(query.Keyword)) + "%"
+		conditions = append(conditions, fmt.Sprintf(
+			"(LOWER(ia.name) LIKE $%d OR LOWER(ia.entity_uri) LIKE $%d OR LOWER(ia.fingerprint) LIKE $%d OR LOWER(COALESCE(ia.description, '')) LIKE $%d)",
+			argIdx, argIdx, argIdx, argIdx,
+		))
+		args = append(args, kw)
+		argIdx++
+	}
+
+	if query.StartTime != nil {
+		conditions = append(conditions, fmt.Sprintf("ia.last_seen_at >= $%d", argIdx))
+		args = append(args, *query.StartTime)
+		argIdx++
+	}
+
+	if query.EndTime != nil {
+		conditions = append(conditions, fmt.Sprintf("ia.last_seen_at <= $%d", argIdx))
+		args = append(args, *query.EndTime)
+		argIdx++
+	}
+
+	whereClause := strings.Join(conditions, " AND ")
+
+	// 3. 统计当前条件下的总数
+	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM incident_alerts ia WHERE %s", whereClause)
+	var total int
+	if err := r.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("count alerts in pg: %w", err)
+	}
+
+	// 4. 分页数据查询（LEFT JOIN incidents 获取事件标题）
+	offset := (page - 1) * pageSize
+	dataSQL := fmt.Sprintf(`
+		SELECT 
+			COALESCE(ia.alert_id, ia.fingerprint, ''),
+			ia.fingerprint,
+			COALESCE(ia.provider_id, ''),
+			COALESCE(ia.provider_name, ''),
+			COALESCE(ia.entity_uri, ''),
+			COALESCE(ia.entity_type, 'Device'),
+			COALESCE(ia.source, ''),
+			COALESCE(ia.name, ''),
+			COALESCE(ia.severity, 'warning'),
+			COALESCE(ia.count, 1),
+			COALESCE(ia.flap_count, 0),
+			COALESCE(ia.labels, '{}'::jsonb),
+			COALESCE(ia.description, ''),
+			ia.started_at,
+			ia.last_seen_at,
+			ia.dismissed_at,
+			COALESCE(ia.dismissed_by, ''),
+			COALESCE(ia.incident_id, ''),
+			COALESCE(inc.title, '')
+		FROM incident_alerts ia
+		LEFT JOIN incidents inc ON ia.incident_id = inc.id
+		WHERE %s
+		ORDER BY ia.last_seen_at DESC, ia.id DESC
+		LIMIT $%d OFFSET $%d
+	`, whereClause, argIdx, argIdx+1)
+
+	args = append(args, pageSize, offset)
+
+	rows, err := r.pool.Query(ctx, dataSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query alerts in pg: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*alert.NormalizedAlert
+	for rows.Next() {
+		var a alert.NormalizedAlert
+		var labelsJSON []byte
+		var sevStr string
+		var incID, incTitle string
+
+		if err := rows.Scan(
+			&a.ID,
+			&a.Fingerprint,
+			&a.ProviderID,
+			&a.ProviderName,
+			&a.EntityURI,
+			&a.EntityType,
+			&a.Source,
+			&a.Name,
+			&sevStr,
+			&a.Count,
+			&a.FlapCount,
+			&labelsJSON,
+			&a.Description,
+			&a.StartedAt,
+			&a.LastSeenAt,
+			&a.DismissedAt,
+			&a.DismissedBy,
+			&incID,
+			&incTitle,
+		); err != nil {
+			return nil, fmt.Errorf("scan alert row in pg: %w", err)
+		}
+
+		a.Severity = alert.Severity(sevStr)
+		a.IncidentID = incID
+		a.IncidentTitle = incTitle
+		if len(labelsJSON) > 0 {
+			_ = json.Unmarshal(labelsJSON, &a.Labels)
+		}
+		if a.Labels == nil {
+			a.Labels = make(map[string]string)
+		}
+
+		items = append(items, &a)
+	}
+
+	if items == nil {
+		items = []*alert.NormalizedAlert{}
+	}
+
+	return &alert.AlertPageResult{
+		Items:          items,
+		Total:          total,
+		ActiveTotal:    activeTotal,
+		DismissedTotal: dismissedTotal,
+		Page:           page,
+		PageSize:       pageSize,
+	}, nil
 }
 
 // GetIncident 根据 ID 查询单个 Incident 及其收敛告警列表。
@@ -969,10 +1280,11 @@ func (r *PGAlertRepository) RestoreAlert(ctx context.Context, identifier string)
 // ---------------------------------------------------------------------------
 
 type MemAlertRepository struct {
-	mu               sync.RWMutex
-	incidents        map[string]*alert.Incident
-	config           *alert.AggregatorConfig
-	filterRules      []alert.FilterRule
+	mu                 sync.RWMutex
+	incidents          map[string]*alert.Incident
+	alerts             map[string]*alert.NormalizedAlert
+	config             *alert.AggregatorConfig
+	filterRules        []alert.FilterRule
 	correlationRules   []alert.CorrelationRule
 	providerDedupRules []alert.ProviderDedupRule
 }
@@ -981,6 +1293,7 @@ type MemAlertRepository struct {
 func NewMemAlertRepository() *MemAlertRepository {
 	return &MemAlertRepository{
 		incidents: make(map[string]*alert.Incident),
+		alerts:    make(map[string]*alert.NormalizedAlert),
 	}
 }
 
@@ -999,9 +1312,139 @@ func (m *MemAlertRepository) SaveIncidentsBatch(ctx context.Context, incidents [
 	for _, inc := range incidents {
 		if inc != nil {
 			m.incidents[inc.ID] = inc
+			for _, a := range inc.Alerts {
+				if a != nil {
+					cp := *a
+					cp.IncidentID = inc.ID
+					cp.IncidentTitle = inc.Title
+					m.alerts[a.Fingerprint] = &cp
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// SaveAlertsBatch 保存已归一化告警到内存
+func (m *MemAlertRepository) SaveAlertsBatch(ctx context.Context, alerts []*alert.NormalizedAlert) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range alerts {
+		if a != nil {
+			cp := *a
+			m.alerts[a.Fingerprint] = &cp
+		}
+	}
+	return nil
+}
+
+// ListAlertsPaged 内存分页与多维检索查询告警流
+func (m *MemAlertRepository) ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+
+	var activeTotal, dismissedTotal int
+	for _, alt := range m.alerts {
+		if alt.DismissedAt != nil {
+			dismissedTotal++
+		} else {
+			activeTotal++
+		}
+	}
+
+	kw := strings.ToLower(strings.TrimSpace(query.Keyword))
+	sev := strings.ToLower(strings.TrimSpace(string(query.Severity)))
+	pid := strings.ToLower(strings.TrimSpace(query.ProviderID))
+
+	dismissedFilter := strings.ToLower(strings.TrimSpace(query.Dismissed))
+	if query.DismissedOnly {
+		dismissedFilter = "only"
+	} else if query.IncludeDismissed && dismissedFilter == "" {
+		dismissedFilter = "all"
+	}
+	if dismissedFilter == "" {
+		dismissedFilter = "false"
+	}
+
+	var filtered []*alert.NormalizedAlert
+	for _, alt := range m.alerts {
+		switch dismissedFilter {
+		case "only", "true":
+			if alt.DismissedAt == nil {
+				continue
+			}
+		case "all":
+		default:
+			if alt.DismissedAt != nil {
+				continue
+			}
+		}
+
+		if query.FlappingOnly && alt.FlapCount <= 0 {
+			continue
+		}
+		if sev != "" && strings.ToLower(string(alt.Severity)) != sev {
+			continue
+		}
+		if pid != "" && !strings.Contains(strings.ToLower(alt.ProviderID), pid) && !strings.Contains(strings.ToLower(alt.ProviderName), pid) {
+			continue
+		}
+		if kw != "" {
+			nameMatch := strings.Contains(strings.ToLower(alt.Name), kw)
+			uriMatch := strings.Contains(strings.ToLower(alt.EntityURI), kw)
+			fpMatch := strings.Contains(strings.ToLower(alt.Fingerprint), kw)
+			descMatch := strings.Contains(strings.ToLower(alt.Description), kw)
+			if !nameMatch && !uriMatch && !fpMatch && !descMatch {
+				continue
+			}
+		}
+		if query.StartTime != nil && alt.LastSeenAt.Before(*query.StartTime) {
+			continue
+		}
+		if query.EndTime != nil && alt.LastSeenAt.After(*query.EndTime) {
+			continue
+		}
+
+		cp := *alt
+		filtered = append(filtered, &cp)
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		return filtered[i].LastSeenAt.After(filtered[j].LastSeenAt)
+	})
+
+	total := len(filtered)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+
+	items := filtered[start:end]
+	if items == nil {
+		items = []*alert.NormalizedAlert{}
+	}
+
+	return &alert.AlertPageResult{
+		Items:          items,
+		Total:          total,
+		ActiveTotal:    activeTotal,
+		DismissedTotal: dismissedTotal,
+		Page:           page,
+		PageSize:       pageSize,
+	}, nil
 }
 
 func (m *MemAlertRepository) GetIncident(ctx context.Context, id string) (*alert.Incident, error) {
@@ -1291,6 +1734,12 @@ func (m *MemAlertRepository) DismissAlert(_ context.Context, identifier string, 
 			}
 		}
 	}
+	for _, a := range m.alerts {
+		if (a.ID != "" && a.ID == identifier) || a.Fingerprint == identifier {
+			a.DismissedAt = &dismissedAt
+			a.DismissedBy = dismissedBy
+		}
+	}
 	return nil
 }
 
@@ -1303,6 +1752,12 @@ func (m *MemAlertRepository) RestoreAlert(_ context.Context, identifier string) 
 				a.DismissedAt = nil
 				a.DismissedBy = ""
 			}
+		}
+	}
+	for _, a := range m.alerts {
+		if (a.ID != "" && a.ID == identifier) || a.Fingerprint == identifier {
+			a.DismissedAt = nil
+			a.DismissedBy = ""
 		}
 	}
 	return nil
