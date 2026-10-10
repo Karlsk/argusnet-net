@@ -15,6 +15,7 @@ import {
   message,
   Switch,
   Segmented,
+  Popconfirm,
 } from 'antd';
 import {
   AlertOutlined,
@@ -29,12 +30,15 @@ import {
   StopOutlined,
   UndoOutlined,
   EyeInvisibleOutlined,
+  CheckCircleOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
   fetchAlertsFeedPaged,
   dismissAlert,
   restoreAlert,
+  batchDismissAlerts,
+  batchRestoreAlerts,
   type NormalizedAlert,
   type Severity,
   type AlertQueryParams,
@@ -78,6 +82,9 @@ export default function AlertFeed() {
   const [dismissedTotal, setDismissedTotal] = useState(0);
   // 正在 dismiss/restore 操作中的指纹集合
   const [dismissingFPs, setDismissingFPs] = useState<Set<string>>(new Set());
+  // 表格多选行 Key (使用 id 或 fingerprint)
+  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [batchLoading, setBatchLoading] = useState<boolean>(false);
 
   // 自动刷新 (毫秒, 0 表示关闭，持久化到 localStorage)
   const [autoRefreshInterval, setAutoRefreshInterval] = useLocalStorage<number>(
@@ -180,6 +187,40 @@ export default function AlertFeed() {
       setDismissingFPs(prev => { const s = new Set(prev); s.delete(identifier); return s; });
     }
   }, [dismissedFilter]);
+
+  // 批量忽略操作
+  const handleBatchDismiss = useCallback(async () => {
+    if (selectedRowKeys.length === 0) return;
+    setBatchLoading(true);
+    try {
+      const keys = selectedRowKeys.map((k) => String(k));
+      const res = await batchDismissAlerts(keys);
+      message.success(`已批量忽略 ${res.count ?? keys.length} 条告警`);
+      setSelectedRowKeys([]);
+      loadData(page, pageSize, true);
+    } catch (err) {
+      message.error(`批量忽略失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBatchLoading(false);
+    }
+  }, [selectedRowKeys, page, pageSize, loadData]);
+
+  // 批量恢复操作
+  const handleBatchRestore = useCallback(async () => {
+    if (selectedRowKeys.length === 0) return;
+    setBatchLoading(true);
+    try {
+      const keys = selectedRowKeys.map((k) => String(k));
+      const res = await batchRestoreAlerts(keys);
+      message.success(`已批量恢复 ${res.count ?? keys.length} 条告警`);
+      setSelectedRowKeys([]);
+      loadData(page, pageSize, true);
+    } catch (err) {
+      message.error(`批量恢复失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBatchLoading(false);
+    }
+  }, [selectedRowKeys, page, pageSize, loadData]);
 
   useEffect(() => {
     loadData(1, pageSize, true);
@@ -637,6 +678,7 @@ export default function AlertFeed() {
               onChange={(val) => {
                 const next = val as 'false' | 'true' | 'all';
                 setDismissedFilter(next);
+                setSelectedRowKeys([]);
                 loadData(1, pageSize, true, { dismissed: next });
               }}
               options={[
@@ -730,6 +772,7 @@ export default function AlertFeed() {
               <Button
                 icon={<ClearOutlined />}
                 onClick={() => {
+                  setSelectedRowKeys([]);
                   setSearchKeyword('');
                   setSeverityFilter('');
                   setProviderFilter('');
@@ -760,12 +803,89 @@ export default function AlertFeed() {
             </div>
           </div>
 
+          {/* 批量操作工具栏 */}
+          {selectedRowKeys.length > 0 && (
+            <div
+              style={{
+                padding: '10px 16px',
+                marginBottom: 16,
+                background: 'rgba(22, 119, 255, 0.08)',
+                border: '1px solid rgba(22, 119, 255, 0.3)',
+                borderRadius: 8,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
+              }}
+            >
+              <Space size="middle">
+                <span style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                  已选中 <strong style={{ color: '#1677ff' }}>{selectedRowKeys.length}</strong> 条告警
+                </span>
+
+                {/* 批量忽略：在活跃或全部视图下展示 */}
+                {dismissedFilter !== 'true' && (
+                  <Popconfirm
+                    title="确认批量忽略"
+                    description={`确定要忽略选中的 ${selectedRowKeys.length} 条告警吗？忽略后将从活跃流中移除。`}
+                    onConfirm={handleBatchDismiss}
+                    okText="确定忽略"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true, loading: batchLoading }}
+                  >
+                    <Button
+                      danger
+                      icon={<EyeInvisibleOutlined />}
+                      loading={batchLoading}
+                    >
+                      批量忽略 ({selectedRowKeys.length})
+                    </Button>
+                  </Popconfirm>
+                )}
+
+                {/* 批量恢复：在已忽略或全部视图下展示 */}
+                {dismissedFilter !== 'false' && (
+                  <Popconfirm
+                    title="确认批量恢复"
+                    description={`确定要恢复选中的 ${selectedRowKeys.length} 条已忽略告警吗？恢复后将重新纳入活跃监控流。`}
+                    onConfirm={handleBatchRestore}
+                    okText="确定恢复"
+                    cancelText="取消"
+                    okButtonProps={{ loading: batchLoading }}
+                  >
+                    <Button
+                      type="primary"
+                      icon={<UndoOutlined />}
+                      loading={batchLoading}
+                      style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                    >
+                      批量恢复 ({selectedRowKeys.length})
+                    </Button>
+                  </Popconfirm>
+                )}
+              </Space>
+
+              <Button
+                type="link"
+                size="small"
+                onClick={() => setSelectedRowKeys([])}
+                style={{ padding: 0 }}
+              >
+                取消选择
+              </Button>
+            </div>
+          )}
+
           {/* 表格 */}
           <Table
             dataSource={alerts}
             columns={columns}
             rowKey={(record) => record.id || record.fingerprint}
             loading={loading}
+            rowSelection={{
+              selectedRowKeys,
+              onChange: (keys) => setSelectedRowKeys(keys),
+            }}
             onRow={(record) => ({
               style: record.dismissed_at
                 ? {

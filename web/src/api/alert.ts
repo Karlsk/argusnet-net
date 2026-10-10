@@ -556,6 +556,35 @@ export async function restoreAlert(id: string): Promise<void> {
   await client.post(`/api/v1/alerts/${encodeURIComponent(id)}/restore`);
 }
 
+/**
+ * 批量软屏蔽告警 — POST /api/v1/alerts/batch-dismiss
+ * 支持传入告警唯一实例 ID (优先) 或指纹数组。
+ */
+export async function batchDismissAlerts(identifiers: string[], by?: string): Promise<{ count: number; requested: number; affected?: number }> {
+  const { data } = await client.post<{ count: number; requested: number }>('/api/v1/alerts/batch-dismiss', {
+    identifiers,
+    by,
+  });
+  if (data) {
+    return { ...data, affected: data.count };
+  }
+  return { count: identifiers.length, requested: identifiers.length, affected: identifiers.length };
+}
+
+/**
+ * 批量恢复已屏蔽告警 — POST /api/v1/alerts/batch-restore
+ * 支持传入告警唯一实例 ID (优先) 或指纹数组。
+ */
+export async function batchRestoreAlerts(identifiers: string[]): Promise<{ count: number; requested: number; affected?: number }> {
+  const { data } = await client.post<{ count: number; requested: number }>('/api/v1/alerts/batch-restore', {
+    identifiers,
+  });
+  if (data) {
+    return { ...data, affected: data.count };
+  }
+  return { count: identifiers.length, requested: identifiers.length, affected: identifiers.length };
+}
+
 // ==================== RCA 宏观统计 API ====================
 
 export interface RootCauseDistributionItem {

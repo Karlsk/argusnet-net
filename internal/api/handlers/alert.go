@@ -405,3 +405,67 @@ func (h *AlertHandler) RestoreAlert(c *gin.Context) {
 
 	response.OK(c, gin.H{"status": "restored", "id": id, "fingerprint": id})
 }
+
+// BatchAlertActionReq 批量告警操作请求参数
+type BatchAlertActionReq struct {
+	Identifiers []string `json:"identifiers" binding:"required"`
+	By          string   `json:"by,omitempty"`
+}
+
+// BatchDismissAlerts 批量软屏蔽告警
+// @Summary 批量软屏蔽告警
+// @Description 批量将指定告警实例或指纹标记为 Dismissed
+// @Tags Alerts
+// @Accept json
+// @Produce json
+// @Param body body BatchAlertActionReq true "待批量忽略的告警标识列表"
+// @Success 200 {object} response.Response
+// @Router /api/v1/alerts/batch-dismiss [post]
+func (h *AlertHandler) BatchDismissAlerts(c *gin.Context) {
+	var req BatchAlertActionReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid payload: "+err.Error())
+		return
+	}
+	if len(req.Identifiers) == 0 {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "identifiers cannot be empty")
+		return
+	}
+
+	count, err := h.alertSvc.BatchDismissAlerts(c.Request.Context(), req.Identifiers, req.By)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "batch_dismissed", "count": count, "requested": len(req.Identifiers)})
+}
+
+// BatchRestoreAlerts 批量恢复已屏蔽告警
+// @Summary 批量恢复已屏蔽告警
+// @Description 批量取消指定告警实例或指纹的 Dismissed 标记
+// @Tags Alerts
+// @Accept json
+// @Produce json
+// @Param body body BatchAlertActionReq true "待批量恢复的告警标识列表"
+// @Success 200 {object} response.Response
+// @Router /api/v1/alerts/batch-restore [post]
+func (h *AlertHandler) BatchRestoreAlerts(c *gin.Context) {
+	var req BatchAlertActionReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid payload: "+err.Error())
+		return
+	}
+	if len(req.Identifiers) == 0 {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "identifiers cannot be empty")
+		return
+	}
+
+	count, err := h.alertSvc.BatchRestoreAlerts(c.Request.Context(), req.Identifiers)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"status": "batch_restored", "count": count, "requested": len(req.Identifiers)})
+}

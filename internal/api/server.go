@@ -149,6 +149,8 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.GET("/alerts", alertH.ListAlerts)
 	s.router.POST("/alerts/:id/dismiss", alertH.DismissAlert)
 	s.router.POST("/alerts/:id/restore", alertH.RestoreAlert)
+	s.router.POST("/alerts/batch-dismiss", alertH.BatchDismissAlerts)
+	s.router.POST("/alerts/batch-restore", alertH.BatchRestoreAlerts)
 	s.router.GET("/incidents", alertH.ListIncidents)
 	s.router.GET("/incidents/stats", alertH.GetIncidentStats)
 	s.router.GET("/incidents/:id", alertH.GetIncident)

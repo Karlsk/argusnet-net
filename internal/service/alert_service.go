@@ -230,3 +230,32 @@ func (s *AlertService) RestoreAlert(ctx context.Context, identifier string) erro
 	}
 	return nil
 }
+
+// BatchDismissAlerts 批量软屏蔽告警实例。
+func (s *AlertService) BatchDismissAlerts(ctx context.Context, identifiers []string, by string) (int, error) {
+	if len(identifiers) == 0 {
+		return 0, nil
+	}
+	count := s.aggregator.BatchDismissAlerts(identifiers, by)
+	if s.repo != nil {
+		if err := s.repo.BatchDismissAlerts(ctx, identifiers, by, time.Now()); err != nil {
+			slog.Warn("persist batch alert dismiss to repo failed", "error", err)
+		}
+	}
+	return count, nil
+}
+
+// BatchRestoreAlerts 批量恢复已软屏蔽的告警实例。
+func (s *AlertService) BatchRestoreAlerts(ctx context.Context, identifiers []string) (int, error) {
+	if len(identifiers) == 0 {
+		return 0, nil
+	}
+	count := s.aggregator.BatchRestoreAlerts(identifiers)
+	if s.repo != nil {
+		if err := s.repo.BatchRestoreAlerts(ctx, identifiers); err != nil {
+			slog.Warn("persist batch alert restore to repo failed", "error", err)
+		}
+	}
+	return count, nil
+}
+

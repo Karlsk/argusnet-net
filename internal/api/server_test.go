@@ -243,7 +243,7 @@ func TestRegisterRoutes(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	// 验证 404 处理
-	req = httptest.NewRequest(http.MethodGet, "/nonexistent", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/nonexistent", nil)
 	w = httptest.NewRecorder()
 	srv.engine.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)

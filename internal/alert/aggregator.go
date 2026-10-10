@@ -173,6 +173,110 @@ func (a *AlertAggregator) RestoreAlert(identifier string) error {
 	return nil
 }
 
+// BatchDismissAlerts 批量标记指定告警为 Dismiss。
+func (a *AlertAggregator) BatchDismissAlerts(identifiers []string, by string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if len(identifiers) == 0 {
+		return 0
+	}
+
+	idSet := make(map[string]struct{}, len(identifiers))
+	for _, id := range identifiers {
+		idSet[id] = struct{}{}
+	}
+
+	now := time.Now()
+	count := 0
+
+	updateTarget := func(alt *NormalizedAlert) {
+		if alt != nil && alt.DismissedAt == nil {
+			alt.DismissedAt = &now
+			alt.DismissedBy = by
+			count++
+		}
+	}
+
+	for _, alt := range a.activeAlerts {
+		if alt == nil {
+			continue
+		}
+		if _, ok := idSet[alt.ID]; ok {
+			updateTarget(alt)
+		} else if _, ok := idSet[alt.Fingerprint]; ok {
+			updateTarget(alt)
+		}
+	}
+
+	for _, inc := range a.incidents {
+		for _, alt := range inc.Alerts {
+			if alt == nil {
+				continue
+			}
+			if _, ok := idSet[alt.ID]; ok {
+				updateTarget(alt)
+			} else if _, ok := idSet[alt.Fingerprint]; ok {
+				updateTarget(alt)
+			}
+		}
+	}
+
+	slog.Info("batch alerts dismissed", "requested", len(identifiers), "updated", count, "by", by)
+	return count
+}
+
+// BatchRestoreAlerts 批量恢复已标记为 Dismiss 的告警。
+func (a *AlertAggregator) BatchRestoreAlerts(identifiers []string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if len(identifiers) == 0 {
+		return 0
+	}
+
+	idSet := make(map[string]struct{}, len(identifiers))
+	for _, id := range identifiers {
+		idSet[id] = struct{}{}
+	}
+
+	count := 0
+	updateTarget := func(alt *NormalizedAlert) {
+		if alt != nil && alt.DismissedAt != nil {
+			alt.DismissedAt = nil
+			alt.DismissedBy = ""
+			count++
+		}
+	}
+
+	for _, alt := range a.activeAlerts {
+		if alt == nil {
+			continue
+		}
+		if _, ok := idSet[alt.ID]; ok {
+			updateTarget(alt)
+		} else if _, ok := idSet[alt.Fingerprint]; ok {
+			updateTarget(alt)
+		}
+	}
+
+	for _, inc := range a.incidents {
+		for _, alt := range inc.Alerts {
+			if alt == nil {
+				continue
+			}
+			if _, ok := idSet[alt.ID]; ok {
+				updateTarget(alt)
+			} else if _, ok := idSet[alt.Fingerprint]; ok {
+				updateTarget(alt)
+			}
+		}
+	}
+
+	slog.Info("batch alerts restored", "requested", len(identifiers), "updated", count)
+	return count
+}
+
 // Ingest 批量接收原始告警，执行归一化、去重与 Incident 聚合。
 func (a *AlertAggregator) Ingest(rawAlerts []RawAlert) ([]*NormalizedAlert, []*Incident, error) {
 	a.mu.Lock()

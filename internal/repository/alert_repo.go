@@ -44,6 +44,8 @@ type AlertRepository interface {
 	// 告警软屏蔽与恢复接口 (identifier 支持告警唯一实例 ID 或指纹)
 	DismissAlert(ctx context.Context, identifier string, dismissedBy string, dismissedAt time.Time) error
 	RestoreAlert(ctx context.Context, identifier string) error
+	BatchDismissAlerts(ctx context.Context, identifiers []string, dismissedBy string, dismissedAt time.Time) error
+	BatchRestoreAlerts(ctx context.Context, identifiers []string) error
 
 	// 聚合配置接口
 	GetGovernanceConfig(ctx context.Context) (*alert.AggregatorConfig, error)
@@ -1275,6 +1277,40 @@ func (r *PGAlertRepository) RestoreAlert(ctx context.Context, identifier string)
 	return nil
 }
 
+// BatchDismissAlerts 批量软屏蔽告警（优先按 alert_id 精准匹配，兼容 fingerprint）。
+func (r *PGAlertRepository) BatchDismissAlerts(ctx context.Context, identifiers []string, dismissedBy string, dismissedAt time.Time) error {
+	if len(identifiers) == 0 {
+		return nil
+	}
+	query := `
+		UPDATE incident_alerts
+		SET dismissed_at = $1, dismissed_by = $2
+		WHERE alert_id = ANY($3) OR (alert_id IS NULL AND fingerprint = ANY($3))
+	`
+	_, err := r.pool.Exec(ctx, query, dismissedAt, dismissedBy, identifiers)
+	if err != nil {
+		return fmt.Errorf("batch dismiss alerts in pg: %w", err)
+	}
+	return nil
+}
+
+// BatchRestoreAlerts 批量恢复已被软屏蔽的告警。
+func (r *PGAlertRepository) BatchRestoreAlerts(ctx context.Context, identifiers []string) error {
+	if len(identifiers) == 0 {
+		return nil
+	}
+	query := `
+		UPDATE incident_alerts
+		SET dismissed_at = NULL, dismissed_by = NULL
+		WHERE alert_id = ANY($1) OR (alert_id IS NULL AND fingerprint = ANY($1))
+	`
+	_, err := r.pool.Exec(ctx, query, identifiers)
+	if err != nil {
+		return fmt.Errorf("batch restore alerts in pg: %w", err)
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // 内存 Fallback 实现: MemAlertRepository
 // ---------------------------------------------------------------------------
@@ -1756,6 +1792,54 @@ func (m *MemAlertRepository) RestoreAlert(_ context.Context, identifier string) 
 	}
 	for _, a := range m.alerts {
 		if (a.ID != "" && a.ID == identifier) || a.Fingerprint == identifier {
+			a.DismissedAt = nil
+			a.DismissedBy = ""
+		}
+	}
+	return nil
+}
+
+func (m *MemAlertRepository) BatchDismissAlerts(_ context.Context, identifiers []string, dismissedBy string, dismissedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idSet := make(map[string]struct{}, len(identifiers))
+	for _, id := range identifiers {
+		idSet[id] = struct{}{}
+	}
+	for _, inc := range m.incidents {
+		for _, a := range inc.Alerts {
+			if _, ok1 := idSet[a.ID]; ok1 || (a.Fingerprint != "" && func() bool { _, ok := idSet[a.Fingerprint]; return ok }()) {
+				a.DismissedAt = &dismissedAt
+				a.DismissedBy = dismissedBy
+			}
+		}
+	}
+	for _, a := range m.alerts {
+		if _, ok1 := idSet[a.ID]; ok1 || (a.Fingerprint != "" && func() bool { _, ok := idSet[a.Fingerprint]; return ok }()) {
+			a.DismissedAt = &dismissedAt
+			a.DismissedBy = dismissedBy
+		}
+	}
+	return nil
+}
+
+func (m *MemAlertRepository) BatchRestoreAlerts(_ context.Context, identifiers []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idSet := make(map[string]struct{}, len(identifiers))
+	for _, id := range identifiers {
+		idSet[id] = struct{}{}
+	}
+	for _, inc := range m.incidents {
+		for _, a := range inc.Alerts {
+			if _, ok1 := idSet[a.ID]; ok1 || (a.Fingerprint != "" && func() bool { _, ok := idSet[a.Fingerprint]; return ok }()) {
+				a.DismissedAt = nil
+				a.DismissedBy = ""
+			}
+		}
+	}
+	for _, a := range m.alerts {
+		if _, ok1 := idSet[a.ID]; ok1 || (a.Fingerprint != "" && func() bool { _, ok := idSet[a.Fingerprint]; return ok }()) {
 			a.DismissedAt = nil
 			a.DismissedBy = ""
 		}
