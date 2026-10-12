@@ -159,7 +159,7 @@ export default function Login() {
             网络智能运维平台
           </Title>
           <div style={{ color: 'rgba(255, 255, 255, 0.55)', fontSize: 13, marginTop: 6, letterSpacing: '0.2px' }}>
-            AI-Native Network Digital Twin & Autonomous Ops
+            AI-Native Network Intelligent Operations Platform
           </div>
         </div>
 
