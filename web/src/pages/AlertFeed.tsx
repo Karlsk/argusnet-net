@@ -30,7 +30,6 @@ import {
   StopOutlined,
   UndoOutlined,
   EyeInvisibleOutlined,
-  CheckCircleOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {

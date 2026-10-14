@@ -29,6 +29,12 @@ export interface SystemConfig {
   rate_limit_burst: number;
   cb_failure_threshold: number;
   cb_cooldown_seconds: number;
+  // 智能排障与 RCA 策略 (AIOps & Root Cause Analysis)
+  rca_auto_analyze?: boolean;
+  rca_strategy?: 'sop' | 'ai' | 'hybrid';
+  rca_trigger_severity?: 'all' | 'critical_only' | 'major_critical';
+  rca_timeout_seconds?: number;
+  rca_max_concurrent_tasks?: number;
 }
 
 /** 获取当前系统设置 — GET /api/v1/config */

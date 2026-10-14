@@ -48,10 +48,17 @@ type DynamicConfig struct {
 	AutoCheckpoint        bool `json:"auto_checkpoint"`
 
 	// API 安全及高可用 (RateLimit & CircuitBreaker)
-	RateLimitRPS      float64       `json:"rate_limit_rps"`
-	RateLimitBurst    int           `json:"rate_limit_burst"`
-	CBFailureThreshold int           `json:"cb_failure_threshold"`
-	CBCooldownSeconds int           `json:"cb_cooldown_seconds"`
+	RateLimitRPS       float64 `json:"rate_limit_rps"`
+	RateLimitBurst     int     `json:"rate_limit_burst"`
+	CBFailureThreshold int     `json:"cb_failure_threshold"`
+	CBCooldownSeconds  int     `json:"cb_cooldown_seconds"`
+
+	// 智能排障与 RCA 策略 (AIOps & Root Cause Analysis)
+	RCAAutoAnalyze        bool   `json:"rca_auto_analyze"`         // 发生事件时是否自动触发后台静默排查
+	RCAStrategy           string `json:"rca_strategy"`             // 排查策略模式: "sop" (标准SOP) | "ai" (纯AI) | "hybrid" (混合研判)
+	RCATriggerSeverity    string `json:"rca_trigger_severity"`     // 自动排查触发等级: "all" | "critical_only" | "high_critical"
+	RCATimeoutSeconds     int    `json:"rca_timeout_seconds"`      // 排查超时时间 (秒)
+	RCAMaxConcurrentTasks int    `json:"rca_max_concurrent_tasks"` // 最大并发后台排查任务数
 }
 
 // ConfigManager 动态配置管理器
@@ -110,6 +117,11 @@ func NewConfigManager(
 			RateLimitBurst:        200,
 			CBFailureThreshold:    5,
 			CBCooldownSeconds:     cbCooldown,
+			RCAAutoAnalyze:        false,
+			RCAStrategy:           "sop",
+			RCATriggerSeverity:    "major_critical",
+			RCATimeoutSeconds:     120,
+			RCAMaxConcurrentTasks: 3,
 		},
 	}
 
@@ -134,6 +146,19 @@ func (m *ConfigManager) LoadAndApply(ctx context.Context) error {
 	var loaded DynamicConfig
 	if err := json.Unmarshal(rec.Value, &loaded); err != nil {
 		return fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	if loaded.RCAStrategy == "" {
+		loaded.RCAStrategy = "sop"
+	}
+	if loaded.RCATriggerSeverity == "" {
+		loaded.RCATriggerSeverity = "major_critical"
+	}
+	if loaded.RCATimeoutSeconds <= 0 {
+		loaded.RCATimeoutSeconds = 120
+	}
+	if loaded.RCAMaxConcurrentTasks <= 0 {
+		loaded.RCAMaxConcurrentTasks = 3
 	}
 
 	m.current = loaded

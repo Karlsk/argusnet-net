@@ -28,7 +28,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	_ "gitlab.com/pml/network-digital-twin/docs/swagger"
+	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/api"
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/config"
@@ -435,6 +435,32 @@ func main() {
 	}
 	sopClient := sop.NewHTTPClient(cfg.SOP)
 	rcaSvc := service.NewRCAService(alertRepo, rcaRepo, sopClient)
+	rcaSvc.SetConfigManager(configMgr)
+
+	// 11.3 串联全局事件自动化排障 Hook（根据系统设置的动态策略自动调度后台排查）
+	alertSvc.SetIncidentHook(func(ctx context.Context, inc *alert.Incident) {
+		if configMgr == nil || inc == nil {
+			return
+		}
+		dynCfg := configMgr.Get()
+		if !dynCfg.RCAAutoAnalyze {
+			return
+		}
+		// 校验触发严重度策略
+		switch dynCfg.RCATriggerSeverity {
+		case "critical_only":
+			if inc.Severity != alert.SeverityCritical {
+				return
+			}
+		case "major_critical":
+			if inc.Severity != alert.SeverityCritical && inc.Severity != alert.SeverityMajor {
+				return
+			}
+		}
+		if err := rcaSvc.StartAutoAnalysis(ctx, inc); err != nil {
+			slog.Warn("auto analyze incident failed", "incident_id", inc.ID, "error", err)
+		}
+	})
 
 	// 11.5 初始化 UserRepository 与 AuthService
 	var userRepo repository.UserRepository

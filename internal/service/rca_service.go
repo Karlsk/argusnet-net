@@ -33,6 +33,7 @@ type RCAService struct {
 	alertRepo repository.AlertRepository
 	rcaRepo   repository.RCARepository
 	sopClient sop.Client
+	configMgr *ConfigManager
 	tasksMu   sync.Mutex
 	tasks     map[string]*rcaActiveTask
 }
@@ -48,6 +49,34 @@ func NewRCAService(
 		rcaRepo:   rcaRepo,
 		sopClient: sopClient,
 		tasks:     make(map[string]*rcaActiveTask),
+	}
+}
+
+// SetConfigManager 注入动态系统配置管理器
+func (s *RCAService) SetConfigManager(cm *ConfigManager) {
+	s.configMgr = cm
+}
+
+func (s *RCAService) getStrategy() string {
+	if s.configMgr != nil {
+		strat := s.configMgr.Get().RCAStrategy
+		if strat != "" {
+			return strat
+		}
+	}
+	return "sop"
+}
+
+func strategyDesc(strategy string) string {
+	switch strategy {
+	case "hybrid":
+		return "SOP + AI 协同研判"
+	case "ai":
+		return "纯 AI 深度推理"
+	case "sop":
+		return "标准 SOP 自动化排查"
+	default:
+		return strategy
 	}
 }
 
@@ -169,7 +198,19 @@ func (s *RCAService) AnalyzeIncidentStream(
 		}
 	}
 
-	// 4. 检查当前是否已有正在后台执行的任务，或创建新任务
+	// 4. 检查诊断研判策略：目前仅支持 "sop"（标准 SOP 自动化排查），其他策略暂不支持
+	strategy := s.getStrategy()
+	if strategy != "sop" {
+		errMsg := fmt.Sprintf("当前排查策略 [%s] 暂未支持，请在「系统设置」-「智能排障策略」中切换为「标准 SOP 自动化排查」模式", strategyDesc(strategy))
+		onEvent(sop.SOPStreamEvent{
+			Type:        sop.EventError,
+			Error:       errMsg,
+			TimestampMs: time.Now().UnixMilli(),
+		})
+		return errors.New(errMsg)
+	}
+
+	// 5. 检查当前是否已有正在后台执行的任务，或创建新任务
 	task := s.getOrCreateTask(inc, force)
 
 	// 4. 注册当前客户端 listener 并补发历史已完成的 steps
@@ -288,10 +329,40 @@ func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActive
 	return task
 }
 
+// StartAutoAnalysis 针对新事件启动后台自动化排障（如果尚未在排查且无完成报告）
+func (s *RCAService) StartAutoAnalysis(ctx context.Context, inc *alert.Incident) error {
+	if inc == nil {
+		return alert.ErrIncidentNotFound
+	}
+
+	strategy := s.getStrategy()
+	if strategy != "sop" {
+		slog.Warn("auto rca skipped: strategy not supported yet", "incident_id", inc.ID, "strategy", strategy)
+		return fmt.Errorf("strategy %s not supported yet", strategy)
+	}
+
+	// 检查是否有最近的已完成或运行中报告
+	if s.rcaRepo != nil {
+		cachedReport, _, err := s.rcaRepo.GetLatestReport(ctx, inc.ID)
+		if err == nil && cachedReport != nil && (cachedReport.Status == "completed" || cachedReport.Status == "running") {
+			slog.Debug("auto rca skipped: task already running or report exists", "incident_id", inc.ID)
+			return nil
+		}
+	}
+
+	_ = s.getOrCreateTask(inc, false)
+	slog.Info("auto rca task dispatched in background", "incident_id", inc.ID)
+	return nil
+}
+
 // runBackgroundTask 在后台独立运行 SOP 流水线，并实时将结果持久化入库与广播
 func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask) {
-	// 后台独立 Context，最长允许执行 5 分钟
-	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// 后台独立 Context，按系统设置配置的超时时间执行（默认 120s，最大兜底 5 分钟）
+	timeout := 120 * time.Second
+	if s.configMgr != nil && s.configMgr.Get().RCATimeoutSeconds > 0 {
+		timeout = time.Duration(s.configMgr.Get().RCATimeoutSeconds) * time.Second
+	}
+	bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	task.mu.Lock()

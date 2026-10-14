@@ -18,6 +18,8 @@ import {
   Row,
   Col,
   Typography,
+  Radio,
+  Alert,
 } from 'antd';
 import {
   SettingOutlined,
@@ -36,6 +38,7 @@ import {
   ReloadOutlined,
   ExclamationCircleOutlined,
   ApiOutlined,
+  AimOutlined,
 } from '@ant-design/icons';
 import { fetchSystemConfig, saveSystemConfig, type SystemConfig } from '../api/config';
 import { fetchConnectors, updateConnector, testConnector, toggleConnectorStatus, type ConnectorItem } from '../api/connector';
@@ -75,6 +78,11 @@ export default function Settings() {
       form.setFieldsValue({
         ...cfg,
         sync_interval_mins: Math.round(parseDurationToMins(cfg.sync_interval)),
+        rca_auto_analyze: cfg.rca_auto_analyze ?? false,
+        rca_strategy: cfg.rca_strategy || 'sop',
+        rca_trigger_severity: cfg.rca_trigger_severity || 'major_critical',
+        rca_timeout_seconds: cfg.rca_timeout_seconds || 60,
+        rca_max_concurrent_tasks: cfg.rca_max_concurrent_tasks || 3,
       });
     } catch (err: unknown) {
       message.error(`加载配置失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -627,6 +635,134 @@ export default function Settings() {
             extra="全量同步成功后是否立即自动创建一份快照归档备份"
           >
             <Switch />
+          </Form.Item>
+        </Card>
+      ),
+    },
+    {
+      key: 'diagnosis',
+      label: (
+        <span>
+          <AimOutlined />
+          智能排障策略
+        </span>
+      ),
+      forceRender: true,
+      children: (
+        <Card
+          bordered={false}
+          style={{ background: 'transparent' }}
+          title={
+            <span style={{ color: 'var(--text-primary)' }}>
+              AIOps 根因分析与自动化诊断策略
+            </span>
+          }
+        >
+          {/* 策略概览提示 */}
+          <Alert
+            message="事件级处理器全局收敛策略"
+            description="无需对每一个告警事件单独配置繁琐的处理器。平台采用统一的全局收敛策略：当告警流聚合成 Incident 时，系统根据下方配置自动或手动调度对应诊断引擎，确保排查结果确定性与快速收敛。"
+            type="info"
+            showIcon
+            style={{ marginBottom: 20 }}
+          />
+
+          <Form.Item
+            name="rca_auto_analyze"
+            label="事件自动诊断"
+            valuePropName="checked"
+            extra="开启后，当系统聚合生成新的故障事件 (Incident) 时，将在后台自动发起静默排障分析，无需人工等待"
+          >
+            <Switch />
+          </Form.Item>
+
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, curr) => prev.rca_auto_analyze !== curr.rca_auto_analyze}
+          >
+            {({ getFieldValue }) => {
+              const autoEnabled = getFieldValue('rca_auto_analyze');
+              return (
+                <Form.Item
+                  name="rca_trigger_severity"
+                  label="自动触发严重度"
+                  rules={[{ required: true }]}
+                  extra="限制仅对满足严重度阈值的故障事件自动拉起后台排查，避免低危告警突发造成算力与网络压力"
+                >
+                  <Select style={{ width: 280 }} disabled={!autoEnabled}>
+                    <Select.Option value="major_critical">重要与严重故障 (Major & Critical，推荐)</Select.Option>
+                    <Select.Option value="critical_only">仅严重故障 (Critical Only)</Select.Option>
+                    <Select.Option value="all">所有告警级别 (All)</Select.Option>
+                  </Select>
+                </Form.Item>
+              );
+            }}
+          </Form.Item>
+
+          <Form.Item
+            name="rca_strategy"
+            label="诊断研判策略"
+            rules={[{ required: true, message: '请选择诊断研判策略' }]}
+            extra="决定排查执行时采用的技术路线：推荐采用标准 SOP 自动化排查模式"
+          >
+            <Radio.Group style={{ width: '100%' }}>
+              <Row gutter={[16, 16]}>
+                <Col span={24}>
+                  <Radio value="sop" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                    <div>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        标准 SOP 自动化排查 (SOP Only) <Tag color="blue">推荐</Tag>
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 2 }}>
+                        基于成熟网络运维专家经验与 RFC 标准的确定性规则剧本，执行快、结果白盒可审计、零大模型幻觉风险。
+                      </div>
+                    </div>
+                  </Radio>
+                </Col>
+                <Col span={24}>
+                  <Radio value="hybrid" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                    <div>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        SOP + AI 协同研判模式 (Hybrid)
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 2 }}>
+                        先严格执行确定性 SOP 采集网络探针、协议状态与实时遥测指标，再由大模型融合拓扑与指标推导根因并输出白话处置建议。
+                      </div>
+                    </div>
+                  </Radio>
+                </Col>
+                <Col span={24}>
+                  <Radio value="ai" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                    <div>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        纯 AI 深度自主推理 (AI Agent Only)
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 2 }}>
+                        直接由 LLM Agent 针对多源告警上下文与图知识库进行多步反思与逻辑推演，适合探索疑难杂症，但耗时稍长。
+                      </div>
+                    </div>
+                  </Radio>
+                </Col>
+              </Row>
+            </Radio.Group>
+          </Form.Item>
+
+          <Form.Item
+            name="rca_timeout_seconds"
+            label="排障单次超时 (秒)"
+            rules={[{ required: true }]}
+            extra="单次诊断任务最大允许执行时长，超时后自动中止保护设备及通道资源"
+          >
+            <InputNumber min={10} max={600} style={{ width: 150 }} />
+          </Form.Item>
+
+          <Form.Item
+            name="rca_max_concurrent_tasks"
+            label="最大后台并发排障数"
+            rules={[{ required: true }]}
+            extra="限制后台同时并发执行排查的 Worker 任务上限，防止告警风暴时造成控制器与网络设备压力"
+          >
+            <InputNumber min={1} max={20} style={{ width: 150 }} />
           </Form.Item>
         </Card>
       ),

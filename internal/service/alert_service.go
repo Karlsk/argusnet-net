@@ -13,8 +13,14 @@ import (
 
 // AlertService 告警接入、事件化聚合与持久化服务。
 type AlertService struct {
-	aggregator *alert.AlertAggregator
-	repo       repository.AlertRepository
+	aggregator     *alert.AlertAggregator
+	repo           repository.AlertRepository
+	onIncidentHook func(ctx context.Context, inc *alert.Incident)
+}
+
+// SetIncidentHook 设置事件产生/更新时的异步回调
+func (s *AlertService) SetIncidentHook(hook func(ctx context.Context, inc *alert.Incident)) {
+	s.onIncidentHook = hook
 }
 
 // NewAlertService 创建 AlertService 实例。
@@ -95,11 +101,14 @@ func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert
 		}
 	}
 
-	slog.Info("alerts ingested and aggregated",
-		"raw_count", len(alerts),
-		"normalized_count", len(normList),
-		"incidents_count", len(incidents),
-	)
+	// 3. 若注册了 Incident 回调，异步触发（用于后台自动化诊断等场景）
+	if s.onIncidentHook != nil && len(incidents) > 0 {
+		for _, inc := range incidents {
+			if inc.Status != alert.IncidentStatusResolved {
+				go s.onIncidentHook(context.Background(), inc)
+			}
+		}
+	}
 
 	return incidents, nil
 }
