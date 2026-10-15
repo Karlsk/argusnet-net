@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Modal,
-  Card,
   Tag,
   Button,
   Space,
@@ -31,6 +30,7 @@ import {
   FormOutlined,
   ApartmentOutlined,
   BranchesOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
@@ -48,6 +48,21 @@ import {
 import { AIReasoningViewer } from './AIReasoningViewer';
 
 const { Text } = Typography;
+
+// 提取诊断摘要简明文本（用于默认小篇幅卡片展示，去除复杂符号并截断）
+function cleanSummarySnippet(content?: string, maxLen = 130): string {
+  if (!content) return '诊断分析已完成，暂无补充推导说明。';
+  const clean = content
+    .replace(/```[\s\S]*?```/g, '[日志/证据]')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/#{1,6}\s+/g, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length <= maxLen) return clean;
+  return clean.slice(0, maxLen) + '...';
+}
 
 // 深度反转义与智能预清洗（提取 markdown 代码块中的 JSON 或转义的嵌套 JSON 字符串）
 function cleanAndNormalizeData(data: any): any {
@@ -288,6 +303,8 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [customText, setCustomText] = useState('');
   const [tempRating, setTempRating] = useState(5);
+  // 是否展开完整沉浸式诊断报告视图（默认收起为小篇幅报告，同时展示流水线；支持点击展开）
+  const [isReportExpanded, setIsReportExpanded] = useState<boolean>(false);
   // 流水线并发分支 Tab 当前激活的 key（对应具体 sub_workflow_id）
   const [activeTabKey, setActiveTabKey] = useState<string>('');
   // 秒表：分析期间实时计时，完成后持久显示总耗时
@@ -357,6 +374,7 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
     setSelectedNodeId(null);
     setElapsedMs(0);
     setAnalyzing(true);
+    setIsReportExpanded(false);
     onAnalyzingChange?.(incident.id, true);
     // 启动秒表
     startTimeRef.current = Date.now();
@@ -943,37 +961,619 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
           关闭
         </Button>,
       ]}
-      style={{ top: 20 }}
+      style={{ top: 16 }}
+      styles={{
+        body: {
+          padding: '10px 16px',
+          height: 'calc(88vh - 40px)',
+          maxHeight: 'calc(100vh - 80px)',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+        },
+      }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {/* 顶部事件上下文卡片 */}
-        <div
-          style={{
-            padding: '10px 14px',
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 8,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden' }}>
-            <Tag color={severityColor(incident.severity)} style={{ margin: 0 }}>
-              {incident.severity.toUpperCase()}
-            </Tag>
-            <strong style={{ fontSize: 13, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-              {incident.title}
-            </strong>
-          </div>
-          <Space size="small">
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>故障源实体:</span>
-            <Text code style={{ fontSize: 12 }}>{incident.primary_uri}</Text>
-          </Space>
-        </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, height: '100%', overflow: 'hidden' }}>
+        {/* 顶部：置顶根因看板（默认篇幅精简适中，同时展示流水线；支持点击一键展开沉浸大报告） */}
+        {result ? (() => {
+          const isCancelled = result.root_cause_type === 'ManualCancelled' || (result.description && result.description.includes('中止'));
+          return (
+            <div
+              style={{
+                padding: isReportExpanded ? '6px 12px' : '8px 12px',
+                background: isCancelled
+                  ? 'linear-gradient(135deg, rgba(250, 140, 22, 0.08) 0%, rgba(255, 77, 79, 0.04) 100%)'
+                  : 'linear-gradient(135deg, rgba(22, 119, 255, 0.08) 0%, rgba(82, 196, 26, 0.05) 100%)',
+                border: isCancelled
+                  ? '1px solid rgba(250, 140, 22, 0.35)'
+                  : '1px solid rgba(22, 119, 255, 0.3)',
+                borderRadius: 8,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                flexShrink: 0,
+              }}
+            >
+              {/* 第一行：事件与根因信息 Header + 展开/收起主控制按钮 */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Tag color={severityColor(incident.severity)} style={{ margin: 0, fontSize: 11 }}>
+                    {incident.severity.toUpperCase()}
+                  </Tag>
+                  <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                    {incident.title}
+                  </strong>
+                  <span style={{ color: 'var(--border-color)', margin: '0 2px' }}>|</span>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    {isCancelled ? '关联实体:' : '根因实体:'}{' '}
+                    <Text code style={{ fontSize: 12, color: isCancelled ? '#fa8c16' : '#1677ff' }}>
+                      {result.root_cause_uri || incident.primary_uri}
+                    </Text>
+                  </span>
+                  <Tag color={isCancelled ? 'default' : 'volcano'} style={{ margin: 0, fontSize: 11 }}>
+                    {result.root_cause_type || 'Unknown'}
+                  </Tag>
+                  {isCancelled && <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>已手动终止</Tag>}
+                </div>
 
-        {/* 主工作区：左侧流水线列表（Tab 切换子流程）+ 右侧节点详情面板 */}
-        <div style={{ display: 'flex', gap: 12, height: '58vh', minHeight: 460 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  {result.completed_at && (
+                    <span style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                      <ClockCircleOutlined style={{ marginRight: 4, color: '#1677ff' }} />
+                      <span style={{ fontFamily: 'monospace' }}>{formatReportTime(result.completed_at)}</span>
+                    </span>
+                  )}
+
+                  <Button
+                    type={isReportExpanded ? 'default' : 'primary'}
+                    size="small"
+                    icon={isReportExpanded ? <ApartmentOutlined /> : <FileTextOutlined />}
+                    onClick={() => setIsReportExpanded(!isReportExpanded)}
+                    style={{ fontWeight: 500 }}
+                  >
+                    {isReportExpanded ? '收起报告 / 查看流水线' : '📖 展开完整诊断报告'}
+                  </Button>
+                </div>
+              </div>
+
+              {/* 第二行与第三行：仅在默认小篇幅模式下常驻展示（篇幅紧凑精致，无需内滚抠字） */}
+              {!isReportExpanded && (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+                    {/* 左侧：核心推导摘要 */}
+                    <div style={{ flex: 1, minWidth: 280, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ fontSize: 12, color: 'var(--text-primary)', lineHeight: '18px' }}>
+                        <span style={{ color: 'var(--text-secondary)', marginRight: 4 }}>💡 诊断结论:</span>
+                        <span>{cleanSummarySnippet(result.description, 130)}</span>
+                        <Button
+                          type="link"
+                          size="small"
+                          onClick={() => setIsReportExpanded(true)}
+                          style={{ padding: '0 4px', fontSize: 11, height: 'auto', fontWeight: 500 }}
+                        >
+                          展开推理全文 ↗
+                        </Button>
+                      </div>
+
+                      {result.impact_scope && result.impact_scope.length > 0 && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>受波及实体:</span>
+                          {result.impact_scope.slice(0, 4).map((uri) => (
+                            <Tag key={uri} color="default" style={{ fontSize: 10, margin: 0, padding: '0 4px' }}>
+                              {uri}
+                            </Tag>
+                          ))}
+                          {result.impact_scope.length > 4 && (
+                            <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>+{result.impact_scope.length - 4}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 右侧：推荐自愈预案（紧凑展示） */}
+                    <div style={{ width: 320, minWidth: 240, flexShrink: 0 }}>
+                      <AntdAlert
+                        type={isCancelled ? 'warning' : 'info'}
+                        showIcon
+                        icon={isCancelled ? <StopOutlined style={{ color: '#fa8c16' }} /> : <ThunderboltOutlined style={{ color: '#1677ff' }} />}
+                        message={<span style={{ fontSize: 11, fontWeight: 600 }}>{isCancelled ? '排障建议' : '推荐自愈预案'}</span>}
+                        description={
+                          <div style={{ fontSize: 11, maxHeight: 36, overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: '16px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                            {result.mitigation_action || (isCancelled ? '流程已中止，建议检查告警源并按需重新发起排查。' : '暂无预案')}
+                          </div>
+                        }
+                        style={{
+                          background: isCancelled ? 'rgba(250, 140, 22, 0.08)' : 'rgba(22, 119, 255, 0.08)',
+                          border: isCancelled ? '1px solid rgba(250, 140, 22, 0.3)' : '1px solid rgba(22, 119, 255, 0.3)',
+                          padding: '3px 8px',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 第三行：专家打分与快捷反馈条（若非中止） */}
+                  {!isCancelled && (
+                    <div
+                      style={{
+                        paddingTop: 4,
+                        borderTop: '1px dashed var(--border-color)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                      }}
+                    >
+                      <Space size="small" align="center">
+                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                          ⭐ 诊断效果评价:
+                        </span>
+                        <Rate
+                          disabled={submittingFeedback || analyzing}
+                          value={userRating}
+                          onChange={handleRatingChange}
+                          tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
+                          style={{ fontSize: 13 }}
+                        />
+                        <span style={{ fontSize: 11, color: userRating > 0 ? '#faad14' : 'var(--text-secondary)' }}>
+                          {userRating === 5 && '🌟 非常准确'}
+                          {userRating === 4 && '👍 符合预期'}
+                          {userRating === 3 && '👌 基本可用'}
+                          {userRating === 2 && '👎 建议不准'}
+                          {userRating === 1 && '❌ 根因误判'}
+                          {userRating === 0 && '(点击星级打分)'}
+                        </span>
+                      </Space>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Space size={4} wrap align="center">
+                          {(userRating >= 4 || userRating === 0 ? [
+                            '🎯 根因准',
+                            '⚡ 排查快',
+                            '🛠️ 预案有效',
+                            '✅ 建议清晰',
+                          ] : [
+                            '❌ 根因误判',
+                            '⚠️ 步骤不全',
+                            '🐌 耗时过长',
+                            '❓ 建议不可行',
+                          ]).map((tag) => {
+                            const isSelected = userFeedback === tag || userFeedback.includes(tag);
+                            return (
+                              <Tag
+                                key={tag}
+                                color={isSelected ? (userRating >= 4 || userRating === 0 ? 'blue' : 'volcano') : 'default'}
+                                onClick={() => handleFeedbackTagClick(tag)}
+                                style={{
+                                  cursor: submittingFeedback ? 'not-allowed' : 'pointer',
+                                  fontSize: 10,
+                                  padding: '0 6px',
+                                  margin: 0,
+                                  userSelect: 'none',
+                                  lineHeight: '18px',
+                                }}
+                              >
+                                {tag}
+                              </Tag>
+                            );
+                          })}
+                        </Space>
+
+                        <Popover
+                          content={
+                            <div style={{ width: 340, display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                                  📝 诊断评价与详细反馈
+                                </span>
+                                <Rate
+                                  value={tempRating}
+                                  onChange={setTempRating}
+                                  tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
+                                  style={{ fontSize: 14 }}
+                                />
+                              </div>
+
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>快捷原因标签 (点击快速追加):</span>
+                                <Space size={4} wrap>
+                                  {(tempRating >= 4 ? [
+                                    '🎯 根因准',
+                                    '⚡ 排查快',
+                                    '🛠️ 预案有效',
+                                    '✅ 建议清晰',
+                                  ] : [
+                                    '❌ 根因误判',
+                                    '⚠️ 步骤不全',
+                                    '🐌 耗时过长',
+                                    '❓ 建议不可行',
+                                  ]).map((tag) => (
+                                    <Tag
+                                      key={tag}
+                                      color={customText.includes(tag) ? (tempRating >= 4 ? 'blue' : 'volcano') : 'default'}
+                                      onClick={() => {
+                                        if (customText.includes(tag)) {
+                                          setCustomText(customText.replace(tag, '').replace(/\s+/g, ' ').trim());
+                                        } else {
+                                          setCustomText(customText ? `${customText} ${tag}` : tag);
+                                        }
+                                      }}
+                                      style={{ cursor: 'pointer', fontSize: 11, padding: '0 6px', margin: 0 }}
+                                    >
+                                      {tag}
+                                    </Tag>
+                                  ))}
+                                </Space>
+                              </div>
+
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>自定义说明 / 实际根因:</span>
+                                <Input.TextArea
+                                  rows={3}
+                                  maxLength={300}
+                                  showCount
+                                  placeholder="可在此输入现场排查出的实际故障根因或排障改进建议..."
+                                  value={customText}
+                                  onChange={(e) => setCustomText(e.target.value)}
+                                  style={{ fontSize: 12 }}
+                                />
+                              </div>
+
+                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                                <Button size="small" onClick={() => setPopoverOpen(false)}>
+                                  取消
+                                </Button>
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  loading={submittingFeedback}
+                                  onClick={handleSaveCustomFeedback}
+                                >
+                                  保存评价
+                                </Button>
+                              </div>
+                            </div>
+                          }
+                          title={null}
+                          trigger="click"
+                          open={popoverOpen}
+                          onOpenChange={(open) => {
+                            if (open) {
+                              setTempRating(userRating > 0 ? userRating : 5);
+                              setCustomText(userFeedback || '');
+                            }
+                            setPopoverOpen(open);
+                          }}
+                          placement="bottomRight"
+                        >
+                          <Button
+                            size="small"
+                            type={userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback) ? 'primary' : 'default'}
+                            ghost={Boolean(userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback))}
+                            icon={<FormOutlined />}
+                            style={{ fontSize: 11, height: 20, padding: '0 6px' }}
+                          >
+                            {userFeedback ? '修改评价' : '详细评价'}
+                          </Button>
+                        </Popover>
+
+                        {userFeedback && (
+                          <span style={{ fontSize: 11, color: 'var(--text-secondary)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            💬 {userFeedback}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })() : (
+          /* 无结果时：精简事件卡片 */
+          <div
+            style={{
+              padding: '6px 12px',
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 8,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden' }}>
+              <Tag color={severityColor(incident.severity)} style={{ margin: 0 }}>
+                {incident.severity.toUpperCase()}
+              </Tag>
+              <strong style={{ fontSize: 13, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+                {incident.title}
+              </strong>
+            </div>
+            <Space size="small">
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>故障源实体:</span>
+              <Text code style={{ fontSize: 12 }}>{incident.primary_uri}</Text>
+            </Space>
+          </div>
+        )}
+
+        {/* 主工作区：根据 isReportExpanded 切换沉浸式报告工作台 vs SOP 流水线双栏视图 */}
+        {isReportExpanded && result ? (() => {
+          const isCancelled = result.root_cause_type === 'ManualCancelled' || (result.description && result.description.includes('中止'));
+          return (
+            <div
+              style={{
+                flex: 1,
+                minHeight: 320,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+                padding: '16px 20px',
+                background: 'rgba(0, 0, 0, 0.15)',
+                borderRadius: 8,
+                border: '1px solid var(--border-color)',
+              }}
+            >
+              {/* 沉浸工作台头部 */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: 10 }}>
+                <Space size={8}>
+                  <FileTextOutlined style={{ color: '#1677ff', fontSize: 16 }} />
+                  <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    智能排障诊断报告与处置方案
+                  </span>
+                  <Tag color="cyan">SOP 探针节点: {safeNodes.length} 个</Tag>
+                  {result.confidence > 0 && !isCancelled && (
+                    <Tag color="green">置信度 {result.confidence}%</Tag>
+                  )}
+                </Space>
+                <Button
+                  size="small"
+                  icon={<ApartmentOutlined />}
+                  onClick={() => setIsReportExpanded(false)}
+                >
+                  切换到 SOP 排障流水线
+                </Button>
+              </div>
+
+              {/* 1. 推荐自愈预案与处置指引 */}
+              <AntdAlert
+                type={isCancelled ? 'warning' : 'info'}
+                showIcon
+                icon={isCancelled ? <StopOutlined style={{ color: '#fa8c16' }} /> : <ThunderboltOutlined style={{ color: '#1677ff' }} />}
+                message={<span style={{ fontWeight: 600, fontSize: 13 }}>{isCancelled ? '人工中止处理与排查建议' : '推荐自愈预案与处置指引'}</span>}
+                description={
+                  <div style={{ fontSize: 12, lineHeight: '20px', whiteSpace: 'pre-wrap', marginTop: 4 }}>
+                    {result.mitigation_action || (isCancelled ? '流程已中止，建议检查告警源并按需重新发起排查。' : '暂无预案')}
+                  </div>
+                }
+                style={{
+                  background: isCancelled ? 'rgba(250, 140, 22, 0.08)' : 'rgba(22, 119, 255, 0.08)',
+                  border: isCancelled ? '1px solid rgba(250, 140, 22, 0.3)' : '1px solid rgba(22, 119, 255, 0.3)',
+                  padding: '10px 14px',
+                }}
+              />
+
+              {/* 2. 受波及实体范围 */}
+              {result.impact_scope && result.impact_scope.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '6px 12px', background: 'rgba(255, 255, 255, 0.03)', borderRadius: 6, border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>受波及实体范围:</span>
+                  {result.impact_scope.map((uri) => (
+                    <Tag key={uri} color="default" style={{ margin: 0, fontSize: 11 }}>
+                      {uri}
+                    </Tag>
+                  ))}
+                </div>
+              )}
+
+              {/* 3. AI 根因推导与思维链分析 (全文沉浸式展示，空间充裕，自适应纵向滚动，无截断) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Space size={6}>
+                    <AimOutlined style={{ color: '#52c41a' }} />
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      根因推理过程与决策证据链 (全文报告)
+                    </span>
+                  </Space>
+                </div>
+                <div
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.02)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-color)',
+                    padding: '14px 16px',
+                  }}
+                >
+                  <AIReasoningViewer
+                    content={result.description}
+                    theme="light"
+                    style={{ fontSize: 13, lineHeight: '22px' }}
+                  />
+                </div>
+              </div>
+
+              {/* 4. 诊断效果评价与专家反馈 */}
+              {!isCancelled && (
+                <div
+                  style={{
+                    padding: '12px 16px',
+                    background: 'rgba(255, 255, 255, 0.02)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-color)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 12,
+                    marginTop: 'auto',
+                  }}
+                >
+                  <Space size="middle" align="center">
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      ⭐ 诊断效果评价:
+                    </span>
+                    <Rate
+                      disabled={submittingFeedback || analyzing}
+                      value={userRating}
+                      onChange={handleRatingChange}
+                      tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
+                      style={{ fontSize: 14 }}
+                    />
+                    <span style={{ fontSize: 12, color: userRating > 0 ? '#faad14' : 'var(--text-secondary)' }}>
+                      {userRating === 5 && '🌟 非常准确'}
+                      {userRating === 4 && '👍 符合预期'}
+                      {userRating === 3 && '👌 基本可用'}
+                      {userRating === 2 && '👎 建议不准'}
+                      {userRating === 1 && '❌ 根因误判'}
+                      {userRating === 0 && '(点击星级打分)'}
+                    </span>
+                  </Space>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Space size={4} wrap align="center">
+                      {(userRating >= 4 || userRating === 0 ? [
+                        '🎯 根因准',
+                        '⚡ 排查快',
+                        '🛠️ 预案有效',
+                        '✅ 建议清晰',
+                      ] : [
+                        '❌ 根因误判',
+                        '⚠️ 步骤不全',
+                        '🐌 耗时过长',
+                        '❓ 建议不可行',
+                      ]).map((tag) => {
+                        const isSelected = userFeedback === tag || userFeedback.includes(tag);
+                        return (
+                          <Tag
+                            key={tag}
+                            color={isSelected ? (userRating >= 4 || userRating === 0 ? 'blue' : 'volcano') : 'default'}
+                            onClick={() => handleFeedbackTagClick(tag)}
+                            style={{
+                              cursor: submittingFeedback ? 'not-allowed' : 'pointer',
+                              fontSize: 11,
+                              padding: '2px 8px',
+                              margin: 0,
+                              userSelect: 'none',
+                            }}
+                          >
+                            {tag}
+                          </Tag>
+                        );
+                      })}
+                    </Space>
+
+                    <Popover
+                      content={
+                        <div style={{ width: 340, display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                              📝 诊断评价与详细反馈
+                            </span>
+                            <Rate
+                              value={tempRating}
+                              onChange={setTempRating}
+                              tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
+                              style={{ fontSize: 14 }}
+                            />
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>快捷原因标签 (点击快速追加):</span>
+                            <Space size={4} wrap>
+                              {(tempRating >= 4 ? [
+                                '🎯 根因准',
+                                '⚡ 排查快',
+                                '🛠️ 预案有效',
+                                '✅ 建议清晰',
+                              ] : [
+                                '❌ 根因误判',
+                                '⚠️ 步骤不全',
+                                '🐌 耗时过长',
+                                '❓ 建议不可行',
+                              ]).map((tag) => (
+                                <Tag
+                                  key={tag}
+                                  color={customText.includes(tag) ? (tempRating >= 4 ? 'blue' : 'volcano') : 'default'}
+                                  onClick={() => {
+                                    if (customText.includes(tag)) {
+                                      setCustomText(customText.replace(tag, '').replace(/\s+/g, ' ').trim());
+                                    } else {
+                                      setCustomText(customText ? `${customText} ${tag}` : tag);
+                                    }
+                                  }}
+                                  style={{ cursor: 'pointer', fontSize: 11, padding: '0 6px', margin: 0 }}
+                                >
+                                  {tag}
+                                </Tag>
+                              ))}
+                            </Space>
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>自定义说明 / 实际根因:</span>
+                            <Input.TextArea
+                              rows={3}
+                              maxLength={300}
+                              showCount
+                              placeholder="可在此输入现场排查出的实际故障根因或排障改进建议..."
+                              value={customText}
+                              onChange={(e) => setCustomText(e.target.value)}
+                              style={{ fontSize: 12 }}
+                            />
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                            <Button size="small" onClick={() => setPopoverOpen(false)}>
+                              取消
+                            </Button>
+                            <Button
+                              size="small"
+                              type="primary"
+                              loading={submittingFeedback}
+                              onClick={handleSaveCustomFeedback}
+                            >
+                              保存评价
+                            </Button>
+                          </div>
+                        </div>
+                      }
+                      title={null}
+                      trigger="click"
+                      open={popoverOpen}
+                      onOpenChange={(open) => {
+                        if (open) {
+                          setTempRating(userRating > 0 ? userRating : 5);
+                          setCustomText(userFeedback || '');
+                        }
+                        setPopoverOpen(open);
+                      }}
+                      placement="bottomRight"
+                    >
+                      <Button
+                        size="small"
+                        type={userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback) ? 'primary' : 'default'}
+                        ghost={Boolean(userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback))}
+                        icon={<FormOutlined />}
+                        style={{ fontSize: 11, height: 22, padding: '0 8px' }}
+                      >
+                        {userFeedback ? '修改评价' : '详细评价'}
+                      </Button>
+                    </Popover>
+
+                    {userFeedback && (
+                      <span style={{ fontSize: 11, color: 'var(--text-secondary)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        💬 {userFeedback}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })() : (
+          /* 原有的左侧流水线列表（Tab 切换子流程）+ 右侧节点详情面板 */
+          <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 320, overflow: 'hidden' }}>
           {/* 左侧：步骤流水线 */}
           <div
             ref={stepListRef}
@@ -1332,292 +1932,8 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
             )}
           </div>
         </div>
+        )}
 
-        {/* 底部：排障推导结论与自愈预案卡片 */}
-        {result && (() => {
-          const isCancelled = result.root_cause_type === 'ManualCancelled' || (result.description && result.description.includes('中止'));
-          return (
-            <Card
-              size="small"
-              style={{
-                background: isCancelled
-                  ? 'linear-gradient(135deg, rgba(250, 140, 22, 0.08) 0%, rgba(255, 77, 79, 0.05) 100%)'
-                  : 'linear-gradient(135deg, rgba(22, 119, 255, 0.08) 0%, rgba(82, 196, 26, 0.06) 100%)',
-                border: isCancelled
-                  ? '1px solid rgba(250, 140, 22, 0.35)'
-                  : '1px solid rgba(22, 119, 255, 0.3)',
-                borderRadius: 8,
-              }}
-              title={
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 8, flexWrap: 'wrap', gap: 8 }}>
-                  <Space>
-                    {isCancelled ? (
-                      <StopOutlined style={{ color: '#fa8c16' }} />
-                    ) : (
-                      <CheckCircleOutlined style={{ color: '#52c41a' }} />
-                    )}
-                    <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>
-                      {isCancelled ? '排障分析已人工中止' : 'AIOps 智能根因分析结论'}
-                    </span>
-                    {isCancelled ? (
-                      <Tag color="warning">已手动终止</Tag>
-                    ) : null}
-                  </Space>
-                  {result.completed_at && (
-                    <span style={{ fontSize: 12, fontWeight: 'normal', color: 'var(--text-secondary)' }}>
-                      <ClockCircleOutlined style={{ marginRight: 4, color: '#1677ff' }} />
-                      报告生成时间: <span style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>{formatReportTime(result.completed_at)}</span>
-                    </span>
-                  )}
-                </div>
-              }
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
-                <div style={{ flex: 1, minWidth: 320 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                    🎯 {isCancelled ? '关联实体:' : '根因实体:'}{' '}
-                    <Text code style={{ fontSize: 13, color: isCancelled ? '#fa8c16' : '#1677ff' }}>
-                      {result.root_cause_uri || incident.primary_uri}
-                    </Text>
-                    <Tag color={isCancelled ? 'default' : 'volcano'} style={{ marginLeft: 8 }}>
-                      {result.root_cause_type || 'Unknown'}
-                    </Tag>
-                  </div>
-                  <AIReasoningViewer
-                    content={result.description}
-                    theme="light"
-                    style={{ marginBottom: 6 }}
-                  />
-                  <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>影响实体范围:</span>
-                    {result.impact_scope?.map((uri) => (
-                      <Tag key={uri} color="default" style={{ fontSize: 11 }}>
-                        {uri}
-                      </Tag>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ textAlign: 'right', minWidth: 260 }}>
-                  <AntdAlert
-                    type={isCancelled ? 'warning' : 'info'}
-                    showIcon
-                    icon={isCancelled ? <StopOutlined style={{ color: '#fa8c16' }} /> : <ThunderboltOutlined style={{ color: '#1677ff' }} />}
-                    message={<span style={{ fontSize: 12, fontWeight: 600 }}>{isCancelled ? '排障建议' : '推荐自愈预案'}</span>}
-                    description={<span style={{ fontSize: 11 }}>{result.mitigation_action || (isCancelled ? '流程已中止，建议检查告警源并按需重新发起排查。' : '暂无预案')}</span>}
-                    style={{
-                      background: isCancelled ? 'rgba(250, 140, 22, 0.08)' : 'rgba(22, 119, 255, 0.08)',
-                      border: isCancelled ? '1px solid rgba(250, 140, 22, 0.3)' : '1px solid rgba(22, 119, 255, 0.3)',
-                      padding: '6px 10px',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* 运维专家评价与打分区 */}
-              {!isCancelled && (
-                <div
-                  style={{
-                    marginTop: 12,
-                    paddingTop: 10,
-                    borderTop: '1px dashed var(--border-color)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: 10,
-                    }}
-                  >
-                    <Space size="middle" align="center">
-                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                        ⭐ 诊断效果评价:
-                      </span>
-                      <Rate
-                        disabled={submittingFeedback || analyzing}
-                        value={userRating}
-                        onChange={handleRatingChange}
-                        tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
-                        style={{ fontSize: 15 }}
-                      />
-                      <span style={{ fontSize: 12, color: userRating > 0 ? '#faad14' : 'var(--text-secondary)' }}>
-                        {userRating === 5 && '🌟 非常准确'}
-                        {userRating === 4 && '👍 符合预期'}
-                        {userRating === 3 && '👌 基本可用'}
-                        {userRating === 2 && '👎 建议不准'}
-                        {userRating === 1 && '❌ 根因误判'}
-                        {userRating === 0 && '(点击星级打分)'}
-                      </span>
-                    </Space>
-
-                    {/* 快捷标签与自定义修改按钮 */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                      {/* 快捷标签 */}
-                      <Space size={6} wrap align="center">
-                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>快捷标签:</span>
-                        {(userRating >= 4 || userRating === 0 ? [
-                          '🎯 根因准',
-                          '⚡ 排查快',
-                          '🛠️ 预案有效',
-                          '✅ 建议清晰',
-                        ] : [
-                          '❌ 根因误判',
-                          '⚠️ 步骤不全',
-                          '🐌 耗时过长',
-                          '❓ 建议不可行',
-                        ]).map((tag) => {
-                          const isSelected = userFeedback === tag || userFeedback.includes(tag);
-                          return (
-                            <Tag
-                              key={tag}
-                              color={isSelected ? (userRating >= 4 || userRating === 0 ? 'blue' : 'volcano') : 'default'}
-                              onClick={() => handleFeedbackTagClick(tag)}
-                              style={{
-                                cursor: submittingFeedback ? 'not-allowed' : 'pointer',
-                                fontSize: 11,
-                                padding: '1px 8px',
-                                userSelect: 'none',
-                                transition: 'all 0.2s',
-                              }}
-                            >
-                              {tag}
-                            </Tag>
-                          );
-                        })}
-                      </Space>
-
-                      {/* 自定义深度评价 Popover 浮层 */}
-                      <Popover
-                        content={
-                          <div style={{ width: 340, display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                                📝 诊断评价与详细反馈
-                              </span>
-                              <Rate
-                                value={tempRating}
-                                onChange={setTempRating}
-                                tooltips={['根因误判', '建议不准', '基本可用', '符合预期', '非常准确']}
-                                style={{ fontSize: 14 }}
-                              />
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>快捷原因标签 (点击快速追加):</span>
-                              <Space size={4} wrap>
-                                {(tempRating >= 4 ? [
-                                  '🎯 根因准',
-                                  '⚡ 排查快',
-                                  '🛠️ 预案有效',
-                                  '✅ 建议清晰',
-                                ] : [
-                                  '❌ 根因误判',
-                                  '⚠️ 步骤不全',
-                                  '🐌 耗时过长',
-                                  '❓ 建议不可行',
-                                ]).map((tag) => (
-                                  <Tag
-                                    key={tag}
-                                    color={customText.includes(tag) ? (tempRating >= 4 ? 'blue' : 'volcano') : 'default'}
-                                    onClick={() => {
-                                      if (customText.includes(tag)) {
-                                        setCustomText(customText.replace(tag, '').replace(/\s+/g, ' ').trim());
-                                      } else {
-                                        setCustomText(customText ? `${customText} ${tag}` : tag);
-                                      }
-                                    }}
-                                    style={{ cursor: 'pointer', fontSize: 11, padding: '0 6px', margin: 0 }}
-                                  >
-                                    {tag}
-                                  </Tag>
-                                ))}
-                              </Space>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>自定义说明 / 实际根因:</span>
-                              <Input.TextArea
-                                rows={3}
-                                maxLength={300}
-                                showCount
-                                placeholder="可在此输入现场排查出的实际故障根因或排障改进建议..."
-                                value={customText}
-                                onChange={(e) => setCustomText(e.target.value)}
-                                style={{ fontSize: 12 }}
-                              />
-                            </div>
-
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-                              <Button size="small" onClick={() => setPopoverOpen(false)}>
-                                取消
-                              </Button>
-                              <Button
-                                size="small"
-                                type="primary"
-                                loading={submittingFeedback}
-                                onClick={handleSaveCustomFeedback}
-                              >
-                                保存评价
-                              </Button>
-                            </div>
-                          </div>
-                        }
-                        title={null}
-                        trigger="click"
-                        open={popoverOpen}
-                        onOpenChange={(open) => {
-                          if (open) {
-                            setTempRating(userRating > 0 ? userRating : 5);
-                            setCustomText(userFeedback || '');
-                          }
-                          setPopoverOpen(open);
-                        }}
-                        placement="topLeft"
-                      >
-                        <Button
-                          size="small"
-                          type={userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback) ? 'primary' : 'default'}
-                          ghost={Boolean(userFeedback && !['🎯 根因准', '⚡ 排查快', '🛠️ 预案有效', '✅ 建议清晰', '❌ 根因误判', '⚠️ 步骤不全', '🐌 耗时过长', '❓ 建议不可行'].includes(userFeedback))}
-                          icon={<FormOutlined />}
-                          style={{ fontSize: 12, height: 26, padding: '0 8px' }}
-                        >
-                          {userFeedback ? '修改评价/说明' : '自定义说明'}
-                        </Button>
-                      </Popover>
-                    </div>
-                  </div>
-
-                  {/* 详细评价内容回显栏 */}
-                  {userFeedback && (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--text-secondary)',
-                        background: 'rgba(255, 255, 255, 0.02)',
-                        border: '1px dashed var(--border-color)',
-                        padding: '4px 10px',
-                        borderRadius: 4,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                      }}
-                    >
-                      <span style={{ wordBreak: 'break-all' }}>
-                        💬 <strong style={{ color: 'var(--text-primary)' }}>评价备注:</strong> {userFeedback}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </Card>
-          );
-        })()}
       </div>
     </Modal>
   );
