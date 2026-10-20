@@ -214,5 +214,34 @@ func (h *ProviderHandler) TestProvider(c *gin.Context) {
 		return
 	}
 
+	if p.ProviderType == provider.ProviderTypeInfluxDB {
+		var iCfg provider.InfluxDBConfig
+		if err := json.Unmarshal(p.Config, &iCfg); err != nil {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid influxdb config JSON")
+			return
+		}
+		client, err := provider.NewInfluxClient(iCfg)
+		if err != nil {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+			return
+		}
+		res, err := client.Ping(c.Request.Context())
+		now := time.Now()
+		if err != nil {
+			_ = h.repo.UpdateStatus(c.Request.Context(), id, "DISCONNECTED", &now, err.Error())
+			response.Fail(c, http.StatusBadGateway, response.CodeInternalError, "InfluxDB 连接失败: "+err.Error())
+			return
+		}
+		_ = h.repo.UpdateStatus(c.Request.Context(), id, "HEALTHY", &now, "")
+		response.OK(c, gin.H{
+			"connected":        true,
+			"major_version":    res.MajorVersion,
+			"server_version":   res.ServerVersion,
+			"target_namespace": res.TargetNamespace,
+			"message":          res.Message,
+		})
+		return
+	}
+
 	response.OK(c, gin.H{"connected": true, "message": "该类型暂未配置主动拨测，配置格式校验通过"})
 }

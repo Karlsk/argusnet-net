@@ -116,6 +116,8 @@ func (m *ProviderManager) startWorkerLocked(p provider.DataProvider) {
 	switch p.ProviderType {
 	case provider.ProviderTypeKafka:
 		go m.runKafkaWorker(workerCtx, p)
+	case provider.ProviderTypeInfluxDB:
+		go m.runInfluxDBWorker(workerCtx, p)
 	default:
 		slog.Warn("unsupported provider type skipped", "id", p.ID, "type", p.ProviderType)
 	}
@@ -309,4 +311,49 @@ func splitBrokers(s string) []string {
 		}
 	}
 	return result
+}
+
+// runInfluxDBWorker 运行单个 InfluxDB 数据源探活与状态巡检 Worker
+func (m *ProviderManager) runInfluxDBWorker(ctx context.Context, p provider.DataProvider) {
+	var cfg provider.InfluxDBConfig
+	if err := json.Unmarshal(p.Config, &cfg); err != nil {
+		slog.Error("failed to unmarshal influxdb provider config", "provider_id", p.ID, "error", err)
+		_ = m.repo.UpdateStatus(context.Background(), p.ID, "ERROR", nil, err.Error())
+		return
+	}
+
+	client, err := provider.NewInfluxClient(cfg)
+	if err != nil {
+		slog.Error("create influxdb client failed", "provider_id", p.ID, "error", err)
+		_ = m.repo.UpdateStatus(context.Background(), p.ID, "ERROR", nil, err.Error())
+		return
+	}
+
+	// 立即执行一次 Ping
+	check := func() {
+		res, pingErr := client.Ping(ctx)
+		now := time.Now()
+		if pingErr != nil {
+			slog.Warn("influxdb health check failed", "provider_id", p.ID, "error", pingErr)
+			_ = m.repo.UpdateStatus(context.Background(), p.ID, "DISCONNECTED", &now, pingErr.Error())
+		} else {
+			slog.Debug("influxdb health check ok", "provider_id", p.ID, "version", res.ServerVersion, "msg", res.Message)
+			_ = m.repo.UpdateStatus(context.Background(), p.ID, "HEALTHY", &now, "")
+		}
+	}
+
+	check()
+
+	// 定时 30 秒巡检
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			check()
+		}
+	}
 }

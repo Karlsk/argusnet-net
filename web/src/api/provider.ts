@@ -1,6 +1,6 @@
 import client from './client';
 
-export type ProviderType = 'kafka' | 'prometheus' | 'webhook' | 'zabbix';
+export type ProviderType = 'kafka' | 'influxdb' | 'prometheus' | 'webhook' | 'zabbix';
 export type ProviderCategory = 'alert' | 'topology' | 'metric';
 
 export interface KafkaConfig {
@@ -10,6 +10,19 @@ export interface KafkaConfig {
   initial_offset?: 'oldest' | 'latest';
   sasl_user?: string;
   sasl_pass?: string;
+}
+
+export interface InfluxDBConfig {
+  version?: 'v1' | 'v2' | 'auto';
+  url: string;
+  token?: string;
+  org?: string;
+  bucket?: string;
+  database?: string;
+  retention_policy?: string;
+  username?: string;
+  password?: string;
+  timeout_seconds?: number;
 }
 
 export interface DataProvider {

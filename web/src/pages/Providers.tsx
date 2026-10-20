@@ -13,6 +13,7 @@ import {
   Input,
   Select,
   Radio,
+  Checkbox,
   message,
   Popconfirm,
   Badge,
@@ -51,6 +52,9 @@ export const Providers: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
 
+  const [selectedType, setSelectedType] = useState<string>('kafka');
+  const [influxVersion, setInfluxVersion] = useState<'v2' | 'v1'>('v2');
+
   const [form] = Form.useForm();
 
   const loadData = async () => {
@@ -71,6 +75,8 @@ export const Providers: React.FC = () => {
 
   const handleOpenCreate = () => {
     setEditingProvider(null);
+    setSelectedType('kafka');
+    setInfluxVersion('v2');
     form.resetFields();
     form.setFieldsValue({
       provider_type: 'kafka',
@@ -80,12 +86,17 @@ export const Providers: React.FC = () => {
       topic: 'network-alerts',
       group_id: 'network-twin-alerts',
       initial_offset: 'oldest',
+      influx_version: 'v2',
+      influx_url: 'http://172.17.1.200:8086',
+      influx_org: 'network-ops',
+      influx_bucket: 'network-telemetry',
     });
     setModalVisible(true);
   };
 
   const handleOpenEdit = (p: DataProvider) => {
     setEditingProvider(p);
+    setSelectedType(p.provider_type);
     let cfg: any = {};
     if (typeof p.config === 'string') {
       try {
@@ -97,6 +108,9 @@ export const Providers: React.FC = () => {
       cfg = p.config || {};
     }
 
+    const versionMode = (cfg.version === 'v1' || (!cfg.version && !!cfg.database)) ? 'v1' : 'v2';
+    setInfluxVersion(versionMode);
+
     form.resetFields();
     form.setFieldsValue({
       name: p.name,
@@ -104,12 +118,24 @@ export const Providers: React.FC = () => {
       category: p.category,
       enabled: p.enabled,
       description: p.description,
+      // Kafka 字段
       brokers: cfg.brokers || '',
       topic: cfg.topic || '',
       group_id: cfg.group_id || '',
       initial_offset: cfg.initial_offset || 'oldest',
       sasl_user: cfg.sasl_user || '',
       sasl_pass: cfg.sasl_pass || '',
+      // InfluxDB 字段
+      influx_version: versionMode,
+      influx_url: cfg.url || '',
+      influx_token: cfg.token || '',
+      influx_org: cfg.org || '',
+      influx_bucket: cfg.bucket || '',
+      influx_database: cfg.database || '',
+      influx_retention_policy: cfg.retention_policy || '',
+      influx_username: cfg.username || '',
+      influx_password: cfg.password || '',
+      influx_timeout: cfg.timeout_seconds || 5,
     });
     setModalVisible(true);
   };
@@ -171,14 +197,35 @@ export const Providers: React.FC = () => {
       const values = await form.validateFields();
       setSubmitting(true);
 
-      const configObj: Record<string, any> = {
-        brokers: values.brokers,
-        topic: values.topic,
-        group_id: values.group_id,
-        initial_offset: values.initial_offset || 'oldest',
-      };
-      if (values.sasl_user) configObj.sasl_user = values.sasl_user;
-      if (values.sasl_pass) configObj.sasl_pass = values.sasl_pass;
+      let configObj: Record<string, any> = {};
+
+      if (values.provider_type === 'influxdb') {
+        const isV1 = influxVersion === 'v1' || values.influx_version === 'v1';
+        configObj = {
+          version: isV1 ? 'v1' : 'v2',
+          url: values.influx_url,
+          timeout_seconds: values.influx_timeout ? Number(values.influx_timeout) : 5,
+        };
+        if (isV1) {
+          configObj.database = values.influx_database;
+          if (values.influx_retention_policy) configObj.retention_policy = values.influx_retention_policy;
+          if (values.influx_username) configObj.username = values.influx_username;
+          if (values.influx_password) configObj.password = values.influx_password;
+        } else {
+          configObj.token = values.influx_token;
+          configObj.org = values.influx_org;
+          configObj.bucket = values.influx_bucket;
+        }
+      } else {
+        configObj = {
+          brokers: values.brokers,
+          topic: values.topic,
+          group_id: values.group_id,
+          initial_offset: values.initial_offset || 'oldest',
+        };
+        if (values.sasl_user) configObj.sasl_user = values.sasl_user;
+        if (values.sasl_pass) configObj.sasl_pass = values.sasl_pass;
+      }
 
       const payload: CreateProviderPayload = {
         name: values.name,
@@ -237,6 +284,47 @@ export const Providers: React.FC = () => {
         </div>
       );
     }
+
+    if (p.provider_type === 'influxdb') {
+      const isV1 = cfg.version === 'v1';
+      return (
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+          <div>
+            <Text strong style={{ color: 'var(--text-primary)' }}>协议版本:</Text>{' '}
+            <Tag color={isV1 ? 'purple' : 'cyan'}>
+              {isV1 ? 'InfluxDB 1.x (InfluxQL)' : 'InfluxDB 2.x (Token/Flux)'}
+            </Tag>
+          </div>
+          <div style={{ marginTop: 4 }}>
+            <Text strong style={{ color: 'var(--text-primary)' }}>URL:</Text> {cfg.url || '-'}
+          </div>
+          {isV1 ? (
+            <>
+              <div style={{ marginTop: 4 }}>
+                <Text strong style={{ color: 'var(--text-primary)' }}>数据库:</Text> <Tag color="blue">{cfg.database || '-'}</Tag>
+              </div>
+              {cfg.username && (
+                <div style={{ marginTop: 4 }}>
+                  <Text strong style={{ color: 'var(--text-primary)' }}>账号:</Text> {cfg.username}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div style={{ marginTop: 4 }}>
+                <Text strong style={{ color: 'var(--text-primary)' }}>存储桶 (Bucket):</Text> <Tag color="geekblue">{cfg.bucket || '-'}</Tag>
+              </div>
+              {cfg.org && (
+                <div style={{ marginTop: 4 }}>
+                  <Text strong style={{ color: 'var(--text-primary)' }}>组织 (Org):</Text> {cfg.org}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      );
+    }
+
     return <Text type="secondary">通用配置数据源</Text>;
   };
 
@@ -353,22 +441,34 @@ export const Providers: React.FC = () => {
                         width: 44,
                         height: 44,
                         borderRadius: 10,
-                        background: p.provider_type === 'kafka' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(59, 130, 246, 0.1)',
+                        background:
+                          p.provider_type === 'kafka'
+                            ? 'rgba(239, 68, 68, 0.1)'
+                            : p.provider_type === 'influxdb'
+                            ? 'rgba(6, 182, 212, 0.1)'
+                            : 'rgba(59, 130, 246, 0.1)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontSize: 22,
-                        color: p.provider_type === 'kafka' ? '#ef4444' : '#3b82f6',
+                        color:
+                          p.provider_type === 'kafka'
+                            ? '#ef4444'
+                            : p.provider_type === 'influxdb'
+                            ? '#06b6d4'
+                            : '#3b82f6',
                         fontWeight: 700,
                       }}
                     >
-                      {p.provider_type === 'kafka' ? 'K' : 'P'}
+                      {p.provider_type === 'kafka' ? 'K' : p.provider_type === 'influxdb' ? 'I' : 'P'}
                     </div>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <Text strong style={{ fontSize: 16 }}>{p.name}</Text>
                         {p.category === 'alert' ? (
                           <Tag color="error">🚨 监控告警流</Tag>
+                        ) : p.category === 'metric' ? (
+                          <Tag color="cyan">📊 性能指标流</Tag>
                         ) : (
                           <Tag color="purple">🌐 拓扑变更流</Tag>
                         )}
@@ -448,17 +548,27 @@ export const Providers: React.FC = () => {
         onCancel={() => setModalVisible(false)}
         onOk={handleSubmit}
         confirmLoading={submitting}
-        width={600}
+        width={640}
         destroyOnClose
       >
         <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
           <Form.Item name="name" label="数据源实例名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="例如: 生产核心网机房A告警Kafka" />
+            <Input placeholder="例如: 生产核心网机房A告警Kafka 或 控制器InfluxDB遥测" />
           </Form.Item>
 
           <Form.Item name="provider_type" label="数据源技术类型" rules={[{ required: true }]}>
-            <Select>
-              <Select.Option value="kafka">Apache Kafka (已支持)</Select.Option>
+            <Select
+              onChange={(val) => {
+                setSelectedType(val);
+                if (val === 'influxdb') {
+                  form.setFieldsValue({ category: 'metric' });
+                } else if (val === 'kafka') {
+                  form.setFieldsValue({ category: 'alert' });
+                }
+              }}
+            >
+              <Select.Option value="kafka">Apache Kafka (告警/拓扑事件)</Select.Option>
+              <Select.Option value="influxdb">InfluxDB 遥测时序库 (支持 1.x & 2.x)</Select.Option>
               <Select.Option value="prometheus" disabled>Prometheus (即将支持)</Select.Option>
               <Select.Option value="zabbix" disabled>Zabbix (即将支持)</Select.Option>
               <Select.Option value="webhook" disabled>Webhook HTTP (即将支持)</Select.Option>
@@ -469,11 +579,12 @@ export const Providers: React.FC = () => {
             name="category"
             label="数据业务流向 (路由目标)"
             rules={[{ required: true }]}
-            extra="平台将根据业务分类，自动分流至告警事件治理中心或 Neo4j 拓扑构建引擎"
+            extra="平台将根据业务分类，自动分流至告警事件治理中心、Neo4j 拓扑构建引擎或遥测指标分析模块"
           >
             <Radio.Group buttonStyle="solid">
               <Radio.Button value="alert">🚨 监控告警流 (Alerts)</Radio.Button>
               <Radio.Button value="topology">🌐 网络拓扑变更流 (Topology)</Radio.Button>
+              <Radio.Button value="metric">📊 性能指标流 (Metrics)</Radio.Button>
             </Radio.Group>
           </Form.Item>
 
@@ -481,69 +592,182 @@ export const Providers: React.FC = () => {
             <Switch />
           </Form.Item>
 
-          <Card size="small" title="Kafka 专属连接参数" style={{ background: 'var(--bg-base)', marginBottom: 16 }}>
-            <Form.Item
-              name="brokers"
-              label="Broker 地址"
-              rules={[{ required: true, message: '请输入 Broker 地址' }]}
-              extra="支持逗号分隔多个集群节点"
-            >
-              <Input placeholder="172.17.1.224:9092,172.17.1.225:9092" />
-            </Form.Item>
+          {/* Kafka 参数卡片 */}
+          {selectedType === 'kafka' && (
+            <Card size="small" title="Kafka 专属连接参数" style={{ background: 'var(--bg-base)', marginBottom: 16 }}>
+              <Form.Item
+                name="brokers"
+                label="Broker 地址"
+                rules={[{ required: true, message: '请输入 Broker 地址' }]}
+                extra="支持逗号分隔多个集群节点"
+              >
+                <Input placeholder="172.17.1.224:9092,172.17.1.225:9092" />
+              </Form.Item>
 
-            <Form.Item
-              name="topic"
-              label="消费 Topic"
-              rules={[{ required: true, message: '请输入 Topic' }]}
-            >
-              <Input placeholder="例如: network-alerts 或 external-sync-events" />
-            </Form.Item>
+              <Form.Item
+                name="topic"
+                label="消费 Topic"
+                rules={[{ required: true, message: '请输入 Topic' }]}
+              >
+                <Input placeholder="例如: network-alerts 或 external-sync-events" />
+              </Form.Item>
 
-            <Form.Item name="group_id" label="Consumer Group ID">
-              <Input placeholder="例如: network-twin-alerts" />
-            </Form.Item>
+              <Form.Item name="group_id" label="Consumer Group ID">
+                <Input placeholder="例如: network-twin-alerts" />
+              </Form.Item>
 
-            <Form.Item
-              name="initial_offset"
-              label="消费位移策略 (Offset Strategy)"
-              rules={[{ required: true, message: '请选择消费位移策略' }]}
-              extra="控制断连重连或初次接入时，是否接收历史积压消息。生产环境大流量监控告警推荐“仅收最新”以防海量告警风暴。"
-            >
-              <Radio.Group style={{ width: '100%' }}>
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  <Radio value="oldest" style={{ display: 'flex', alignItems: 'flex-start' }}>
-                    <div>
-                      <Text strong>📦 全量追溯 (Earliest - 默认)</Text>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        从最早未确认位移开始消费，完整回放所有积压事件（保障数据完整，适合变更回放）
+              <Form.Item
+                name="initial_offset"
+                label="消费位移策略 (Offset Strategy)"
+                rules={[{ required: true, message: '请选择消费位移策略' }]}
+                extra="控制断连重连或初次接入时，是否接收历史积压消息。生产环境大流量监控告警推荐“仅收最新”以防海量告警风暴。"
+              >
+                <Radio.Group style={{ width: '100%' }}>
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    <Radio value="oldest" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                      <div>
+                        <Text strong>📦 全量追溯 (Earliest - 默认)</Text>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          从最早未确认位移开始消费，完整回放所有积压事件（保障数据完整，适合变更回放）
+                        </div>
                       </div>
-                    </div>
-                  </Radio>
-                  <Radio value="latest" style={{ display: 'flex', alignItems: 'flex-start' }}>
-                    <div>
-                      <Text strong>⚡ 仅收最新 (Latest - 防风暴推荐)</Text>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        忽略断连期间的历史积压，启动时自动跳至最新位点，仅接收实时事件（适合高频监控告警）
+                    </Radio>
+                    <Radio value="latest" style={{ display: 'flex', alignItems: 'flex-start' }}>
+                      <div>
+                        <Text strong>⚡ 仅收最新 (Latest - 防风暴推荐)</Text>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          忽略断连期间的历史积压，启动时自动跳至最新位点，仅接收实时事件（适合高频监控告警）
+                        </div>
                       </div>
-                    </div>
-                  </Radio>
-                </Space>
-              </Radio.Group>
-            </Form.Item>
+                    </Radio>
+                  </Space>
+                </Radio.Group>
+              </Form.Item>
 
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="sasl_user" label="SASL 用户名 (可选)">
-                  <Input placeholder="admin" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="sasl_pass" label="SASL 密码 (可选)">
-                  <Input.Password placeholder="******" />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Card>
+              <Row gutter={12}>
+                <Col span={12}>
+                  <Form.Item name="sasl_user" label="SASL 用户名 (可选)">
+                    <Input placeholder="admin" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item name="sasl_pass" label="SASL 密码 (可选)">
+                    <Input.Password placeholder="******" />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </Card>
+          )}
+
+          {/* InfluxDB 专属参数卡片 */}
+          {selectedType === 'influxdb' && (
+            <Card size="small" title="InfluxDB 专属遥测参数" style={{ background: 'var(--bg-base)', marginBottom: 16 }}>
+              <Form.Item name="influx_version" hidden>
+                <Input />
+              </Form.Item>
+
+              <div style={{ marginBottom: 16 }}>
+                <Checkbox
+                  checked={influxVersion === 'v1'}
+                  onChange={(e) => {
+                    const nextVer = e.target.checked ? 'v1' : 'v2';
+                    setInfluxVersion(nextVer);
+                    form.setFieldsValue({ influx_version: nextVer });
+                  }}
+                >
+                  <Text strong>使用旧版兼容模式 (InfluxDB 1.x)</Text>
+                </Checkbox>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 24, marginTop: 4 }}>
+                  {influxVersion === 'v1'
+                    ? '已切换为 1.x 模式：使用 Database / 用户名密码与 InfluxQL 查询'
+                    : '默认 2.x 模式：使用 Bucket / Org 组织与 Token 鉴权'}
+                </div>
+              </div>
+
+              <Form.Item
+                name="influx_url"
+                label="服务地址 (URL)"
+                rules={[{ required: true, message: '请输入 InfluxDB 地址' }]}
+                extra="支持 http 或 https，例如 http://172.17.1.200:8086"
+              >
+                <Input placeholder="http://172.17.1.200:8086" />
+              </Form.Item>
+
+              {/* 2.x 专有项 */}
+              {influxVersion === 'v2' && (
+                <>
+                  <Form.Item
+                    name="influx_token"
+                    label="API 访问令牌 (Token)"
+                    rules={[{ required: true, message: '请输入 InfluxDB 2.x Token' }]}
+                    extra="在 InfluxDB 2.x 控制台 Data -> API Tokens 中生成"
+                  >
+                    <Input.Password placeholder="例如: eyJhbGciOi... 或 88-char base64 token" />
+                  </Form.Item>
+
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <Form.Item
+                        name="influx_org"
+                        label="组织名称 (Organization)"
+                        rules={[{ required: true, message: '请输入 Org' }]}
+                      >
+                        <Input placeholder="例如: network-ops" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item
+                        name="influx_bucket"
+                        label="存储桶 (Bucket)"
+                        rules={[{ required: true, message: '请输入 Bucket' }]}
+                      >
+                        <Input placeholder="例如: network-telemetry" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                </>
+              )}
+
+              {/* 1.x 专有项 */}
+              {influxVersion === 'v1' && (
+                <>
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <Form.Item
+                        name="influx_database"
+                        label="数据库名称 (Database)"
+                        rules={[{ required: true, message: '请输入数据库名' }]}
+                      >
+                        <Input placeholder="例如: telegraf 或 metrics" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item name="influx_retention_policy" label="保留策略 (Retention Policy)">
+                        <Input placeholder="可选，留空默认为 autogen / default" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <Form.Item name="influx_username" label="用户名 (可选)">
+                        <Input placeholder="root / admin" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item name="influx_password" label="密码 (可选)">
+                        <Input.Password placeholder="******" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                </>
+              )}
+
+              <Form.Item name="influx_timeout" label="请求超时时间 (秒)">
+                <Input type="number" placeholder="5" style={{ width: 120 }} />
+              </Form.Item>
+            </Card>
+          )}
 
           <Form.Item name="description" label="描述备注">
             <Input.TextArea rows={2} placeholder="记录该数据源的具体来源环境与用途..." />
