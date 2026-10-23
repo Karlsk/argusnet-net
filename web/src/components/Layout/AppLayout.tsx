@@ -62,7 +62,7 @@ const menuItems = [
       {
         key: '/alerts/feed',
         icon: <SyncOutlined />,
-        label: '告警动态流 (Feed)',
+        label: '告警动态流',
       },
       {
         key: '/alerts/filter',

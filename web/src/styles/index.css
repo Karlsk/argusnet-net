@@ -182,7 +182,7 @@ body {
 /* ---------- 拓扑图 Tooltip ---------- */
 .topo-tooltip {
   position: fixed;
-  z-index: 9999;
+  z-index: 100;
   pointer-events: none;
   background: rgba(17, 24, 39, 0.92);
   backdrop-filter: blur(12px);

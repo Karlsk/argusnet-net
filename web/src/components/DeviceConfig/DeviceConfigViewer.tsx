@@ -9,6 +9,7 @@ import {
   Empty,
   message,
   Typography,
+  Tooltip,
 } from 'antd';
 import {
   CopyOutlined,
@@ -157,30 +158,70 @@ export const DeviceConfigViewer: React.FC<DeviceConfigViewerProps> = ({
           gap: 10,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Space size="small">
-            <HistoryOutlined style={{ color: 'var(--color-primary)' }} />
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          {/* 左侧：图标 + 设备名 (弹性截断) + 版本选择器 */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flex: 1,
+              minWidth: 260,
+              overflow: 'hidden',
+            }}
+          >
+            <HistoryOutlined style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
             {deviceName && (
-              <Tag color="blue" style={{ fontWeight: 600 }}>
-                {deviceName}
-              </Tag>
+              <Tooltip title={deviceName}>
+                <Tag
+                  color="blue"
+                  style={{
+                    fontWeight: 600,
+                    maxWidth: 160,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    margin: 0,
+                    verticalAlign: 'bottom',
+                  }}
+                >
+                  {deviceName}
+                </Tag>
+              </Tooltip>
             )}
-            <Text strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+            <Text
+              strong
+              style={{
+                fontSize: 13,
+                color: 'var(--text-primary)',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              }}
+            >
               版本:
             </Text>
             <Select
               value={selectedHash}
               onChange={handleVersionChange}
-              style={{ width: 230 }}
+              style={{ minWidth: 160, flex: 1, maxWidth: 260 }}
               size="small"
               options={history.map((h, idx) => ({
                 label: `${h.snapshot_name ? `[${h.snapshot_name}] ` : ''}${dayjs(h.collected_at).format('YYYY-MM-DD HH:mm:ss')}${idx === 0 ? ' (最新)' : ''}`,
                 value: h.config_hash,
               }))}
             />
-          </Space>
+          </div>
 
-          <Space size="small">
+          {/* 右侧：复制与刷新操作按钮（固定不被挤压） */}
+          <Space size="small" style={{ flexShrink: 0 }}>
             <Button
               size="small"
               icon={<CopyOutlined />}

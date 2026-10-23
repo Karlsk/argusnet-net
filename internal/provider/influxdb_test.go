@@ -163,3 +163,42 @@ func TestInfluxClient_AutoDetect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v1", res.MajorVersion)
 }
+
+func TestInfluxClient_QueryMetricSeries(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/query", r.URL.Path)
+		assert.Equal(t, "monitor", r.URL.Query().Get("db"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{
+			"results": [
+				{
+					"statement_id": 0,
+					"series": [
+						{
+							"name": "dev_cpu_monitor",
+							"columns": ["time", "val"],
+							"values": [
+								["2026-10-20T10:00:00Z", 45.5],
+								["2026-10-20T10:01:00Z", 52.3]
+							]
+						}
+					]
+				}
+			]
+		}`))
+	}))
+	defer ts.Close()
+
+	client, err := NewInfluxClient(InfluxDBConfig{
+		Version:  "v1",
+		URL:      ts.URL,
+		Database: "monitor",
+	})
+	require.NoError(t, err)
+
+	points, err := client.QueryMetricSeries(context.Background(), "dev_cpu_monitor", "usage", "device", "CORE-01", "1h")
+	require.NoError(t, err)
+	require.Len(t, points, 2)
+	assert.Equal(t, 45.5, points[0].Value)
+	assert.Equal(t, 52.3, points[1].Value)
+}

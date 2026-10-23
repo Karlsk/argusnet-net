@@ -26,11 +26,13 @@ import {
   HistoryOutlined,
   SaveOutlined,
   LayoutOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
 import type { TopoMode, TopologyGraphHandle, DiffHighlight } from '../components/TopologyGraph/TopologyGraph';
 import TopologyTimeline from '../components/TopologyTimeline/TopologyTimeline';
+import { TelemetryMetricCard } from '../components/Metrics/TelemetryMetricCard';
 import { fetchAllTopology, fetchTopologyTimeline, fetchTopologyLayout, saveTopologyLayout } from '../api/topology';
 import type {
   TopologyNode,
@@ -549,6 +551,7 @@ export default function Topology() {
         open={!!selectedNode}
         onClose={() => setSelectedNode(null)}
         width={isDeviceNode ? 560 : 420}
+        zIndex={1000}
         styles={{
           header: {
             background: 'var(--bg-elevated)',
@@ -593,7 +596,7 @@ export default function Topology() {
                   key: 'config',
                   label: (
                     <span>
-                      <FileTextOutlined /> 运行配置 (Config)
+                      <FileTextOutlined /> 运行配置
                     </span>
                   ),
                   children: (
@@ -603,6 +606,26 @@ export default function Topology() {
                         deviceName={
                           (selectedNode.name as string) || (selectedNode.hostname as string)
                         }
+                      />
+                    </div>
+                  ),
+                },
+                {
+                  key: 'telemetry',
+                  label: (
+                    <span>
+                      <ThunderboltOutlined style={{ color: '#06b6d4' }} /> 时序遥测
+                    </span>
+                  ),
+                  children: (
+                    <div style={{ padding: '16px 20px', height: 'calc(100vh - 120px)', overflowY: 'auto' }}>
+                      <TelemetryMetricCard
+                        target={
+                          (selectedNode.name as string) ||
+                          (selectedNode.hostname as string) ||
+                          (selectedNode.uri as string)
+                        }
+                        targetType="device"
                       />
                     </div>
                   ),

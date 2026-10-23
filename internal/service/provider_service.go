@@ -110,14 +110,14 @@ func (m *ProviderManager) startWorkerLocked(p provider.DataProvider) {
 		return
 	}
 
-	workerCtx, workerCancel := context.WithCancel(m.parentCtx)
-	m.workers[p.ID] = workerCancel
-
 	switch p.ProviderType {
 	case provider.ProviderTypeKafka:
+		workerCtx, workerCancel := context.WithCancel(m.parentCtx)
+		m.workers[p.ID] = workerCancel
 		go m.runKafkaWorker(workerCtx, p)
 	case provider.ProviderTypeInfluxDB:
-		go m.runInfluxDBWorker(workerCtx, p)
+		// InfluxDB 为按需只读拉取数据源，无需常驻后台巡检协程
+		slog.Debug("influxdb provider registered, on-demand query mode enabled", "id", p.ID)
 	default:
 		slog.Warn("unsupported provider type skipped", "id", p.ID, "type", p.ProviderType)
 	}
@@ -313,47 +313,3 @@ func splitBrokers(s string) []string {
 	return result
 }
 
-// runInfluxDBWorker 运行单个 InfluxDB 数据源探活与状态巡检 Worker
-func (m *ProviderManager) runInfluxDBWorker(ctx context.Context, p provider.DataProvider) {
-	var cfg provider.InfluxDBConfig
-	if err := json.Unmarshal(p.Config, &cfg); err != nil {
-		slog.Error("failed to unmarshal influxdb provider config", "provider_id", p.ID, "error", err)
-		_ = m.repo.UpdateStatus(context.Background(), p.ID, "ERROR", nil, err.Error())
-		return
-	}
-
-	client, err := provider.NewInfluxClient(cfg)
-	if err != nil {
-		slog.Error("create influxdb client failed", "provider_id", p.ID, "error", err)
-		_ = m.repo.UpdateStatus(context.Background(), p.ID, "ERROR", nil, err.Error())
-		return
-	}
-
-	// 立即执行一次 Ping
-	check := func() {
-		res, pingErr := client.Ping(ctx)
-		now := time.Now()
-		if pingErr != nil {
-			slog.Warn("influxdb health check failed", "provider_id", p.ID, "error", pingErr)
-			_ = m.repo.UpdateStatus(context.Background(), p.ID, "DISCONNECTED", &now, pingErr.Error())
-		} else {
-			slog.Debug("influxdb health check ok", "provider_id", p.ID, "version", res.ServerVersion, "msg", res.Message)
-			_ = m.repo.UpdateStatus(context.Background(), p.ID, "HEALTHY", &now, "")
-		}
-	}
-
-	check()
-
-	// 定时 30 秒巡检
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			check()
-		}
-	}
-}

@@ -766,6 +766,7 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
 
     /* ── Tap（点击）路径高亮 ── */
     cy.on('tap', (e: EventObject) => {
+      setTooltip((prev) => ({ ...prev, visible: false }));
       if (e.target === cy) {
         // 点击空白：清除高亮
         cy.elements().removeClass('dimmed highlighted');

@@ -178,6 +178,10 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.POST("/providers/:id/test", provH.TestProvider)
 	}
 
+	// Telemetry Metrics (时序遥测指标查询与迷你图)
+	metricsH := handlers.NewMetricsHandler(deps.ProviderRepo)
+	s.router.GET("/metrics/query", metricsH.QueryMetrics)
+
 	// Device Config
 	if deps.DeviceConfigRepo != nil {
 		devCfgH := handlers.NewDeviceConfigHandler(deps.DeviceConfigRepo)

@@ -31,6 +31,7 @@ import {
   ApartmentOutlined,
   BranchesOutlined,
   FileTextOutlined,
+  LineChartOutlined,
 } from '@ant-design/icons';
 import {
   runRCAAnalysisStream,
@@ -46,6 +47,7 @@ import {
   type Severity,
 } from '../../api/alert';
 import { AIReasoningViewer } from './AIReasoningViewer';
+import { TelemetryMetricCard } from '../Metrics/TelemetryMetricCard';
 
 const { Text } = Typography;
 
@@ -305,6 +307,9 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
   const [tempRating, setTempRating] = useState(5);
   // 是否展开完整沉浸式诊断报告视图（默认收起为小篇幅报告，同时展示流水线；支持点击展开）
   const [isReportExpanded, setIsReportExpanded] = useState<boolean>(false);
+  // 设备性能遥测弹层状态与目标实体
+  const [telemetryModalVisible, setTelemetryModalVisible] = useState<boolean>(false);
+  const [telemetryTarget, setTelemetryTarget] = useState<string>('');
   // 流水线并发分支 Tab 当前激活的 key（对应具体 sub_workflow_id）
   const [activeTabKey, setActiveTabKey] = useState<string>('');
   // 秒表：分析期间实时计时，完成后持久显示总耗时
@@ -312,6 +317,32 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(0);
   const stepListRef = useRef<HTMLDivElement>(null);
+
+  // 遥测观测候选实体列表（根因实体 + 受波及实体）
+  const telemetryCandidateTargets = useMemo(() => {
+    const list: string[] = [];
+    const primary = result?.root_cause_uri || incident?.primary_uri;
+    if (primary) list.push(primary);
+    if (result?.impact_scope && Array.isArray(result.impact_scope)) {
+      result.impact_scope.forEach((uri) => {
+        if (uri && !list.includes(uri)) {
+          list.push(uri);
+        }
+      });
+    }
+    return list;
+  }, [result, incident]);
+
+  const activeTelemetryTarget = telemetryTarget || telemetryCandidateTargets[0] || '';
+
+  const handleOpenTelemetry = (target?: string) => {
+    if (target) {
+      setTelemetryTarget(target);
+    } else if (!telemetryTarget && telemetryCandidateTargets.length > 0) {
+      setTelemetryTarget(telemetryCandidateTargets[0]);
+    }
+    setTelemetryModalVisible(true);
+  };
 
   // 同步当前报告已保存的评价数据
   useEffect(() => {
@@ -1025,6 +1056,14 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
                   )}
 
                   <Button
+                    size="small"
+                    icon={<LineChartOutlined style={{ color: '#06b6d4' }} />}
+                    onClick={() => handleOpenTelemetry()}
+                  >
+                    时序遥测
+                  </Button>
+
+                  <Button
                     type={isReportExpanded ? 'default' : 'primary'}
                     size="small"
                     icon={isReportExpanded ? <ApartmentOutlined /> : <FileTextOutlined />}
@@ -1366,6 +1405,8 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
                   ))}
                 </div>
               )}
+
+
 
               {/* 3. AI 根因推导与思维链分析 (全文沉浸式展示，空间充裕，自适应纵向滚动，无截断) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1935,6 +1976,56 @@ export default function RCAModal({ open, incident, onClose, onAnalyzingChange }:
         )}
 
       </div>
+
+      {/* 设备与链路现场遥测弹窗 (Modal) */}
+      <Modal
+        title={
+          <Space size={8}>
+            <LineChartOutlined style={{ color: '#06b6d4' }} />
+            <span style={{ fontSize: 14, fontWeight: 600 }}>设备与链路现场时序遥测</span>
+          </Space>
+        }
+        open={telemetryModalVisible}
+        onCancel={() => setTelemetryModalVisible(false)}
+        footer={null}
+        width={820}
+        destroyOnClose
+        centered
+        styles={{ body: { maxHeight: '72vh', overflowY: 'auto', padding: '16px 20px' } }}
+      >
+        {telemetryCandidateTargets.length > 1 && (
+          <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>观测实体:</span>
+            <Select
+              size="small"
+              value={activeTelemetryTarget}
+              onChange={(val) => setTelemetryTarget(val)}
+              style={{ minWidth: 320 }}
+              options={telemetryCandidateTargets.map((uri) => ({
+                label: uri === (result?.root_cause_uri || incident?.primary_uri) ? `${uri} (根因实体)` : uri,
+                value: uri,
+              }))}
+            />
+          </div>
+        )}
+        {activeTelemetryTarget ? (
+          <div style={{ padding: '4px 0' }}>
+            <TelemetryMetricCard
+              target={activeTelemetryTarget}
+              targetType={
+                activeTelemetryTarget.toLowerCase().includes('interface') ||
+                activeTelemetryTarget.toLowerCase().includes('link')
+                  ? 'interface'
+                  : 'device'
+              }
+            />
+          </div>
+        ) : (
+          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)' }}>
+            暂无可观测实体
+          </div>
+        )}
+      </Modal>
     </Modal>
   );
 }

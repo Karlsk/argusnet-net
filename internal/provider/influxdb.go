@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -263,4 +264,174 @@ func (c *InfluxClient) pingV2(ctx context.Context) (*InfluxPingResult, error) {
 func BasicAuthHeader(username, password string) string {
 	auth := username + ":" + password
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(auth))
+}
+
+// MetricDataPoint 单个时序指标采样点
+type MetricDataPoint struct {
+	Time  time.Time `json:"time"`
+	Value float64   `json:"value"`
+}
+
+// QueryMetricSeries 从 InfluxDB 查询特定网络实体的时序指标序列（支持 1.x InfluxQL 与 2.x 兼容查询）
+func (c *InfluxClient) QueryMetricSeries(
+	ctx context.Context,
+	measurement string,
+	field string,
+	targetTag string,
+	targetVal string,
+	timeRange string,
+) ([]MetricDataPoint, error) {
+	if timeRange == "" {
+		timeRange = "1h"
+	}
+	if field == "" {
+		field = "value"
+	}
+
+	// 针对 InfluxDB 1.x 构造 InfluxQL
+	db := strings.TrimSpace(c.cfg.Database)
+	if db == "" {
+		db = strings.TrimSpace(c.cfg.Bucket)
+	}
+
+	whereClause := fmt.Sprintf("time > now() - %s", timeRange)
+	if targetVal != "" {
+		conditions := []string{
+			fmt.Sprintf("\"host\" = '%s'", targetVal),
+			fmt.Sprintf("\"host\" =~ /(?i)%s/", targetVal),
+			fmt.Sprintf("\"ip\" = '%s'", targetVal),
+			fmt.Sprintf("\"routername\" = '%s'", targetVal),
+			fmt.Sprintf("\"routername\" =~ /(?i)%s/", targetVal),
+			fmt.Sprintf("\"hn1\" = '%s'", targetVal),
+			fmt.Sprintf("\"hn2\" = '%s'", targetVal),
+			fmt.Sprintf("\"pe_name\" = '%s'", targetVal),
+			fmt.Sprintf("\"linkId\" =~ /(?i)%s/", targetVal),
+			fmt.Sprintf("\"name\" = '%s'", targetVal),
+			fmt.Sprintf("\"name\" =~ /(?i)%s/", targetVal),
+		}
+		if targetTag != "" {
+			conditions = append(conditions, fmt.Sprintf("\"%s\" = '%s'", targetTag, targetVal))
+			conditions = append(conditions, fmt.Sprintf("\"%s\" =~ /(?i)%s/", targetTag, targetVal))
+		}
+		whereClause += fmt.Sprintf(" AND (%s)", strings.Join(conditions, " OR "))
+	}
+
+	// 针对时延类探测指标（TWAMP 延时、RTT），过滤掉设备超时时写入的无符号溢出哨兵值 (uint64)-1 (如 18446744073709552000)
+	if measurement == "telemetry_twamp" && field == "twoWayAvgDelay" {
+		whereClause += " AND \"twoWayAvgDelay\" < 100000000"
+	}
+
+	q := fmt.Sprintf("SELECT mean(\"%s\") AS val FROM \"%s\" WHERE %s GROUP BY time(1m) fill(null) ORDER BY time ASC",
+		field, measurement, whereClause)
+
+	queryURL := fmt.Sprintf("%s/query?db=%s&q=%s", c.baseURL, url.QueryEscape(db), url.QueryEscape(q))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build query request: %w", err)
+	}
+
+	if c.cfg.Token != "" {
+		req.Header.Set("Authorization", "Token "+c.cfg.Token)
+	} else if c.cfg.Username != "" || c.cfg.Password != "" {
+		req.SetBasicAuth(c.cfg.Username, c.cfg.Password)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("execute influxdb query: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read influxdb response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		slog.Warn("influxdb query http error", "status", resp.StatusCode, "body", string(bodyBytes), "q", q)
+		return nil, fmt.Errorf("influxdb query returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	type influxResponse struct {
+		Results []struct {
+			StatementID int    `json:"statement_id"`
+			Error       string `json:"error,omitempty"`
+			Series      []struct {
+				Name    string          `json:"name"`
+				Columns []string        `json:"columns"`
+				Values  [][]interface{} `json:"values"`
+			} `json:"series"`
+		} `json:"results"`
+	}
+
+	var raw influxResponse
+	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
+		slog.Error("failed to decode influxdb response", "error", err, "raw_body", string(bodyBytes))
+		return nil, fmt.Errorf("decode query response: %w", err)
+	}
+
+	// 检查 InfluxDB 内部是否有错误 (例如: "field not found: usage" 或语法错误)
+	for _, res := range raw.Results {
+		if res.Error != "" {
+			slog.Warn("influxdb returned query error in body", "error", res.Error, "q", q)
+			return nil, fmt.Errorf("influxdb query error: %s", res.Error)
+		}
+	}
+
+	var points []MetricDataPoint
+	for _, res := range raw.Results {
+		for _, s := range res.Series {
+			timeIdx := -1
+			valIdx := -1
+			for idx, col := range s.Columns {
+				switch col {
+				case "time":
+					timeIdx = idx
+				case "val", "value", field:
+					valIdx = idx
+				}
+			}
+			if timeIdx == -1 || valIdx == -1 {
+				continue
+			}
+
+			for _, row := range s.Values {
+				if len(row) <= timeIdx || len(row) <= valIdx {
+					continue
+				}
+				timeStr, _ := row[timeIdx].(string)
+				t, parseErr := time.Parse(time.RFC3339, timeStr)
+				if parseErr != nil {
+					continue
+				}
+
+				var v float64
+				switch num := row[valIdx].(type) {
+				case float64:
+					v = num
+				case int64:
+					v = float64(num)
+				case json.Number:
+					v, _ = num.Float64()
+				default:
+					continue // null 或无法转换的值跳过
+				}
+
+				points = append(points, MetricDataPoint{
+					Time:  t,
+					Value: v,
+				})
+			}
+		}
+	}
+
+	slog.Info("influxdb metric query completed",
+		"measurement", measurement,
+		"target_tag", targetTag,
+		"target_val", targetVal,
+		"points", len(points),
+		"influxql", q,
+	)
+
+	return points, nil
 }
