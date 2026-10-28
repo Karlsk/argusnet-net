@@ -103,6 +103,19 @@ func convertMapToRawAlert(m map[string]any) (RawAlert, error) {
 		}
 	}
 
+	// 3.1 接口识别 (Interface / Port)
+	if iface, ok := m["interface"].(string); ok && strings.TrimSpace(iface) != "" {
+		alert.Labels["interface"] = strings.TrimSpace(iface)
+	} else if port, ok := m["port"].(string); ok && strings.TrimSpace(port) != "" {
+		alert.Labels["interface"] = strings.TrimSpace(port)
+	} else if ifname, ok := m["if_name"].(string); ok && strings.TrimSpace(ifname) != "" {
+		alert.Labels["interface"] = strings.TrimSpace(ifname)
+	} else if mod, ok := m["module"].(string); ok && (strings.EqualFold(mod, "interface") || strings.EqualFold(mod, "port")) {
+		if comp, ok := m["component"].(string); ok && strings.TrimSpace(comp) != "" {
+			alert.Labels["interface"] = strings.TrimSpace(comp)
+		}
+	}
+
 	// 4. 数据源接入通道/协议类型 (Source)
 	if ds, ok := m["data_source"].(string); ok && strings.TrimSpace(ds) != "" {
 		alert.Source = strings.TrimSpace(ds)

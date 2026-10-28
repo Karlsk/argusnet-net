@@ -86,3 +86,50 @@ func TestParseKafkaAlertMessage_ArrayAndStandard(t *testing.T) {
 	assert.Equal(t, "BGPFlap", alerts[1].Name)
 	assert.Equal(t, alert.SeverityWarning, alerts[1].Severity)
 }
+
+func TestParseKafkaAlertMessage_InterfaceAlert(t *testing.T) {
+	// 仿造第三方网管的接口告警 JSON
+	rawJSON := `{
+		"msg": "接口Down [NJ-SCT-R01, Interface=GigabitEthernet0/0/1]",
+		"recoveryTime": null,
+		"recoveryTimeDuration": null,
+		"traceId": "collector/terra-snmp-collector/869895907",
+		"originTime": "2026-08-10T08:00:49.599986872Z",
+		"accountName": "",
+		"autoRecovery": 1,
+		"level": "CRITICAL",
+		"log": "terra-snmp-collector  NJ-SCT-R01  GigabitEthernet0/0/1",
+		"module": "interface",
+		"channel": "",
+		"source": "NJ-SCT-R01",
+		"trigger": 1,
+		"serialNo": "DEV516602",
+		"subId": "DEV516602",
+		"blockedTenant": "",
+		"component": "GigabitEthernet0/0/1",
+		"comment": null,
+		"time": "2026-08-10 16:00:49",
+		"id": "6782a045-07d7-4f87-b3e3-afa00f209c22",
+		"category": "接口Down",
+		"tenant": ",csc_fenzu11,test,"
+	}`
+
+	alerts, err := alert.ParseKafkaAlertMessage([]byte(rawJSON))
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+
+	a := alerts[0]
+	assert.Equal(t, "接口Down", a.Name)
+	assert.Equal(t, alert.SeverityCritical, a.Severity)
+	assert.Equal(t, "NJ-SCT-R01", a.EntityName)
+	assert.Equal(t, "NJ-SCT-R01", a.Labels["device"])
+	assert.Equal(t, "GigabitEthernet0/0/1", a.Labels["interface"])
+
+	// 验证经过带 Schema 的 Normalizer 归一化后的实体类型和 URI
+	reg := loadTestRegistry(t)
+	norm := alert.NewAlertNormalizerWithSchema(reg, nil)
+	normalized := norm.Normalize(a)
+
+	assert.Equal(t, "Interface", normalized.EntityType)
+	assert.Equal(t, "iface:NJ-SCT-R01_GigabitEthernet0/0/1", normalized.EntityURI)
+}

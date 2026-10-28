@@ -418,15 +418,13 @@ export default function Incidents() {
       ),
     },
     {
-      title: '收敛告警 / 受波及实体',
+      title: '收敛告警',
       key: 'counts',
-      width: 180,
+      width: 130,
       render: (_: any, r: Incident) => (
         <Space size="small">
           <Badge count={r.alerts?.length || 0} style={{ backgroundColor: '#52c41a' }} title="收敛告警条数" />
-          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>告警</span>
-          <Badge count={r.affected_uris?.length || 0} style={{ backgroundColor: '#1677ff' }} title="受波及实体数" />
-          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>实体</span>
+          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>条告警</span>
         </Space>
       ),
     },

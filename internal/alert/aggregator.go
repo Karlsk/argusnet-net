@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gitlab.com/pml/network-digital-twin/internal/schema"
 )
 
 var (
@@ -33,11 +35,26 @@ type AlertAggregator struct {
 // 内部常量保底 (限制内存中最多保留活跃告警条数，防 OOM)
 const defaultMaxAlerts = 2000
 
-// NewAlertAggregator 创建 AlertAggregator 实例。
+// NewAlertAggregator 创建 AlertAggregator 实例（无 Schema 集成，URI 使用旧格式兜底）。
+// 向后兼容保留；新代码请优先使用 NewAlertAggregatorWithSchema。
 func NewAlertAggregator(cfg AggregatorConfig) *AlertAggregator {
 	return &AlertAggregator{
 		cfg:          cfg,
 		normalizer:   NewAlertNormalizer(),
+		activeAlerts: make(map[string]*NormalizedAlert),
+		incidents:    make(map[string]*Incident),
+	}
+}
+
+// NewAlertAggregatorWithSchema 创建注入了 SchemaRegistry 的 AlertAggregator。
+// URI 生成格式将严格跟随 ontology/*.yaml 中的 uriTemplate，确保告警 EntityURI 与图节点 URI 一致。
+//
+// keyMapper 可传 nil（直接使用告警 labels 中的值作为 stableKey 值）。
+// 若告警携带的是 hostname 而图中以 serial_number 作为 stableKey，需注册 keyMapper 做转换。
+func NewAlertAggregatorWithSchema(cfg AggregatorConfig, registry schema.SchemaRegistry, keyMapper AlertKeyMapper) *AlertAggregator {
+	return &AlertAggregator{
+		cfg:          cfg,
+		normalizer:   NewAlertNormalizerWithSchema(registry, keyMapper),
 		activeAlerts: make(map[string]*NormalizedAlert),
 		incidents:    make(map[string]*Incident),
 	}
@@ -983,6 +1000,12 @@ func extractDeviceRootURI(uri string) string {
 	if len(parts) >= 2 {
 		switch parts[0] {
 		case "device":
+			return fmt.Sprintf("device:%s", parts[1])
+		case "iface":
+			// 支持本体规范 iface:{device_serial}_{if_name}
+			if idx := strings.LastIndex(parts[1], "_"); idx > 0 {
+				return fmt.Sprintf("device:%s", parts[1][:idx])
+			}
 			return fmt.Sprintf("device:%s", parts[1])
 		case "interface", "isis", "bgp", "ospf", "tunnel", "segment_list", "port":
 			return fmt.Sprintf("device:%s", parts[1])

@@ -392,7 +392,11 @@ func main() {
 		alertRepo = repository.NewMemAlertRepository()
 		slog.Info("memory alert repository enabled (fallback)")
 	}
-	alertSvc := service.NewAlertService(nil, alertRepo)
+	// P0 修复：注入 SchemaRegistry，确保告警 EntityURI 格式与图节点 URI 严格一致。
+	// keyMapper 为 nil 表示直接使用告警 labels 中的原始值作为 stableKey 值；
+	// 若告警侧用 hostname 而图中以 serial_number 作为 stableKey，需在此注册转换函数。
+	alertAgg := alert.NewAlertAggregatorWithSchema(alert.DefaultAggregatorConfig(), reg, nil)
+	alertSvc := service.NewAlertService(alertAgg, alertRepo)
 	if err := alertSvc.InitFromRepo(ctx); err != nil {
 		slog.Warn("init alert service from repo failed", "error", err)
 	}

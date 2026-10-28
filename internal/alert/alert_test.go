@@ -36,7 +36,7 @@ func TestCalculateFingerprint(t *testing.T) {
 func TestAlertNormalizer(t *testing.T) {
 	norm := alert.NewAlertNormalizer()
 
-	// 1. 测试从 interface + device labels 推导 URI
+	// 1. 测试从 interface + device labels 推导 URI（无 Schema，使用旧格式回退）
 	raw1 := alert.RawAlert{
 		Source:   "prometheus",
 		Name:     "HighDropRate",
@@ -52,7 +52,7 @@ func TestAlertNormalizer(t *testing.T) {
 	assert.Equal(t, alert.SeverityCritical, n1.Severity)
 	assert.NotEmpty(t, n1.Fingerprint)
 
-	// 2. 测试从 hostname 推导 Device URI
+	// 2. 测试从 hostname 推导 Device URI（无 Schema 回退）
 	raw2 := alert.RawAlert{
 		Source:   "zabbix",
 		Name:     "HighCPUUsage",
@@ -65,7 +65,7 @@ func TestAlertNormalizer(t *testing.T) {
 	assert.Equal(t, "Device", n2.EntityType)
 	assert.Equal(t, "device:pe-02", n2.EntityURI)
 
-	// 3. 测试显式 uri label
+	// 3. 测试显式 uri label（最高优先级，无论是否有 Schema 都直接透传）
 	raw3 := alert.RawAlert{
 		Source: "controller",
 		Name:   "SliceDegraded",
@@ -76,6 +76,138 @@ func TestAlertNormalizer(t *testing.T) {
 	n3 := norm.Normalize(raw3)
 	assert.Equal(t, "network_slice:slice-1001", n3.EntityURI)
 }
+
+// TestAlertNormalizerWithSchema 验证注入 SchemaRegistry 后，URI 生成严格遵循 uriTemplate。
+// 核心断言：Network_Slice 使用 "slice:" 前缀（来自 ontology/network_slice.yaml），
+// VPN 使用 "vpn:" 前缀，Device 使用 "device:" 前缀。
+func TestAlertNormalizerWithSchema(t *testing.T) {
+	reg := loadTestRegistry(t)
+	norm := alert.NewAlertNormalizerWithSchema(reg, nil)
+
+	// 1. Network_Slice: Schema 驱动格式为 "slice:{slice_id}"，而旧回退格式为 "network_slice:{slice_id}"
+	rawSlice := alert.RawAlert{
+		Source: "controller",
+		Name:   "SliceBandwidthViolation",
+		Labels: map[string]string{
+			"slice_id": "slice-2001",
+		},
+	}
+	nSlice := norm.Normalize(rawSlice)
+	assert.Equal(t, "Network_Slice", nSlice.EntityType)
+	// ontology/network_slice.yaml: uriTemplate: "slice:{slice_id}"
+	assert.Equal(t, "slice:slice-2001", nSlice.EntityURI, "Network_Slice URI 应使用 ontology uriTemplate 中的 slice: 前缀")
+
+	// 2. VPN: uriTemplate "vpn:{vpn_id}" — 与旧格式一致，但走 Schema 路径
+	rawVPN := alert.RawAlert{
+		Source: "controller",
+		Name:   "VPNDown",
+		Labels: map[string]string{
+			"vpn_id": "vpn-1001",
+		},
+	}
+	nVPN := norm.Normalize(rawVPN)
+	assert.Equal(t, "VPN", nVPN.EntityType)
+	assert.Equal(t, "vpn:vpn-1001", nVPN.EntityURI)
+
+	// 3. Device: uriTemplate "device:{serial_number}"，stableKey 名为 serial_number
+	// keyMapper 为 nil 时，candidateProps["serial_number"] = device label 原始值
+	rawDevice := alert.RawAlert{
+		Source: "prometheus",
+		Name:   "HighCPU",
+		Labels: map[string]string{
+			"device": "pe-core-01",
+		},
+	}
+	nDevice := norm.Normalize(rawDevice)
+	assert.Equal(t, "Device", nDevice.EntityType)
+	assert.Equal(t, "device:pe-core-01", nDevice.EntityURI)
+
+	// 4. Interface: uriTemplate "iface:{device_serial}_{if_name}"
+	rawIface := alert.RawAlert{
+		Source: "prometheus",
+		Name:   "InterfaceDown",
+		Labels: map[string]string{
+			"device":    "pe-core-01",
+			"interface": "GigabitEthernet0/0/1",
+		},
+	}
+	nIface := norm.Normalize(rawIface)
+	assert.Equal(t, "Interface", nIface.EntityType)
+	assert.Equal(t, "iface:pe-core-01_GigabitEthernet0/0/1", nIface.EntityURI, "Interface URI 应使用 ontology uriTemplate iface:{device_serial}_{if_name}")
+
+	// 5. 验证 AlertKeyMapper (hostname -> serial_number) 转换
+	mapper := func(entityType, stableKey string, labels map[string]string) string {
+		if entityType == "Interface" && stableKey == "device_serial" {
+			if labels["device_serial"] == "pe-core-01" {
+				return "SN-998877"
+			}
+		}
+		return ""
+	}
+	normWithMapper := alert.NewAlertNormalizerWithSchema(reg, mapper)
+	nIfaceMapped := normWithMapper.Normalize(rawIface)
+	assert.Equal(t, "iface:SN-998877_GigabitEthernet0/0/1", nIfaceMapped.EntityURI, "应通过 KeyMapper 将 hostname 转换为 serial_number")
+
+	// 6. 验证显式 uri label 仍优先于 Schema（最高优先级不变）
+	rawExplicit := alert.RawAlert{
+		Source: "zabbix",
+		Name:   "CustomAlert",
+		Labels: map[string]string{
+			"uri":      "custom:explicit-uri",
+			"slice_id": "slice-9999", // 即使有 slice_id 也应被忽略
+		},
+	}
+	nExplicit := norm.Normalize(rawExplicit)
+	assert.Equal(t, "custom:explicit-uri", nExplicit.EntityURI, "显式 uri label 应始终优先于 Schema 推导")
+}
+
+// TestAlertAggregatorWithSchema_DeviceGrouping 验证带 Schema 的聚合器能够基于 iface URI 正确聚合到设备维度
+func TestAlertAggregatorWithSchema_DeviceGrouping(t *testing.T) {
+	reg := loadTestRegistry(t)
+	cfg := alert.AggregatorConfig{}
+	agg := alert.NewAlertAggregatorWithSchema(cfg, reg, nil)
+
+	// 1. 推送第一个接口告警
+	raw1 := alert.RawAlert{
+		Source:   "prometheus",
+		Name:     "HighDropRate",
+		Severity: alert.SeverityCritical,
+		Labels: map[string]string{
+			"device":    "router-pe-01",
+			"interface": "GigabitEthernet0/0/1",
+		},
+	}
+	_, incidents1, err := agg.Ingest([]alert.RawAlert{raw1})
+	require.NoError(t, err)
+	require.Len(t, incidents1, 1)
+	assert.Equal(t, "iface:router-pe-01_GigabitEthernet0/0/1", incidents1[0].PrimaryURI)
+
+	// 2. 推送同一设备另一个接口的告警 -> 应自动通过 extractDeviceRootURI 聚合到同一 Incident
+	raw2 := alert.RawAlert{
+		Source:   "prometheus",
+		Name:     "InterfaceDown",
+		Severity: alert.SeverityMajor,
+		Labels: map[string]string{
+			"device":    "router-pe-01",
+			"interface": "GigabitEthernet0/0/2",
+		},
+	}
+	_, incidents2, err := agg.Ingest([]alert.RawAlert{raw2})
+	require.NoError(t, err)
+	require.Len(t, incidents2, 1)
+	assert.Equal(t, incidents1[0].ID, incidents2[0].ID, "同一设备的两个不同接口告警应聚合到同一个 Incident")
+	assert.Contains(t, incidents2[0].AffectedURIs, "iface:router-pe-01_GigabitEthernet0/0/1")
+	assert.Contains(t, incidents2[0].AffectedURIs, "iface:router-pe-01_GigabitEthernet0/0/2")
+	assert.Contains(t, incidents2[0].AffectedURIs, "device:router-pe-01")
+}
+
+// loadTestRegistry 加载项目 ontology 目录返回 SchemaRegistry，供测试复用。
+func loadTestRegistry(t *testing.T) *schemaRegistryForTest {
+	t.Helper()
+	reg := newSchemaRegistryForTest(t, "../../ontology")
+	return reg
+}
+
 
 func TestAlertAggregator_DeduplicationAndGrouping(t *testing.T) {
 	cfg := alert.AggregatorConfig{}
