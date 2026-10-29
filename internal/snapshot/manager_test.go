@@ -2283,6 +2283,79 @@ func TestCleanupExpired_AutoDeleteAuditLog(t *testing.T) {
 	}
 }
 
+// TC-TTL04: 服务重启未预热 metaCache 时，磁盘上的历史超期文件仍能被正确扫描并清理
+func TestCleanupExpired_UnwarmedDiskSnapshots_Cleaned(t *testing.T) {
+	snapDir := t.TempDir()
+	oldTime := time.Now().AddDate(0, 0, -60)
+
+	writeTestSnapshotWithTime(t, snapDir, "snap-disk-old", oldTime,
+		[]yamlNodeItem{{Labels: []string{"Device"}, URI: "device:001"}}, nil)
+
+	gdb := &mockGraphDB{
+		hasDBResult: map[string]bool{"snap-disk-old": true},
+	}
+	// 不调用 List()，模拟服务初次启动，此时 metaCache 为空且 cacheReady=false
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5)
+	mgr.SetRetentionDays(30)
+
+	mgr.CleanupExpired(context.Background())
+
+	// 验证磁盘上的 YAML 归档文件已被物理删除
+	filePath := filepath.Join(snapDir, "snap-disk-old.yaml")
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Errorf("expired snapshot file %s should have been removed from disk", filePath)
+	}
+
+	// 验证审计日志记录了 auto_delete
+	entries := mgr.AuditLog().Query(AuditFilter{Action: "auto_delete"})
+	found := false
+	for _, e := range entries {
+		if e.Snapshot == "snap-disk-old" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected auto_delete audit entry for snap-disk-old, entries: %+v", entries)
+	}
+}
+
+// TC-TTL05: 注入 Repository 场景下，超期快照从 Repository 和磁盘同步清理
+func TestCleanupExpired_WithRepository(t *testing.T) {
+	snapDir := t.TempDir()
+	oldTime := time.Now().AddDate(0, 0, -60)
+
+	writeTestSnapshotWithTime(t, snapDir, "snap-repo-old", oldTime,
+		[]yamlNodeItem{{Labels: []string{"Device"}, URI: "device:001"}}, nil)
+
+	repo := repository.NewMemSnapshotRepository()
+	_ = repo.Create(context.Background(), &repository.SnapshotRecord{
+		Name:      "snap-repo-old",
+		CreatedAt: oldTime,
+		FilePath:  filepath.Join(snapDir, "snap-repo-old.yaml"),
+		Status:    "active",
+	})
+
+	gdb := &mockGraphDB{
+		hasDBResult: map[string]bool{"snap-repo-old": true},
+	}
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5, WithSnapshotRepository(repo))
+	mgr.SetRetentionDays(30)
+
+	mgr.CleanupExpired(context.Background())
+
+	// 验证 Repository 中的记录已被删除
+	if _, err := repo.GetByName(context.Background(), "snap-repo-old"); !errors.Is(err, repository.ErrSnapshotNotFound) {
+		t.Errorf("record should have been deleted from repository, got err: %v", err)
+	}
+
+	// 验证磁盘文件已被删除
+	filePath := filepath.Join(snapDir, "snap-repo-old.yaml")
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Errorf("snapshot file %s should have been removed from disk", filePath)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // V1-21: MetaCache 测试
 // ---------------------------------------------------------------------------

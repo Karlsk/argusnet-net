@@ -33,10 +33,12 @@ func (n Node) MostSpecificLabel() string {
 // 由 GraphAssembler 根据 EntityType.relationFields 推导产出，
 // 被 GraphDB 消费。
 type Relation struct {
-	Type  string         `json:"type"`
-	From  string         `json:"from"`
-	To    string         `json:"to"`
-	Props map[string]any `json:"props,omitempty"`
+	Type      string         `json:"type"`
+	From      string         `json:"from"`
+	To        string         `json:"to"`
+	FromLabel string         `json:"from_label,omitempty"` // 源节点 Label（用于 Cypher 索引精准查找）
+	ToLabel   string         `json:"to_label,omitempty"`   // 目标节点 Label（用于 Cypher 索引精准查找）
+	Props     map[string]any `json:"props,omitempty"`
 }
 
 // GraphModel 纯图元素的中间表示，与数据源和 Schema 完全解耦。

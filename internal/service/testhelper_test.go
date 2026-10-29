@@ -36,6 +36,8 @@ type mockGraphDB struct {
 	upsertRels           []assembler.Relation
 	deleteByURIsCalls    [][]string
 	deleteRelationsCalls [][]assembler.Relation
+	lastCypher           string
+	lastQueryParams      map[string]any
 
 	// 原子计数器（并发安全，用于测试轮询）
 	deleteByURIsCount    atomic.Int32
@@ -72,7 +74,9 @@ func (m *mockGraphDB) DeleteByURIs(_ context.Context, _ string, uris []string) e
 	return m.deleteByURIsErr
 }
 
-func (m *mockGraphDB) Query(_ context.Context, _ string, _ string, _ map[string]any) ([]map[string]any, error) {
+func (m *mockGraphDB) Query(_ context.Context, _ string, cypher string, params map[string]any) ([]map[string]any, error) {
+	m.lastCypher = cypher
+	m.lastQueryParams = params
 	return m.queryResults, m.queryErr
 }
 

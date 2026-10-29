@@ -175,6 +175,11 @@ func (sm *SnapshotManager) SetRetentionDays(days int) {
 	sm.retentionDays = days
 }
 
+// CleanupExpired 按 TTL 策略清理超期快照（导出供外部调度器、配置热更或服务初始化调用）。
+func (sm *SnapshotManager) CleanupExpired(ctx context.Context) {
+	sm.cleanupExpired(ctx)
+}
+
 // cleanupExpired 按 TTL 策略清理超期快照。retentionDays <= 0 时不执行任何操作。
 func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	if sm.retentionDays <= 0 {
@@ -182,16 +187,48 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	}
 	cutoff := time.Now().AddDate(0, 0, -sm.retentionDays)
 
-	sm.cacheMu.RLock()
-	var expired []string
-	for name, meta := range sm.metaCache {
-		if meta.CreatedAt.Before(cutoff) {
-			expired = append(expired, name)
+	// 收集待清理的超期快照名称（去重）
+	expiredMap := make(map[string]bool)
+
+	// 1. 从 Repository 或 metaCache 获取所有已登记快照
+	metas, err := sm.List(ctx)
+	if err == nil {
+		for _, meta := range metas {
+			if meta.Name != "default" && meta.Name != "" && meta.CreatedAt.Before(cutoff) {
+				expiredMap[meta.Name] = true
+			}
+		}
+	} else {
+		slog.Warn("cleanup expired: list snapshots failed", "error", err)
+	}
+
+	// 2. 扫描磁盘快照目录，彻底覆盖未录入 Repository 或服务重启后内存缓存未预热的历史磁盘残留文件
+	entries, err := os.ReadDir(sm.snapDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+				continue
+			}
+			snapName := strings.TrimSuffix(e.Name(), ".yaml")
+			if snapName == "default" || snapName == "" || expiredMap[snapName] {
+				continue
+			}
+			filePath := filepath.Join(sm.snapDir, e.Name())
+			meta, err := importMetaOnly(filePath)
+			if err == nil {
+				if meta.CreatedAt.Before(cutoff) {
+					expiredMap[snapName] = true
+				}
+			} else {
+				// 文件损坏或无标准头时，以文件修改时间兜底
+				if info, statErr := e.Info(); statErr == nil && info.ModTime().Before(cutoff) {
+					expiredMap[snapName] = true
+				}
+			}
 		}
 	}
-	sm.cacheMu.RUnlock()
 
-	for _, name := range expired {
+	for name := range expiredMap {
 		if err := sm.Delete(ctx, name); err != nil {
 			slog.Warn("cleanup expired snapshot failed", "snapshot", name, "error", err)
 		} else {

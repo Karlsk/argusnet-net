@@ -146,6 +146,9 @@ func main() {
 		gdb, lock, cfg.Snapshot.Dir, cfg.Snapshot.MaxActive, snapOpts...,
 	)
 	snapMgr.SetRetentionDays(cfg.Snapshot.RetentionDays) // V1-20: TTL 保留策略
+	if cfg.Snapshot.RetentionDays > 0 {
+		snapMgr.CleanupExpired(ctx) // 启动时清理历史超期快照
+	}
 
 	// 7.0.5 初始化 ConnectorConfigRepository 并且从 connectors.yaml 导入初始化
 	var connRepo repository.ConnectorConfigRepository

@@ -67,6 +67,13 @@ type TopologyTimelineResult struct {
 	Events   []TimelineEvent `json:"events"`
 }
 
+// topologyNodeCollector 用于内部聚合拓扑节点信息与出向关系。
+type topologyNodeCollector struct {
+	props  map[string]any
+	labels any
+	rels   map[string][]string
+}
+
 // AnalysisService 分析服务编排层。
 // 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力。
 type AnalysisService struct {
@@ -88,15 +95,35 @@ func NewAnalysisService(gdb graph.GraphDB, lock *snapshot.GraphLock, opts ...Ana
 	return s
 }
 
+// isValidLabel 校验 Label 是否为合法标识符，防止 Cypher 注入。
+func isValidLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	for _, r := range label {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // QueryTopology 查询网络拓扑数据（查询默认实时 default 数据库）。
 // label 为空时默认 "Device"，limit <= 0 时默认 100。
 func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit int) (*TopologyResult, error) {
-	return s.QueryTopologyWithSnapshot(ctx, "default", label, limit)
+	return s.QueryTopologyPaged(ctx, "default", label, limit, 0)
 }
 
 // QueryTopologyWithSnapshot 查询指定快照（或默认库）的网络拓扑数据。
 // 当 snapshotName 不为空且不为 "default" 时，若注入了 SnapshotManager 则先 EnsureLoaded，然后按指定快照 DB 查询。
 func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*TopologyResult, error) {
+	return s.QueryTopologyPaged(ctx, snapshotName, label, limit, 0)
+}
+
+// QueryTopologyPaged 支持指定快照、Label 以及 offset + limit 分页查询网络拓扑数据。
+// 解决分页漏洞：通过 WITH n ORDER BY n.uri SKIP $offset LIMIT $limit 精确限制节点数量，
+// 避免因 OPTIONAL MATCH 展开关系导致结果行数提前达到 LIMIT 而把其它节点截断的问题。
+func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*TopologyResult, error) {
 	dbName := "default"
 	if snapshotName != "" {
 		dbName = snapshotName
@@ -108,36 +135,58 @@ func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapsho
 		}
 	}
 
-	s.lock.RLock()
-	defer s.lock.RUnlock()
+	if s.lock != nil {
+		s.lock.RLock()
+		defer s.lock.RUnlock()
+	}
 
 	if label == "" {
 		label = "Device"
 	}
+	if !isValidLabel(label) {
+		return nil, fmt.Errorf("invalid entity label %q: must contain only alphanumeric characters and underscores", label)
+	}
 	if limit <= 0 {
 		limit = 100
 	}
+	if offset < 0 {
+		offset = 0
+	}
 
-	// 联合查询节点和它的一步出向关系（关系的目标节点需在相同 db 中）
-	cypher := fmt.Sprintf(
-		"MATCH (n:%s) WHERE n._db = $_db "+
-			"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
-			"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri LIMIT %d",
-		label, limit,
-	)
-	rows, err := s.graph.Query(ctx, dbName, cypher, map[string]any{
-		"_db": dbName,
-	})
+	params := map[string]any{
+		"_db":    dbName,
+		"limit":  limit,
+		"offset": offset,
+	}
+
+	// 核心修复：
+	// 先在节点级进行精确截断与排序（Node-level Pagination），确保返回完整的 $limit 个节点，
+	// 再展开关系（OPTIONAL MATCH），防止行级 LIMIT 截断同节点的边或截断其它节点。
+	var cypher string
+	if offset > 0 {
+		cypher = fmt.Sprintf(
+			"MATCH (n:%s) WHERE n._db = $_db "+
+				"WITH n ORDER BY n.uri SKIP $offset LIMIT $limit "+
+				"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
+				"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri",
+			label,
+		)
+	} else {
+		cypher = fmt.Sprintf(
+			"MATCH (n:%s) WHERE n._db = $_db "+
+				"WITH n ORDER BY n.uri LIMIT $limit "+
+				"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
+				"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri",
+			label,
+		)
+	}
+
+	rows, err := s.graph.Query(ctx, dbName, cypher, params)
 	if err != nil {
 		return nil, fmt.Errorf("query topology: %w", err)
 	}
 
-	type nodeTemp struct {
-		props  map[string]any
-		labels any
-		rels   map[string][]string
-	}
-	nodeMap := make(map[string]*nodeTemp)
+	nodeMap := make(map[string]*topologyNodeCollector)
 	var orderedURIs []string
 
 	for _, row := range rows {
@@ -156,7 +205,7 @@ func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapsho
 
 		item, exists := nodeMap[uri]
 		if !exists {
-			item = &nodeTemp{
+			item = &topologyNodeCollector{
 				props:  props,
 				labels: labels,
 				rels:   make(map[string][]string),

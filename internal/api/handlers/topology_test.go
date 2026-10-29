@@ -78,7 +78,7 @@ func (m *mockTopologyDeviceService) QueryMonitor(ctx context.Context, req servic
 
 // ── newTopologyTestRouter 创建测试用路由 ──
 
-func newTopologyTestRouter(a *mockAnalysisService, d *mockTopologyDeviceService) *gin.Engine {
+func newTopologyTestRouter(a analysisService, d *mockTopologyDeviceService) *gin.Engine {
 	engine := gin.New()
 	h := NewTopologyHandler(a, d)
 	engine.GET("/api/v1/topology", h.QueryTopology)
@@ -245,6 +245,45 @@ func TestQueryTopology_WithSnapshot(t *testing.T) {
 	dataMap, ok := body.Data.(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "fullsync-20260909", dataMap["snapshot"])
+}
+
+type mockPagedAnalysisService struct {
+	mockAnalysisService
+	lastOffset int
+}
+
+func (m *mockPagedAnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*service.TopologyResult, error) {
+	m.lastSnapshot = snapshotName
+	m.lastLabel = label
+	m.lastLimit = limit
+	m.lastOffset = offset
+	return m.result, m.err
+}
+
+func TestQueryTopology_WithPaginationOffset(t *testing.T) {
+	mock := &mockPagedAnalysisService{
+		mockAnalysisService: mockAnalysisService{
+			result: &service.TopologyResult{Nodes: []map[string]any{{"uri": "node-10"}}, Count: 1},
+		},
+	}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology?label=Device&limit=10&offset=20", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 20, mock.lastOffset)
+	assert.Equal(t, 10, mock.lastLimit)
+	assert.Equal(t, "Device", mock.lastLabel)
+
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+
+	dataMap, ok := body.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(20), dataMap["offset"])
 }
 
 func TestQueryTopologyTimeline_Success(t *testing.T) {

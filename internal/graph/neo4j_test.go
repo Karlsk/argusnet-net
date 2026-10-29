@@ -842,13 +842,13 @@ func TestBulkCreate_Success(t *testing.T) {
 		t.Errorf("nodeData[0][hostname] = %v, want 'r1'", nodeData[0]["hostname"])
 	}
 
-	// 验证关系 Cypher
+	// 验证关系 Cypher（精准命中 a:Device 索引）
 	relCypher := calls[1].cypher
 	if !strings.Contains(relCypher, "UNWIND $rels AS r") {
 		t.Errorf("rel cypher should contain 'UNWIND $rels AS r', got: %s", relCypher)
 	}
-	if !strings.Contains(relCypher, "MATCH (a {_db: $_db, uri: r.from})") {
-		t.Errorf("rel cypher should contain 'MATCH (a {_db: $_db, uri: r.from})', got: %s", relCypher)
+	if !strings.Contains(relCypher, "MATCH (a:Device {_db: $_db, uri: r.from})") {
+		t.Errorf("rel cypher should contain 'MATCH (a:Device {_db: $_db, uri: r.from})', got: %s", relCypher)
 	}
 	if !strings.Contains(relCypher, "CREATE (a)-[:HAS_INTERFACE]->(b)") {
 		t.Errorf("rel cypher should contain 'CREATE (a)-[:HAS_INTERFACE]->(b)', got: %s", relCypher)
@@ -891,6 +891,80 @@ func TestBulkCreate_EmptyNodes(t *testing.T) {
 	}
 	if !strings.Contains(calls[0].cypher, "UNWIND $rels AS r") {
 		t.Errorf("expected rel cypher, got: %s", calls[0].cypher)
+	}
+	// 节点未提供时回退到无标签 MATCH
+	if !strings.Contains(calls[0].cypher, "MATCH (a {_db: $_db, uri: r.from})") {
+		t.Errorf("expected fallback to unlabeled MATCH for a, got: %s", calls[0].cypher)
+	}
+	if !strings.Contains(calls[0].cypher, "MATCH (b {_db: $_db, uri: r.to})") {
+		t.Errorf("expected fallback to unlabeled MATCH for b, got: %s", calls[0].cypher)
+	}
+}
+
+func TestBulkCreate_PreciseLabelMatching_BothEnds(t *testing.T) {
+	var calls []runCall
+	captureSessionFactory(t, &calls, nil, nil)
+
+	client := newTestClient(t)
+	nodes := []assembler.Node{
+		{Labels: []string{"Resource", "Device"}, URI: "device:SN001"},
+		{Labels: []string{"Resource", "Interface"}, URI: "iface:SN001_eth0"},
+	}
+	rels := []assembler.Relation{
+		{Type: "HAS_INTERFACE", From: "device:SN001", To: "iface:SN001_eth0"},
+	}
+
+	err := client.BulkCreate(context.Background(), "testdb", nodes, rels)
+	if err != nil {
+		t.Fatalf("BulkCreate() unexpected error: %v", err)
+	}
+
+	// 2 次 node 创建 + 1 次 rel 创建 = 3 calls
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(calls))
+	}
+	relCypher := calls[2].cypher
+	if !strings.Contains(relCypher, "MATCH (a:Device {_db: $_db, uri: r.from})") {
+		t.Errorf("rel cypher should contain 'MATCH (a:Device {_db: $_db, uri: r.from})', got: %s", relCypher)
+	}
+	if !strings.Contains(relCypher, "MATCH (b:Interface {_db: $_db, uri: r.to})") {
+		t.Errorf("rel cypher should contain 'MATCH (b:Interface {_db: $_db, uri: r.to})', got: %s", relCypher)
+	}
+	if !strings.Contains(relCypher, "CREATE (a)-[:HAS_INTERFACE]->(b)") {
+		t.Errorf("rel cypher should CREATE (a)-[:HAS_INTERFACE]->(b), got: %s", relCypher)
+	}
+}
+
+func TestBulkCreate_PrePopulatedRelationLabels(t *testing.T) {
+	var calls []runCall
+	captureSessionFactory(t, &calls, nil, nil)
+
+	client := newTestClient(t)
+	// nodes 为空，但 Relation 本身携带了 FromLabel 与 ToLabel
+	rels := []assembler.Relation{
+		{
+			Type:      "CONNECTS_TO",
+			From:      "device:SN001",
+			To:        "device:SN002",
+			FromLabel: "Device",
+			ToLabel:   "Device",
+		},
+	}
+
+	err := client.BulkCreate(context.Background(), "testdb", nil, rels)
+	if err != nil {
+		t.Fatalf("BulkCreate() unexpected error: %v", err)
+	}
+
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(calls))
+	}
+	relCypher := calls[0].cypher
+	if !strings.Contains(relCypher, "MATCH (a:Device {_db: $_db, uri: r.from})") {
+		t.Errorf("expected MATCH (a:Device), got: %s", relCypher)
+	}
+	if !strings.Contains(relCypher, "MATCH (b:Device {_db: $_db, uri: r.to})") {
+		t.Errorf("expected MATCH (b:Device), got: %s", relCypher)
 	}
 }
 
@@ -1250,13 +1324,13 @@ func TestUpsert_Success(t *testing.T) {
 		t.Errorf("props should not contain 'uri', but got: %v", props)
 	}
 
-	// 验证关系 Cypher
+	// 验证关系 Cypher（精准命中 a:Device 索引）
 	relCypher := calls[1].cypher
 	if !strings.Contains(relCypher, "UNWIND $rels AS r") {
 		t.Errorf("rel cypher should contain 'UNWIND $rels AS r', got: %s", relCypher)
 	}
-	if !strings.Contains(relCypher, "MATCH (a {_db: $_db, uri: r.from})") {
-		t.Errorf("rel cypher should contain 'MATCH (a {_db: $_db, uri: r.from})', got: %s", relCypher)
+	if !strings.Contains(relCypher, "MATCH (a:Device {_db: $_db, uri: r.from})") {
+		t.Errorf("rel cypher should contain 'MATCH (a:Device {_db: $_db, uri: r.from})', got: %s", relCypher)
 	}
 	if !strings.Contains(relCypher, "MERGE (a)-[:HAS_INTERFACE]->(b)") {
 		t.Errorf("rel cypher should contain 'MERGE (a)-[:HAS_INTERFACE]->(b)', got: %s", relCypher)

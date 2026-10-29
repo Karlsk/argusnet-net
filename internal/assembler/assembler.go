@@ -33,9 +33,10 @@ func NewGraphAssembler(registry schema.SchemaRegistry) *GraphAssembler {
 // 阶段 2/3 的问题都是 Warn 级别，不返回 error（单条关系的问题不阻断整个批次）。
 func (a *GraphAssembler) Assemble(resources []normalizer.NormalizedResource) (*GraphModel, []ValidationWarning, error) {
 	var (
-		nodes    []Node
-		uriIndex = make(map[string]bool)
-		warnings []ValidationWarning
+		nodes      []Node
+		uriIndex   = make(map[string]bool)
+		uriKindMap = make(map[string]string)
+		warnings   []ValidationWarning
 	)
 
 	// === 阶段 1: 节点转换 ===
@@ -60,6 +61,7 @@ func (a *GraphAssembler) Assemble(resources []normalizer.NormalizedResource) (*G
 		}
 		nodes = append(nodes, node)
 		uriIndex[res.URI] = true
+		uriKindMap[res.URI] = res.Kind
 	}
 
 	// === 阶段 2: 关系推导 ===
@@ -105,10 +107,16 @@ func (a *GraphAssembler) Assemble(resources []normalizer.NormalizedResource) (*G
 
 			// 生成 Relation
 			for _, targetURI := range targetURIs {
+				toLabel := uriKindMap[targetURI]
+				if toLabel == "" && len(rt.Spec.Target) == 1 {
+					toLabel = rt.Spec.Target[0]
+				}
 				relations = append(relations, Relation{
-					Type: relSpec.RelationType,
-					From: res.URI,
-					To:   targetURI,
+					Type:      relSpec.RelationType,
+					From:      res.URI,
+					To:        targetURI,
+					FromLabel: res.Kind,
+					ToLabel:   toLabel,
 				})
 			}
 		}

@@ -37,20 +37,26 @@ func NewTopologyHandler(a analysisService, d deviceQueryService, l ...repository
 	return &TopologyHandler{analysisSvc: a, deviceSvc: d, layoutRepo: repo}
 }
 
+// pagedAnalysisService 支持带 offset 分页的分析服务接口。
+type pagedAnalysisService interface {
+	QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*service.TopologyResult, error)
+}
+
 // QueryTopology 查询图数据库拓扑。
 //
 // @Summary 查询图拓扑
-// @Description 从 Neo4j 查询图数据库拓扑数据，支持通过 snapshot 参数查询指定历史快照
+// @Description 从 Neo4j 查询图数据库拓扑数据，支持通过 snapshot 参数查询指定历史快照，支持 limit/offset 节点级精准分页
 // @Tags topology
 // @Produce json
 // @Param label query string false "entity label"
 // @Param limit query int false "max items"
+// @Param offset query int false "offset items"
 // @Param snapshot query string false "snapshot name (optional)"
 // @Success 200 {object} response.Response
 // @Failure 500 {object} response.Response
 // @Router /api/v1/topology [get]
 //
-// GET /api/v1/topology?label=Device&limit=100&snapshot=fullsync-xxx
+// GET /api/v1/topology?label=Device&limit=100&offset=0&snapshot=fullsync-xxx
 func (h *TopologyHandler) QueryTopology(c *gin.Context) {
 	label := c.DefaultQuery("label", "Device")
 	snapshotName := c.Query("snapshot")
@@ -59,10 +65,17 @@ func (h *TopologyHandler) QueryTopology(c *gin.Context) {
 	if limit <= 0 {
 		limit = 100
 	}
+	offsetStr := c.DefaultQuery("offset", "0")
+	offset, _ := strconv.Atoi(offsetStr)
+	if offset < 0 {
+		offset = 0
+	}
 
 	var result *service.TopologyResult
 	var err error
-	if snapshotName != "" {
+	if paged, ok := h.analysisSvc.(pagedAnalysisService); ok {
+		result, err = paged.QueryTopologyPaged(c.Request.Context(), snapshotName, label, limit, offset)
+	} else if snapshotName != "" {
 		result, err = h.analysisSvc.QueryTopologyWithSnapshot(c.Request.Context(), snapshotName, label, limit)
 	} else {
 		result, err = h.analysisSvc.QueryTopology(c.Request.Context(), label, limit)
@@ -78,6 +91,9 @@ func (h *TopologyHandler) QueryTopology(c *gin.Context) {
 	}
 	if snapshotName != "" {
 		data["snapshot"] = snapshotName
+	}
+	if offset > 0 {
+		data["offset"] = offset
 	}
 	response.OK(c, data)
 }

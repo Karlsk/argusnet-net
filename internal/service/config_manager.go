@@ -215,9 +215,12 @@ func (m *ConfigManager) applyLocked() {
 		m.scheduler.Reconfigure(m.current.SyncEnabled, m.current.SyncInterval)
 	}
 
-	// B. 刷新快照管理器 RetentionDays
+	// B. 刷新快照管理器 RetentionDays 并立即触发超期清理
 	if m.snapshotMgr != nil {
 		m.snapshotMgr.SetRetentionDays(m.current.SnapshotRetentionDays)
+		if m.current.SnapshotRetentionDays > 0 {
+			go m.snapshotMgr.CleanupExpired(context.Background())
+		}
 	}
 
 	// C. 刷新 RateLimit 限流速率

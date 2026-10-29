@@ -233,8 +233,40 @@ func joinLabels(labels []string) string {
 	return ":" + strings.Join(labels, ":")
 }
 
+// relGroupKey 定义关系分组复合键 (RelType, FromLabel, ToLabel)。
+// 用于将相同类型和端点标签的关系聚合到一条 UNWIND Cypher 中，
+// 使得 Cypher 能够显式携带 Label（如 a:Device, b:Interface），精准命中 (_db, uri) 复合索引。
+type relGroupKey struct {
+	RelType   string
+	FromLabel string
+	ToLabel   string
+}
+
+// groupRelsByLabels 按 (RelType, FromLabel, ToLabel) 分组关系。
+// 若 r.FromLabel 或 r.ToLabel 为空，尝试从 uriToLabel 查找补充。
+func groupRelsByLabels(rels []assembler.Relation, uriToLabel map[string]string) map[relGroupKey][]assembler.Relation {
+	groups := make(map[relGroupKey][]assembler.Relation)
+	for _, r := range rels {
+		fromLabel := r.FromLabel
+		if fromLabel == "" && uriToLabel != nil {
+			fromLabel = uriToLabel[r.From]
+		}
+		toLabel := r.ToLabel
+		if toLabel == "" && uriToLabel != nil {
+			toLabel = uriToLabel[r.To]
+		}
+		key := relGroupKey{
+			RelType:   r.Type,
+			FromLabel: fromLabel,
+			ToLabel:   toLabel,
+		}
+		groups[key] = append(groups[key], r)
+	}
+	return groups
+}
+
 // groupRelsByType 按关系类型分组。
-// 用于 BulkCreate 将相同 RelType 的关系合并到同一条 UNWIND Cypher 中。
+// 用于保持向后兼容。
 func groupRelsByType(rels []assembler.Relation) map[string][]assembler.Relation {
 	groups := make(map[string][]assembler.Relation)
 	for _, r := range rels {
@@ -244,7 +276,7 @@ func groupRelsByType(rels []assembler.Relation) map[string][]assembler.Relation 
 }
 
 // BulkCreate 批量 CREATE（全量同步）。
-// 按 Label 分组节点执行 UNWIND + CREATE，按 RelType 分组关系执行 UNWIND + MATCH + CREATE。
+// 按 Label 分组节点执行 UNWIND + CREATE，按 (RelType, FromLabel, ToLabel) 分组关系执行 UNWIND + MATCH + CREATE。
 // 每个节点的 Props 会被复制后注入 _db 和 uri，不修改调用方的原始数据。
 // 调用前必须 ClearDB，否则会导致重复数据（CREATE 不检查幂等性）。
 func (c *neo4jClient) BulkCreate(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
@@ -279,8 +311,15 @@ func (c *neo4jClient) BulkCreate(ctx context.Context, db string, nodes []assembl
 		}
 	}
 
-	// 按 RelType 分组批量创建关系
-	for relType, group := range groupRelsByType(rels) {
+	// 构建 URI -> MostSpecificLabel 映射表，支持精确标签匹配
+	uriToLabel := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		uriToLabel[n.URI] = n.MostSpecificLabel()
+	}
+
+	// 按 (RelType, FromLabel, ToLabel) 分组批量创建关系，精准命中 (_db, uri) 索引
+	relGroups := groupRelsByLabels(rels, uriToLabel)
+	for key, group := range relGroups {
 		relData := make([]map[string]any, 0, len(group))
 		for _, r := range group {
 			relData = append(relData, map[string]any{
@@ -293,16 +332,24 @@ func (c *neo4jClient) BulkCreate(ctx context.Context, db string, nodes []assembl
 			"_db":  db,
 			"rels": relData,
 		}
+		fromPattern := "a"
+		if key.FromLabel != "" {
+			fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
+		}
+		toPattern := "b"
+		if key.ToLabel != "" {
+			toPattern = fmt.Sprintf("b:%s", key.ToLabel)
+		}
 		cypher := fmt.Sprintf(
-			"UNWIND $rels AS r MATCH (a {_db: $_db, uri: r.from}) MATCH (b {_db: $_db, uri: r.to}) CREATE (a)-[:%s]->(b)",
-			relType,
+			"UNWIND $rels AS r MATCH (%s {_db: $_db, uri: r.from}) MATCH (%s {_db: $_db, uri: r.to}) CREATE (a)-[:%s]->(b)",
+			fromPattern, toPattern, key.RelType,
 		)
 		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("bulk create rels %s: %w", relType, err)
+			return fmt.Errorf("bulk create rels %s: %w", key.RelType, err)
 		}
 	}
 
-	slog.Info("bulk create completed", "db", db, "node_labels", len(groupNodesByLabels(nodes)), "rel_types", len(groupRelsByType(rels)))
+	slog.Info("bulk create completed", "db", db, "node_labels", len(groupNodesByLabels(nodes)), "rel_groups", len(relGroups))
 	return nil
 }
 
@@ -355,8 +402,15 @@ func (c *neo4jClient) Upsert(ctx context.Context, db string, nodes []assembler.N
 		}
 	}
 
-	// 按 RelType 分组幂等 MERGE 关系
-	for relType, group := range groupRelsByType(rels) {
+	// 构建 URI -> MostSpecificLabel 映射表
+	uriToLabel := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		uriToLabel[n.URI] = n.MostSpecificLabel()
+	}
+
+	// 按 (RelType, FromLabel, ToLabel) 分组幂等 MERGE 关系，精准命中 (_db, uri) 索引
+	relGroups := groupRelsByLabels(rels, uriToLabel)
+	for key, group := range relGroups {
 		relData := make([]map[string]any, 0, len(group))
 		for _, r := range group {
 			relData = append(relData, map[string]any{
@@ -369,16 +423,24 @@ func (c *neo4jClient) Upsert(ctx context.Context, db string, nodes []assembler.N
 			"_db":  db,
 			"rels": relData,
 		}
+		fromPattern := "a"
+		if key.FromLabel != "" {
+			fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
+		}
+		toPattern := "b"
+		if key.ToLabel != "" {
+			toPattern = fmt.Sprintf("b:%s", key.ToLabel)
+		}
 		cypher := fmt.Sprintf(
-			"UNWIND $rels AS r MATCH (a {_db: $_db, uri: r.from}) MATCH (b {_db: $_db, uri: r.to}) MERGE (a)-[:%s]->(b)",
-			relType,
+			"UNWIND $rels AS r MATCH (%s {_db: $_db, uri: r.from}) MATCH (%s {_db: $_db, uri: r.to}) MERGE (a)-[:%s]->(b)",
+			fromPattern, toPattern, key.RelType,
 		)
 		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("upsert rels %s: %w", relType, err)
+			return fmt.Errorf("upsert rels %s: %w", key.RelType, err)
 		}
 	}
 
-	slog.Info("upsert completed", "db", db, "node_labels", len(groupNodesByLabels(nodes)), "rel_types", len(groupRelsByType(rels)))
+	slog.Info("upsert completed", "db", db, "node_labels", len(groupNodesByLabels(nodes)), "rel_groups", len(relGroups))
 	return nil
 }
 
@@ -407,7 +469,7 @@ func (c *neo4jClient) DeleteRelations(ctx context.Context, db string, rels []ass
 	sess := sessionFactory(ctx, c.driver, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
 	defer sess.Close(ctx)
 
-	for relType, group := range groupRelsByType(rels) {
+	for key, group := range groupRelsByLabels(rels, nil) {
 		relData := make([]map[string]any, 0, len(group))
 		for _, r := range group {
 			relData = append(relData, map[string]any{
@@ -420,16 +482,24 @@ func (c *neo4jClient) DeleteRelations(ctx context.Context, db string, rels []ass
 			"_db":  db,
 			"rels": relData,
 		}
+		fromPattern := "a"
+		if key.FromLabel != "" {
+			fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
+		}
+		toPattern := "b"
+		if key.ToLabel != "" {
+			toPattern = fmt.Sprintf("b:%s", key.ToLabel)
+		}
 		cypher := fmt.Sprintf(
-			"UNWIND $rels AS r MATCH (a {_db: $_db, uri: r.from})-[x:%s]->(b {_db: $_db, uri: r.to}) DELETE x",
-			relType,
+			"UNWIND $rels AS r MATCH (%s {_db: $_db, uri: r.from})-[x:%s]->(%s {_db: $_db, uri: r.to}) DELETE x",
+			fromPattern, key.RelType, toPattern,
 		)
 		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("delete rels %s: %w", relType, err)
+			return fmt.Errorf("delete rels %s: %w", key.RelType, err)
 		}
 	}
 
-	slog.Info("delete relations completed", "db", db, "rel_types", len(groupRelsByType(rels)))
+	slog.Info("delete relations completed", "db", db, "rel_groups", len(groupRelsByLabels(rels, nil)))
 	return nil
 }
 
@@ -464,6 +534,42 @@ func groupCloneNodesByLabels(nodes []map[string]any) map[string][]map[string]any
 	return groups
 }
 
+func extractSpecificLabel(val any) string {
+	switch v := val.(type) {
+	case []string:
+		if len(v) > 0 {
+			return v[len(v)-1]
+		}
+	case []any:
+		if len(v) > 0 {
+			if s, ok := v[len(v)-1].(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// groupCloneRelsByLabels 将 Query 返回的关系记录按 (type, from_label, to_label) 分组。
+func groupCloneRelsByLabels(rels []map[string]any) map[relGroupKey][]map[string]any {
+	groups := make(map[relGroupKey][]map[string]any)
+	for _, r := range rels {
+		relType, _ := r["type"].(string)
+		if relType == "" {
+			continue
+		}
+		fromLabel := extractSpecificLabel(r["from_labels"])
+		toLabel := extractSpecificLabel(r["to_labels"])
+		key := relGroupKey{
+			RelType:   relType,
+			FromLabel: fromLabel,
+			ToLabel:   toLabel,
+		}
+		groups[key] = append(groups[key], r)
+	}
+	return groups
+}
+
 // groupCloneRelsByType 将 Query 返回的关系记录按 type 分组。
 func groupCloneRelsByType(rels []map[string]any) map[string][]map[string]any {
 	groups := make(map[string][]map[string]any)
@@ -494,7 +600,7 @@ func (c *neo4jClient) CloneDB(ctx context.Context, from, to string) error {
 	}
 
 	relRecords, err := c.Query(ctx, from,
-		"MATCH (a {_db: $_db})-[r]->(b {_db: $_db}) RETURN type(r) AS type, a.uri AS from, b.uri AS to",
+		"MATCH (a {_db: $_db})-[r]->(b {_db: $_db}) RETURN type(r) AS type, a.uri AS from, b.uri AS to, labels(a) AS from_labels, labels(b) AS to_labels",
 		nil,
 	)
 	if err != nil {
@@ -540,9 +646,9 @@ func (c *neo4jClient) CloneDB(ctx context.Context, from, to string) error {
 		}
 	}
 
-	// 按 RelType 分组写入关系
-	relGroups := groupCloneRelsByType(relRecords)
-	for relType, group := range relGroups {
+	// 按 (RelType, FromLabel, ToLabel) 分组写入关系，精准命中索引
+	relGroups := groupCloneRelsByLabels(relRecords)
+	for key, group := range relGroups {
 		relData := make([]map[string]any, 0, len(group))
 		for _, r := range group {
 			from, _ := r["from"].(string)
@@ -554,12 +660,20 @@ func (c *neo4jClient) CloneDB(ctx context.Context, from, to string) error {
 		}
 
 		params := map[string]any{"to": to, "rels": relData}
+		fromPattern := "a"
+		if key.FromLabel != "" {
+			fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
+		}
+		toPattern := "b"
+		if key.ToLabel != "" {
+			toPattern = fmt.Sprintf("b:%s", key.ToLabel)
+		}
 		cypher := fmt.Sprintf(
-			"UNWIND $rels AS r MATCH (a {_db: $to, uri: r.from}) MATCH (b {_db: $to, uri: r.to}) CREATE (a)-[:%s]->(b)",
-			relType,
+			"UNWIND $rels AS r MATCH (%s {_db: $to, uri: r.from}) MATCH (%s {_db: $to, uri: r.to}) CREATE (a)-[:%s]->(b)",
+			fromPattern, toPattern, key.RelType,
 		)
 		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("clone db create rels %s: %w", relType, err)
+			return fmt.Errorf("clone db create rels %s: %w", key.RelType, err)
 		}
 	}
 
@@ -623,17 +737,29 @@ func (c *neo4jClient) BuildCypher(action string, db string, nodes []assembler.No
 		return "UNWIND $uris AS uri MATCH (n {_db: $_db, uri: uri}) DETACH DELETE n", params
 
 	case "delete_relations":
-		relGroups := groupRelsByType(rels)
+		uriToLabel := make(map[string]string, len(nodes))
+		for _, n := range nodes {
+			uriToLabel[n.URI] = n.MostSpecificLabel()
+		}
+		relGroups := groupRelsByLabels(rels, uriToLabel)
 		var cyphers []string
-		for relType, group := range relGroups {
+		for key, group := range relGroups {
 			relData := make([]map[string]any, 0, len(group))
 			for _, r := range group {
 				relData = append(relData, map[string]any{"from": r.From, "to": r.To})
 			}
-			params["rels_"+relType] = relData
+			fromPattern := "a"
+			if key.FromLabel != "" {
+				fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
+			}
+			toPattern := "b"
+			if key.ToLabel != "" {
+				toPattern = fmt.Sprintf("b:%s", key.ToLabel)
+			}
+			params["rels_"+key.RelType] = relData
 			cyphers = append(cyphers, fmt.Sprintf(
-				"UNWIND $rels_%s AS r MATCH (a {_db: $_db, uri: r.from})-[x:%s]->(b {_db: $_db, uri: r.to}) DELETE x",
-				relType, relType,
+				"UNWIND $rels_%s AS r MATCH (%s {_db: $_db, uri: r.from})-[x:%s]->(%s {_db: $_db, uri: r.to}) DELETE x",
+				key.RelType, fromPattern, key.RelType, toPattern,
 			))
 		}
 		return strings.Join(cyphers, ";\n"), params
