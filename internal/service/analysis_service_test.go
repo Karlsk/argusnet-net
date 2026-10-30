@@ -204,3 +204,39 @@ func TestAnalysisService_QueryTopology_InvalidLabel(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// TC-AS08: EvaluateBlastRadius 爆炸半径评估编排
+// ---------------------------------------------------------------------------
+
+func TestAnalysisService_EvaluateBlastRadius(t *testing.T) {
+	// 构造 mockGraphDB 模拟图数据
+	gdb := &mockGraphDB{
+		queryResults: []map[string]any{
+			{
+				"label": "Device",
+				"props": map[string]any{"uri": "device:core-01", "name": "core-01", "role": "core"},
+			},
+		},
+	}
+	lock := snapshot.NewGraphLock()
+	svc := NewAnalysisService(gdb, lock)
+
+	// 1. 空 nodeURI 返回错误
+	_, err := svc.EvaluateBlastRadius(context.Background(), "default", "", 3)
+	if err == nil {
+		t.Fatal("EvaluateBlastRadius with empty URI should fail")
+	}
+
+	// 2. 正常调用
+	res, err := svc.EvaluateBlastRadius(context.Background(), "", "device:core-01", 2)
+	if err != nil {
+		t.Fatalf("EvaluateBlastRadius failed: %v", err)
+	}
+	if res.SourceNode != "device:core-01" {
+		t.Errorf("expected source node 'device:core-01', got %q", res.SourceNode)
+	}
+	if res.SourceLabel != "Device" {
+		t.Errorf("expected source label 'Device', got %q", res.SourceLabel)
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
@@ -21,6 +22,7 @@ import (
 // analysisService 封装分析服务操作，由 *service.AnalysisService 隐式满足。
 type analysisService interface {
 	QueryTopology(ctx context.Context, label string, limit int) (*service.TopologyResult, error)
+	EvaluateBlastRadius(ctx context.Context, snapshotName, nodeURI string, depth int) (*engine.ImpactResult, error)
 }
 
 // snapshotService 封装快照服务操作，由 *service.SnapshotService 隐式满足。
@@ -81,6 +83,32 @@ func (h *toolHandlers) handleQueryTopology(
 	}
 
 	return nil, QueryTopologyOutput{Nodes: result.Nodes, Count: result.Count}, nil
+}
+
+// ---------------------------------------------------------------------------
+// evaluate_blast_radius — 只读，评估故障爆炸半径与多层影响面
+// ---------------------------------------------------------------------------
+
+// EvaluateBlastRadiusInput 定义 evaluate_blast_radius 工具的输入参数。
+type EvaluateBlastRadiusInput struct {
+	NodeURI  string `json:"node_uri" jsonschema:"故障或变更根源节点的 URI (如 device:NJ-SCT-R01, iface:xxx, link:xxx 等)"`
+	Depth    int    `json:"depth,omitempty" jsonschema:"拓扑关联检索与影响扩散深度 (1~5，默认 3)"`
+	Snapshot string `json:"snapshot,omitempty" jsonschema:"快照名称，留空或 'default' 表示实时网络数字孪生体"`
+}
+
+// handleEvaluateBlastRadius 评估故障爆炸半径与多层影响面。
+func (h *toolHandlers) handleEvaluateBlastRadius(
+	ctx context.Context, _ *mcpsdk.CallToolRequest, in EvaluateBlastRadiusInput,
+) (*mcpsdk.CallToolResult, *engine.ImpactResult, error) {
+	if in.NodeURI == "" {
+		return nil, nil, fmt.Errorf("node_uri is required")
+	}
+	result, err := h.analysisSvc.EvaluateBlastRadius(ctx, in.Snapshot, in.NodeURI, in.Depth)
+	if err != nil {
+		return nil, nil, fmt.Errorf("evaluate blast radius: %w", err)
+	}
+
+	return nil, result, nil
 }
 
 // ---------------------------------------------------------------------------

@@ -27,10 +27,11 @@ import {
   SaveOutlined,
   LayoutOutlined,
   ThunderboltOutlined,
+  FireOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
-import type { TopoMode, TopologyGraphHandle, DiffHighlight } from '../components/TopologyGraph/TopologyGraph';
+import type { TopoMode, TopologyGraphHandle, DiffHighlight, BlastHighlight } from '../components/TopologyGraph/TopologyGraph';
 import TopologyTimeline from '../components/TopologyTimeline/TopologyTimeline';
 import { TelemetryMetricCard } from '../components/Metrics/TelemetryMetricCard';
 import { fetchAllTopology, fetchTopologyTimeline, fetchTopologyLayout, saveTopologyLayout } from '../api/topology';
@@ -39,8 +40,10 @@ import type {
   TopologyData,
   TopologyTimelineItem,
   TopologyTimelineEvent,
+  BlastRadiusResult,
 } from '../api/types';
 import { DeviceConfigViewer } from '../components/DeviceConfig/DeviceConfigViewer';
+import { BlastRadiusPanel } from '../components/BlastRadius/BlastRadiusPanel';
 
 const TOPO_TYPE_OPTIONS = [
   { label: '物理拓扑', value: 'physical' },
@@ -95,6 +98,26 @@ export default function Topology() {
   const [layoutPositions, setLayoutPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [hasUnsavedLayout, setHasUnsavedLayout] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
+
+  // ── 故障影响面与爆炸半径高亮 ──
+  const [blastHighlight, setBlastHighlight] = useState<BlastHighlight | undefined>(undefined);
+  const [isBlastHighlighted, setIsBlastHighlighted] = useState(false);
+
+  const handleHighlightBlastRadius = (res: BlastRadiusResult | null) => {
+    if (!res) {
+      setBlastHighlight(undefined);
+      setIsBlastHighlighted(false);
+      return;
+    }
+    const affectedNodeIds = res.affected_nodes.map((n) => n.uri);
+    setBlastHighlight({
+      sourceNodeId: res.source_node,
+      affectedNodeIds,
+      spofNodeIds: res.spof_risks,
+    });
+    setIsBlastHighlighted(true);
+    message.success(`已在拓扑画布中高亮爆炸半径（源节点 + ${affectedNodeIds.length} 个波及节点）`);
+  };
 
   const prevNodesRef = useRef<TopologyNode[]>([]);
 
@@ -523,6 +546,7 @@ export default function Topology() {
           searchKeyword={searchKeyword}
           isPlayback={isPlayback}
           diffHighlight={diffHighlight}
+          blastHighlight={blastHighlight}
           initialPositions={layoutPositions}
           onPositionsChange={() => setHasUnsavedLayout(true)}
         />
@@ -546,11 +570,84 @@ export default function Topology() {
 
       {/* 属性与配置抽屉 */}
       <Drawer
-        title={selectedNode ? drawerTitle(selectedNode, selectedType) : ''}
+        title={
+          selectedNode ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, paddingRight: 20 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    fontSize: 15,
+                    fontWeight: 600,
+                    color: 'var(--text-primary)',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  {drawerTitle(selectedNode, selectedType)}
+                </span>
+                {Boolean(selectedNode.status) && (
+                  <Tag
+                    color={selectedNode.status === 'Up' ? 'success' : 'error'}
+                    style={{ fontSize: 11, lineHeight: '18px', padding: '0 6px', margin: 0, flexShrink: 0 }}
+                  >
+                    {String(selectedNode.status)}
+                  </Tag>
+                )}
+              </div>
+              <Tooltip title={String(selectedNode.uri)} placement="bottomLeft">
+                <Tag
+                  color="cyan"
+                  style={{
+                    fontSize: 11,
+                    lineHeight: '18px',
+                    margin: 0,
+                    fontFamily: 'monospace',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                  }}
+                  onClick={() => {
+                    if (selectedNode.uri) {
+                      navigator.clipboard.writeText(String(selectedNode.uri));
+                      message.success('已复制 URI 到剪贴板');
+                    }
+                  }}
+                >
+                  <span style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    display: 'block',
+                  }}>
+                    {(() => {
+                      const uri = String(selectedNode.uri ?? '');
+                      // 前缀保留（如 "link:", "device:"），中间内容截断
+                      const colonIdx = uri.indexOf(':');
+                      if (colonIdx === -1 || uri.length <= 48) return uri;
+                      const prefix = uri.slice(0, colonIdx + 1);
+                      const body = uri.slice(colonIdx + 1);
+                      // body 超过 40 字符则两端保留
+                      if (body.length <= 40) return uri;
+                      const half = 18;
+                      return `${prefix}${body.slice(0, half)}…${body.slice(-half)}`;
+                    })()}
+                  </span>
+                  <span style={{ flexShrink: 0, marginLeft: 4, opacity: 0.6, fontSize: 10 }}>📋</span>
+                </Tag>
+              </Tooltip>
+            </div>
+          ) : (
+            ''
+          )
+        }
         placement="right"
         open={!!selectedNode}
-        onClose={() => setSelectedNode(null)}
-        width={isDeviceNode ? 560 : 420}
+        onClose={() => {
+          setSelectedNode(null);
+        }}
+        width={isDeviceNode ? 620 : 520}
         zIndex={1000}
         styles={{
           header: {
@@ -589,6 +686,31 @@ export default function Topology() {
                           </span>
                         </div>
                       ))}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'blast',
+                  label: (
+                    <span>
+                      <FireOutlined style={{ color: '#ef4444' }} /> 爆炸半径
+                    </span>
+                  ),
+                  children: (
+                    <div style={{ padding: '16px 20px', height: 'calc(100vh - 120px)', overflowY: 'auto' }}>
+                      <BlastRadiusPanel
+                        nodeURI={selectedNode.uri as string}
+                        nodeName={(selectedNode.name as string) || (selectedNode.hostname as string)}
+                        snapshotName={
+                          isPlayback && currentSnapshotItem
+                            ? currentSnapshotItem.is_current
+                              ? undefined
+                              : currentSnapshotItem.snapshot_name
+                            : undefined
+                        }
+                        onHighlightTopology={handleHighlightBlastRadius}
+                        isHighlighted={isBlastHighlighted}
+                      />
                     </div>
                   ),
                 },
@@ -633,93 +755,139 @@ export default function Topology() {
               ]}
             />
           ) : (
-            <div className="property-panel" style={{ border: 'none', borderRadius: 0 }}>
-              {/* 基础属性 */}
-              {displayProps(selectedNode).map(([key, value]) => (
-                <div className="property-row" key={key}>
-                  <span className="property-key">{key}</span>
-                  <span className="property-value">
-                    {typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')}
-                  </span>
-                </div>
-              ))}
-
-              {/* SegmentList 详情 */}
-              {isTunnelNode && currentSegLists.length > 0 && (
-                <>
-                  <Divider
-                    style={{
-                      margin: '8px 0',
-                      borderColor: 'var(--border-color)',
-                      color: 'var(--text-secondary)',
-                      fontSize: '12px',
-                    }}
-                  >
-                    路径详情（SegmentList × {currentSegLists.length}）
-                  </Divider>
-                  {currentSegLists.map((sl, idx) => {
-                    const hops = (sl.hops as string[]) || [];
-                    return (
-                      <div
-                        key={(sl.uri as string) || idx}
-                        style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)' }}
-                      >
-                        <div
-                          style={{
-                            color: 'var(--text-primary)',
-                            fontWeight: 600,
-                            marginBottom: 4,
-                            fontSize: '13px',
-                          }}
-                        >
-                          #{idx + 1} {(sl.name as string) || (sl.segment_list_id as string)}
-                          <span
-                            style={{
-                              marginLeft: 8,
-                              fontSize: '11px',
-                              color: 'var(--text-secondary)',
-                              fontWeight: 400,
-                            }}
-                          >
-                            {hops.length} hops
+            <Tabs
+              defaultActiveKey="props"
+              tabBarStyle={{
+                padding: '0 16px',
+                margin: 0,
+                borderBottom: '1px solid var(--border-color)',
+                background: 'var(--bg-elevated)',
+              }}
+              items={[
+                {
+                  key: 'props',
+                  label: (
+                    <span>
+                      <InfoCircleOutlined /> 基本属性
+                    </span>
+                  ),
+                  children: (
+                    <div className="property-panel" style={{ border: 'none', borderRadius: 0 }}>
+                      {/* 基础属性 */}
+                      {displayProps(selectedNode).map(([key, value]) => (
+                        <div className="property-row" key={key}>
+                          <span className="property-key">{key}</span>
+                          <span className="property-value">
+                            {typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')}
                           </span>
                         </div>
-                        {hops.length > 0 ? (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                            {hops.map((hop, hi) => (
-                              <span key={hi} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                                <span
+                      ))}
+
+                      {/* SegmentList 详情 */}
+                      {isTunnelNode && currentSegLists.length > 0 && (
+                        <>
+                          <Divider
+                            style={{
+                              margin: '8px 0',
+                              borderColor: 'var(--border-color)',
+                              color: 'var(--text-secondary)',
+                              fontSize: '12px',
+                            }}
+                          >
+                            路径详情（SegmentList × {currentSegLists.length}）
+                          </Divider>
+                          {currentSegLists.map((sl, idx) => {
+                            const hops = (sl.hops as string[]) || [];
+                            return (
+                              <div
+                                key={(sl.uri as string) || idx}
+                                style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)' }}
+                              >
+                                <div
                                   style={{
-                                    background: 'var(--bg-card)',
-                                    border: '1px solid var(--border-color)',
-                                    borderRadius: 4,
-                                    padding: '2px 6px',
-                                    fontSize: '11px',
                                     color: 'var(--text-primary)',
-                                    fontFamily: 'monospace',
+                                    fontWeight: 600,
+                                    marginBottom: 4,
+                                    fontSize: '13px',
                                   }}
                                 >
-                                  {hop}
-                                </span>
-                                {hi < hops.length - 1 && (
-                                  <span style={{ color: 'var(--text-secondary)', fontSize: '10px' }}>
-                                    →
+                                  #{idx + 1} {(sl.name as string) || (sl.segment_list_id as string)}
+                                  <span
+                                    style={{
+                                      marginLeft: 8,
+                                      fontSize: '11px',
+                                      color: 'var(--text-secondary)',
+                                      fontWeight: 400,
+                                    }}
+                                  >
+                                    {hops.length} hops
+                                  </span>
+                                </div>
+                                {hops.length > 0 ? (
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                    {hops.map((hop, hi) => (
+                                      <span key={hi} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                        <span
+                                          style={{
+                                            background: 'var(--bg-card)',
+                                            border: '1px solid var(--border-color)',
+                                            borderRadius: 4,
+                                            padding: '2px 6px',
+                                            fontSize: '11px',
+                                            color: 'var(--text-primary)',
+                                            fontFamily: 'monospace',
+                                          }}
+                                        >
+                                          {hop}
+                                        </span>
+                                        {hi < hops.length - 1 && (
+                                          <span style={{ color: 'var(--text-secondary)', fontSize: '10px' }}>
+                                            →
+                                          </span>
+                                        )}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>
+                                    无 Hop 数据
                                   </span>
                                 )}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>
-                            无 Hop 数据
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </div>
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'blast',
+                  label: (
+                    <span>
+                      <FireOutlined style={{ color: '#ef4444' }} /> 爆炸半径
+                    </span>
+                  ),
+                  children: (
+                    <div style={{ padding: '16px 20px', height: 'calc(100vh - 120px)', overflowY: 'auto' }}>
+                      <BlastRadiusPanel
+                        nodeURI={selectedNode.uri as string}
+                        nodeName={(selectedNode.name as string) || (selectedNode.hostname as string)}
+                        snapshotName={
+                          isPlayback && currentSnapshotItem
+                            ? currentSnapshotItem.is_current
+                              ? undefined
+                              : currentSnapshotItem.snapshot_name
+                            : undefined
+                        }
+                        onHighlightTopology={handleHighlightBlastRadius}
+                        isHighlighted={isBlastHighlighted}
+                      />
+                    </div>
+                  ),
+                },
+              ]}
+            />
           ))}
       </Drawer>
     </div>

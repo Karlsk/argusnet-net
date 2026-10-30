@@ -10,6 +10,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
@@ -22,12 +23,18 @@ import (
 type mockAnalysisService struct {
 	queryResult *service.TopologyResult
 	queryErr    error
+	blastResult *engine.ImpactResult
+	blastErr    error
 }
 
 var _ analysisService = (*mockAnalysisService)(nil)
 
 func (m *mockAnalysisService) QueryTopology(_ context.Context, _ string, _ int) (*service.TopologyResult, error) {
 	return m.queryResult, m.queryErr
+}
+
+func (m *mockAnalysisService) EvaluateBlastRadius(_ context.Context, _ string, _ string, _ int) (*engine.ImpactResult, error) {
+	return m.blastResult, m.blastErr
 }
 
 // mockSnapshotService 实现 snapshotService 接口。
@@ -151,18 +158,19 @@ func TestListTools(t *testing.T) {
 		t.Fatalf("ListTools() error = %v", err)
 	}
 
-	if len(res.Tools) != 7 {
-		t.Fatalf("ListTools() returned %d tools, want 7", len(res.Tools))
+	if len(res.Tools) != 8 {
+		t.Fatalf("ListTools() returned %d tools, want 8", len(res.Tools))
 	}
 
 	wantNames := map[string]bool{
-		"query_topology":      false,
-		"query_snapshot":      false,
-		"sync_data":           false,
-		"restore_snapshot":    false,
-		"query_monitor":       false,
-		"query_device_info":   false,
-		"query_topology_live": false,
+		"query_topology":        false,
+		"evaluate_blast_radius": false,
+		"query_snapshot":        false,
+		"sync_data":             false,
+		"restore_snapshot":      false,
+		"query_monitor":         false,
+		"query_device_info":     false,
+		"query_topology_live":   false,
 	}
 	for _, tool := range res.Tools {
 		if _, ok := wantNames[tool.Name]; ok {
@@ -219,6 +227,77 @@ func TestQueryTopology(t *testing.T) {
 	}
 	if len(out.Nodes) != 3 {
 		t.Errorf("len(Nodes) = %d, want 3", len(out.Nodes))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TC-M02-BR: evaluate_blast_radius — 评估故障爆炸半径
+// ---------------------------------------------------------------------------
+
+func TestEvaluateBlastRadius_Tool_Success(t *testing.T) {
+	mockResult := &engine.ImpactResult{
+		SourceNode:       "device:SN001",
+		SourceLabel:      "Device",
+		BlastRadiusLevel: "HIGH",
+		RiskScore:        68,
+		MaxDepth:         3,
+		SPOFRisks:        []string{"device:SN002"},
+	}
+	h := &toolHandlers{
+		analysisSvc: &mockAnalysisService{blastResult: mockResult},
+		snapshotSvc: &mockSnapshotService{},
+		syncSvc:     &mockSyncService{},
+		deviceSvc:   &mockDeviceService{},
+	}
+	cs := newTestServer(t, h)
+
+	ctx := context.Background()
+	res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{
+		Name: "evaluate_blast_radius",
+		Arguments: map[string]any{
+			"node_uri": "device:SN001",
+			"depth":    3,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(evaluate_blast_radius) error = %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("CallTool(evaluate_blast_radius) IsError=true, content=%v", res.Content)
+	}
+
+	var out engine.ImpactResult
+	extractStructuredOutput(t, res.StructuredContent, &out)
+	if out.SourceNode != "device:SN001" {
+		t.Errorf("SourceNode = %q, want 'device:SN001'", out.SourceNode)
+	}
+	if out.BlastRadiusLevel != "HIGH" {
+		t.Errorf("BlastRadiusLevel = %q, want 'HIGH'", out.BlastRadiusLevel)
+	}
+	if out.RiskScore != 68 {
+		t.Errorf("RiskScore = %d, want 68", out.RiskScore)
+	}
+}
+
+func TestEvaluateBlastRadius_Tool_MissingNodeURI(t *testing.T) {
+	h := &toolHandlers{
+		analysisSvc: &mockAnalysisService{},
+		snapshotSvc: &mockSnapshotService{},
+		syncSvc:     &mockSyncService{},
+		deviceSvc:   &mockDeviceService{},
+	}
+	cs := newTestServer(t, h)
+
+	ctx := context.Background()
+	res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{
+		Name:      "evaluate_blast_radius",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("unexpected call error = %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected IsError=true for missing node_uri")
 	}
 }
 

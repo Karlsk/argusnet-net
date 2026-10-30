@@ -232,6 +232,12 @@ export interface DiffHighlight {
   removedEdgeIds?: string[];
 }
 
+export interface BlastHighlight {
+  sourceNodeId?: string;
+  affectedNodeIds?: string[];
+  spofNodeIds?: string[];
+}
+
 export interface TopologyGraphProps {
   nodes: TopologyNode[];
   onNodeClick?: (node: TopologyNode | null) => void;
@@ -244,6 +250,8 @@ export interface TopologyGraphProps {
   isPlayback?: boolean;
   /** 回放或 Diff 模式下的差异高亮 */
   diffHighlight?: DiffHighlight;
+  /** 故障爆炸半径与影响面高亮配置 */
+  blastHighlight?: BlastHighlight;
   /** 外部传入的持久化空间坐标字典 */
   initialPositions?: Record<string, { x: number; y: number }>;
   /** 节点位置更新回调（拖拽释放或重新布局后） */
@@ -472,6 +480,7 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
     searchKeyword = '',
     isPlayback = false,
     diffHighlight,
+    blastHighlight,
     initialPositions,
     onPositionsChange,
   },
@@ -755,6 +764,58 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
             opacity: 0.35,
           },
         },
+        /* ─ 爆炸半径：故障根源节点 ─ */
+        {
+          selector: 'node.blast-source',
+          style: {
+            'border-color': '#dc2626',
+            'border-width': 5,
+            'border-opacity': 1,
+            'overlay-color': '#ef4444',
+            'overlay-padding': 10,
+            'overlay-opacity': 0.55,
+            width: 58,
+            height: 58,
+            'z-index': 99,
+          },
+        },
+        /* ─ 爆炸半径：多跳波及节点 ─ */
+        {
+          selector: 'node.blast-affected',
+          style: {
+            'border-color': '#f97316',
+            'border-width': 4,
+            'border-opacity': 1,
+            'overlay-color': '#f97316',
+            'overlay-padding': 6,
+            'overlay-opacity': 0.35,
+            'z-index': 90,
+          },
+        },
+        /* ─ 爆炸半径：单点故障 SPOF 风险节点 ─ */
+        {
+          selector: 'node.blast-spof',
+          style: {
+            'border-color': '#eab308',
+            'border-width': 4,
+            'border-opacity': 1,
+            'overlay-color': '#eab308',
+            'overlay-padding': 8,
+            'overlay-opacity': 0.45,
+            'z-index': 95,
+          },
+        },
+        /* ─ 爆炸半径：波及边 ─ */
+        {
+          selector: 'edge.blast-affected',
+          style: {
+            'line-color': '#f97316',
+            'target-arrow-color': '#f97316',
+            width: 3.5,
+            opacity: 1,
+            'z-index': 80,
+          },
+        },
       ],
       layout: { name: 'preset' },
       minZoom: 0.1,
@@ -967,6 +1028,52 @@ const TopologyGraph = forwardRef<TopologyGraphHandle, TopologyGraphProps>(functi
       cy.getElementById(id).addClass('diff-removed');
     });
   }, [diffHighlight]);
+
+  /* ── 故障爆炸半径与影响面高亮响应 ── */
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+
+    cy.elements().removeClass('blast-source blast-affected blast-spof dimmed');
+
+    if (!blastHighlight) return;
+
+    const { sourceNodeId, affectedNodeIds = [], spofNodeIds = [] } = blastHighlight;
+    const highlightSet = new Set<string>();
+
+    if (sourceNodeId) {
+      highlightSet.add(sourceNodeId);
+      cy.getElementById(sourceNodeId).addClass('blast-source');
+    }
+
+    affectedNodeIds.forEach((id) => {
+      highlightSet.add(id);
+      cy.getElementById(id).addClass('blast-affected');
+    });
+
+    spofNodeIds.forEach((id) => {
+      highlightSet.add(id);
+      cy.getElementById(id).addClass('blast-spof');
+    });
+
+    // 聚焦暗化未受波及节点和链路
+    if (highlightSet.size > 0) {
+      cy.nodes().forEach((node) => {
+        if (!highlightSet.has(node.id())) {
+          node.addClass('dimmed');
+        }
+      });
+      cy.edges().forEach((edge) => {
+        const src = edge.data('source');
+        const tgt = edge.data('target');
+        if (highlightSet.has(src) && highlightSet.has(tgt)) {
+          edge.addClass('blast-affected');
+        } else {
+          edge.addClass('dimmed');
+        }
+      });
+    }
+  }, [blastHighlight]);
 
   /* ── 边标签显示控制 ── */
   useEffect(() => {

@@ -143,3 +143,69 @@ export interface TopologyTimelineData {
   events: TopologyTimelineEvent[];
 }
 
+/** 爆炸半径分析受影响节点 */
+export interface AffectedNode {
+  uri: string;
+  label: string;
+  distance: number;
+  details?: Record<string, unknown>;
+}
+
+/** 爆炸半径分析受影响关系 */
+export interface AffectedRel {
+  type: string;
+  from: string;
+  to: string;
+}
+
+/** 影响统计概览 */
+export interface BlastRadiusSummary {
+  total_devices: number;
+  total_interfaces: number;
+  total_links: number;
+  total_protocols: number;
+  total_tunnels: number;
+  total_vpns: number;
+  total_slices: number;
+  interrupted_services: number;
+  degraded_services: number;
+}
+
+/** 物理层影响 */
+export interface PhysicalImpact {
+  devices: AffectedNode[];
+  interfaces: AffectedNode[];
+  links: AffectedNode[];
+}
+
+/** 路由协议层影响 */
+export interface ProtocolImpact {
+  isis: AffectedNode[];
+  bgp: AffectedNode[];
+}
+
+/** 业务与切片层影响 */
+export interface ServiceImpact {
+  interrupted_slices: AffectedNode[];
+  degraded_slices: AffectedNode[];
+  affected_tunnels: AffectedNode[];
+  affected_vpns: AffectedNode[];
+}
+
+/** 爆炸半径与影响面分析结果 */
+export interface BlastRadiusResult {
+  source_node: string;
+  source_label: string;
+  blast_radius_level: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  risk_score: number;
+  max_depth: number;
+  summary: BlastRadiusSummary;
+  physical_impact: PhysicalImpact;
+  protocol_impact: ProtocolImpact;
+  service_layer: ServiceImpact;
+  spof_risks: string[];
+  suggested_actions: string[];
+  affected_nodes: AffectedNode[];
+  affected_rels: AffectedRel[];
+}
+

@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
@@ -17,6 +19,7 @@ type analysisService interface {
 	QueryTopology(ctx context.Context, label string, limit int) (*service.TopologyResult, error)
 	QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*service.TopologyResult, error)
 	GetTopologyTimeline(ctx context.Context, startTime, endTime string, limit int) (*service.TopologyTimelineResult, error)
+	EvaluateBlastRadius(ctx context.Context, snapshotName, nodeURI string, depth int) (*engine.ImpactResult, error)
 }
 
 // TopologyHandler 拓扑相关请求处理器。
@@ -123,6 +126,51 @@ func (h *TopologyHandler) QueryTopologyTimeline(c *gin.Context) {
 
 	result, err := h.analysisSvc.GetTopologyTimeline(c.Request.Context(), startTime, endTime, limit)
 	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
+		return
+	}
+
+	response.OK(c, result)
+}
+
+// EvaluateBlastRadius 评估指定节点的故障影响面与爆炸半径。
+//
+// @Summary 评估故障爆炸半径
+// @Description 基于多层网络依赖关系（物理层、控制面、传输/切片业务层）自动化推导故障影响面、单点故障（SPOF）风险及爆炸半径等级
+// @Tags topology
+// @Produce json
+// @Param uri query string true "source node URI (e.g. device:core-01, link:xxx)"
+// @Param depth query int false "BFS search depth (default 3, max 5)"
+// @Param snapshot query string false "snapshot name (optional, defaults to default)"
+// @Success 200 {object} response.Response
+// @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
+// @Failure 500 {object} response.Response
+// @Router /api/v1/topology/blast-radius [get]
+//
+// GET /api/v1/topology/blast-radius?uri=device:core-01&depth=3&snapshot=xxx
+func (h *TopologyHandler) EvaluateBlastRadius(c *gin.Context) {
+	uri := c.Query("uri")
+	if uri == "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "uri query param is required")
+		return
+	}
+	snapshotName := c.Query("snapshot")
+	depthStr := c.DefaultQuery("depth", "3")
+	depth, _ := strconv.Atoi(depthStr)
+	if depth <= 0 {
+		depth = 3
+	}
+	if depth > 5 {
+		depth = 5
+	}
+
+	result, err := h.analysisSvc.EvaluateBlastRadius(c.Request.Context(), snapshotName, uri, depth)
+	if err != nil {
+		if errors.Is(err, engine.ErrNodeNotFound) {
+			response.Fail(c, http.StatusNotFound, response.CodeNotFound, err.Error())
+			return
+		}
 		response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
 		return
 	}

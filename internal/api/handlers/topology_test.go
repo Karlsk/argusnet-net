@@ -15,6 +15,7 @@ import (
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
 	"gitlab.com/pml/network-digital-twin/internal/connector"
+	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 )
 
@@ -25,10 +26,15 @@ type mockAnalysisService struct {
 	err          error
 	timelineRes  *service.TopologyTimelineResult
 	timelineErr  error
+	blastResult  *engine.ImpactResult
+	blastErr     error
 	// 捕获调用参数
-	lastLabel    string
-	lastLimit    int
-	lastSnapshot string
+	lastLabel         string
+	lastLimit         int
+	lastSnapshot      string
+	lastBlastSnapshot string
+	lastBlastURI      string
+	lastBlastDepth    int
 }
 
 func (m *mockAnalysisService) QueryTopology(ctx context.Context, label string, limit int) (*service.TopologyResult, error) {
@@ -58,6 +64,13 @@ func (m *mockAnalysisService) GetTopologyTimeline(ctx context.Context, startTime
 	}, nil
 }
 
+func (m *mockAnalysisService) EvaluateBlastRadius(ctx context.Context, snapshotName, nodeURI string, depth int) (*engine.ImpactResult, error) {
+	m.lastBlastSnapshot = snapshotName
+	m.lastBlastURI = nodeURI
+	m.lastBlastDepth = depth
+	return m.blastResult, m.blastErr
+}
+
 // ── mock deviceService（供 TopologyHandler.QueryTopologyLive 使用）──
 
 type mockTopologyDeviceService struct {
@@ -83,6 +96,7 @@ func newTopologyTestRouter(a analysisService, d *mockTopologyDeviceService) *gin
 	h := NewTopologyHandler(a, d)
 	engine.GET("/api/v1/topology", h.QueryTopology)
 	engine.GET("/api/v1/topology/timeline", h.QueryTopologyTimeline)
+	engine.GET("/api/v1/topology/blast-radius", h.EvaluateBlastRadius)
 	engine.GET("/api/v1/topology/live", h.QueryTopologyLive)
 	engine.GET("/api/v1/topology/layout", h.GetTopologyLayout)
 	engine.POST("/api/v1/topology/layout", h.SaveTopologyLayout)
@@ -352,5 +366,99 @@ func TestTopologyLayout_GetAndSave(t *testing.T) {
 	require.True(t, ok)
 	assert.Len(t, positions, 2)
 	assert.NotNil(t, positions["device:NJ-SCT-R01"])
+}
+
+// ── EvaluateBlastRadius 测试 ──
+
+func TestEvaluateBlastRadius_Success(t *testing.T) {
+	mockResult := &engine.ImpactResult{
+		SourceNode:       "device:NJ-SCT-R01",
+		SourceLabel:      "Device",
+		BlastRadiusLevel: "CRITICAL",
+		RiskScore:        85,
+		MaxDepth:         3,
+		Summary: engine.ImpactSummary{
+			TotalDevices:     3,
+			TotalInterfaces:  6,
+			TotalLinks:       4,
+			InterruptedCount: 1,
+		},
+		SPOFRisks:        []string{"device:NJ-SCT-R02"},
+		SuggestedActions: []string{"切流保护"},
+	}
+
+	mock := &mockAnalysisService{
+		blastResult: mockResult,
+	}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/blast-radius?uri=device:NJ-SCT-R01&depth=3&snapshot=snap-1", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeSuccess, body.Code)
+
+	assert.Equal(t, "device:NJ-SCT-R01", mock.lastBlastURI)
+	assert.Equal(t, 3, mock.lastBlastDepth)
+	assert.Equal(t, "snap-1", mock.lastBlastSnapshot)
+
+	dataMap, ok := body.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "CRITICAL", dataMap["blast_radius_level"])
+	assert.Equal(t, float64(85), dataMap["risk_score"])
+}
+
+func TestEvaluateBlastRadius_MissingURI(t *testing.T) {
+	mock := &mockAnalysisService{}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/blast-radius", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeBadRequest, body.Code)
+}
+
+func TestEvaluateBlastRadius_NotFound(t *testing.T) {
+	mock := &mockAnalysisService{
+		blastErr: engine.ErrNodeNotFound,
+	}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/blast-radius?uri=device:not-found", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeNotFound, body.Code)
+}
+
+func TestEvaluateBlastRadius_InternalError(t *testing.T) {
+	mock := &mockAnalysisService{
+		blastErr: errors.New("database timeout"),
+	}
+	engine := newTopologyTestRouter(mock, &mockTopologyDeviceService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topology/blast-radius?uri=device:err", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	var body response.Response
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	require.NoError(t, err)
+	assert.Equal(t, response.CodeTopologyQueryFailed, body.Code)
 }
 

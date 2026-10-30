@@ -1,5 +1,5 @@
 import client from './client';
-import type { TopologyData, TopologyTimelineData } from './types';
+import type { TopologyData, TopologyTimelineData, BlastRadiusResult } from './types';
 
 /** 查询图拓扑 — GET /api/v1/topology，可指定 snapshot 历史快照 */
 export async function fetchTopology(
@@ -61,6 +61,22 @@ export async function saveTopologyLayout(
   const { data } = await client.post<{ view: string; saved: number }>('/api/v1/topology/layout', {
     view,
     positions,
+  });
+  return data;
+}
+
+/** 评估节点故障影响面与爆炸半径 — GET /api/v1/topology/blast-radius */
+export async function fetchBlastRadius(
+  uri: string,
+  depth: number = 3,
+  snapshot?: string
+): Promise<BlastRadiusResult> {
+  const params: Record<string, unknown> = { uri, depth };
+  if (snapshot) {
+    params.snapshot = snapshot;
+  }
+  const { data } = await client.get<BlastRadiusResult>('/api/v1/topology/blast-radius', {
+    params,
   });
   return data;
 }

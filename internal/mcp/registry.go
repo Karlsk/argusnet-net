@@ -38,11 +38,16 @@ func newServer(h *toolHandlers) *mcpsdk.Server {
 		nil,
 	)
 
-	// 注册 7 个工具
+	// 注册工具
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "query_topology",
 		Description: "查询网络拓扑数据，支持按标签过滤和数量限制",
 	}, h.handleQueryTopology)
+
+	mcpsdk.AddTool(s, &mcpsdk.Tool{
+		Name:        "evaluate_blast_radius",
+		Description: "评估网络实体（设备、接口、链路等）故障或变更的影响面与爆炸半径（Blast Radius），包括物理拓扑、路由协议、业务切片中断/降级判定与单点故障（SPOF）分析",
+	}, h.handleEvaluateBlastRadius)
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "query_snapshot",

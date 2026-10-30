@@ -211,6 +211,7 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	// Topology
 	s.router.GET("/topology", topologyH.QueryTopology)
 	s.router.GET("/topology/timeline", topologyH.QueryTopologyTimeline)
+	s.router.GET("/topology/blast-radius", topologyH.EvaluateBlastRadius)
 	s.router.GET("/topology/live", topologyH.QueryTopologyLive)
 	s.router.GET("/topology/layout", topologyH.GetTopologyLayout)
 	s.router.POST("/topology/layout", topologyH.SaveTopologyLayout)

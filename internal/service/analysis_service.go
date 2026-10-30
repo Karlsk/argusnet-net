@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/alert"
+	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
@@ -38,6 +39,13 @@ type alertTimelineProvider interface {
 func WithAnalysisAlertService(svc alertTimelineProvider) AnalysisOption {
 	return func(s *AnalysisService) {
 		s.alertSvc = svc
+	}
+}
+
+// WithAnalysisImpactEngine 注入自定义 ImpactEngine。
+func WithAnalysisImpactEngine(eng *engine.ImpactEngine) AnalysisOption {
+	return func(s *AnalysisService) {
+		s.impactEngine = eng
 	}
 }
 
@@ -75,19 +83,21 @@ type topologyNodeCollector struct {
 }
 
 // AnalysisService 分析服务编排层。
-// 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力。
+// 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力与爆炸半径分析。
 type AnalysisService struct {
-	graph    graph.GraphDB
-	lock     *snapshot.GraphLock
-	snapMgr  *snapshot.SnapshotManager
-	alertSvc alertTimelineProvider
+	graph        graph.GraphDB
+	lock         *snapshot.GraphLock
+	snapMgr      *snapshot.SnapshotManager
+	alertSvc     alertTimelineProvider
+	impactEngine *engine.ImpactEngine
 }
 
 // NewAnalysisService 创建 AnalysisService 实例。
 func NewAnalysisService(gdb graph.GraphDB, lock *snapshot.GraphLock, opts ...AnalysisOption) *AnalysisService {
 	s := &AnalysisService{
-		graph: gdb,
-		lock:  lock,
+		graph:        gdb,
+		lock:         lock,
+		impactEngine: engine.NewImpactEngine(gdb),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -336,5 +346,36 @@ func (s *AnalysisService) GetTopologyTimeline(ctx context.Context, startTime, en
 		}
 	}
 
+	return res, nil
+}
+
+// EvaluateBlastRadius 评估指定节点的故障影响面与爆炸半径。
+// 支持指定快照（为空则使用 default 实时数据库），depth 为 BFS 分析深度（默认 3）。
+func (s *AnalysisService) EvaluateBlastRadius(ctx context.Context, snapshotName, nodeURI string, depth int) (*engine.ImpactResult, error) {
+	dbName := "default"
+	if snapshotName != "" {
+		dbName = snapshotName
+	}
+
+	if dbName != "default" && s.snapMgr != nil {
+		if err := s.snapMgr.EnsureLoaded(ctx, dbName); err != nil {
+			return nil, fmt.Errorf("ensure snapshot %q loaded: %w", dbName, err)
+		}
+	}
+
+	if s.lock != nil {
+		s.lock.RLock()
+		defer s.lock.RUnlock()
+	}
+
+	if s.impactEngine == nil {
+		return nil, fmt.Errorf("impact engine not initialized")
+	}
+
+	res, err := s.impactEngine.AnalyzeWithDB(ctx, dbName, nodeURI, depth)
+	if err != nil {
+		return nil, fmt.Errorf("evaluate blast radius for %q: %w", nodeURI, err)
+	}
+	slog.Info("evaluate_blast_radius completed", "db", dbName, "node", nodeURI, "risk_level", res.BlastRadiusLevel, "risk_score", res.RiskScore)
 	return res, nil
 }
