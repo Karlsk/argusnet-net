@@ -510,6 +510,9 @@ func main() {
 		TopologyLayoutRepo: topologyLayoutRepo,
 		AuthSvc:            authSvc,
 		AuthConfig:         cfg.Auth,
+		GraphDB:            gdb,
+		SnapMgr:            snapMgr,
+		GraphLock:          lock,
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）

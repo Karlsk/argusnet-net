@@ -30,6 +30,7 @@ import {
   SearchOutlined,
   SwapRightOutlined,
   HistoryOutlined,
+  ExportOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -45,6 +46,7 @@ import {
   fetchSnapshotConfigDiff,
   type SnapshotDeviceConfigDiffResponse,
 } from '../api/deviceConfig';
+import { downloadBatfishExport } from '../api/batfish';
 import type {
   SnapshotItem,
   SnapshotDiffData,
@@ -133,6 +135,9 @@ export default function Snapshots() {
   const [editDescription, setEditDescription] = useState('');
   const [updating, setUpdating] = useState(false);
   const [activeSnapshot, setActiveSnapshot] = useState<string>('');
+
+  // 导出 Batfish 仿真包
+  const [exportingSnap, setExportingSnap] = useState<string>('');
 
   // 设备配置差异比对 Modal
   const [configDiffOpen, setConfigDiffOpen] = useState(false);
@@ -340,11 +345,12 @@ export default function Snapshots() {
     {
       title: '操作',
       key: 'actions',
-      width: 220,
+      width: 300,
       render: (_, record) => {
         const isActive = record.is_active || record.name === activeSnapshot;
+        const isExporting = exportingSnap === record.name;
         return (
-          <Space>
+          <Space wrap>
             <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenEdit(record)}>
               编辑
             </Button>
@@ -365,6 +371,25 @@ export default function Snapshots() {
                 </Button>
               </Popconfirm>
             )}
+            <Button
+              size="small"
+              icon={<ExportOutlined />}
+              loading={isExporting}
+              title="导出 Batfish 仿真包（ZIP）"
+              onClick={async () => {
+                setExportingSnap(record.name);
+                try {
+                  await downloadBatfishExport(record.name);
+                  message.success(`快照 "${record.name}" 仿真包已导出`);
+                } catch (err: unknown) {
+                  message.error(`导出失败：${err instanceof Error ? err.message : '未知错误'}`);
+                } finally {
+                  setExportingSnap('');
+                }
+              }}
+            >
+              导出仿真
+            </Button>
             <Popconfirm
               title={`确认删除快照 "${record.name}"？`}
               onConfirm={() => handleDelete(record.name)}

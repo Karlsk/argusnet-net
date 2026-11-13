@@ -19,8 +19,10 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/api/middleware"
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
 	"gitlab.com/pml/network-digital-twin/internal/config"
+	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
+	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 	"gitlab.com/pml/network-digital-twin/internal/webfs"
 )
 
@@ -39,14 +41,14 @@ func NewServer() *Server {
 
 	// 全局中间件链：Recovery → CORS → RequestID → Logger → Tracing → Metrics → RateLimit → CircuitBreaker
 	engine.Use(
-		gin.Recovery(),               // panic 恢复
-		middleware.CORS(),            // 跨域
-		middleware.RequestID(),       // 请求 ID
-		middleware.Logger(),          // 请求日志
-		middleware.Tracing(),         // OpenTelemetry 追踪
-		middleware.Metrics(),         // Prometheus 指标
-		middleware.RateLimit(),       // 动态限流
-		middleware.CircuitBreaker(),  // 动态熔断
+		gin.Recovery(),              // panic 恢复
+		middleware.CORS(),           // 跨域
+		middleware.RequestID(),      // 请求 ID
+		middleware.Logger(),         // 请求日志
+		middleware.Tracing(),        // OpenTelemetry 追踪
+		middleware.Metrics(),        // Prometheus 指标
+		middleware.RateLimit(),      // 动态限流
+		middleware.CircuitBreaker(), // 动态熔断
 	)
 
 	// /metrics 端点（Prometheus 抓取）
@@ -70,20 +72,24 @@ func (s *Server) V1() *gin.RouterGroup { return s.router }
 
 // HandlerDeps 注入 Service 层依赖。
 type HandlerDeps struct {
-	SyncSvc          *service.SyncService
-	SnapshotSvc      *service.SnapshotService
-	AnalysisSvc      *service.AnalysisService
-	DeviceSvc        *service.DeviceService
-	ConfigMgr        *service.ConfigManager
-	ConnectorSvc     *service.ConnectorService
-	AlertSvc         *service.AlertService
-	RCASvc           *service.RCAService
-	ProviderRepo     repository.ProviderRepository
-	ProviderMgr      *service.ProviderManager
-	DeviceConfigRepo repository.DeviceConfigRepository
+	SyncSvc            *service.SyncService
+	SnapshotSvc        *service.SnapshotService
+	AnalysisSvc        *service.AnalysisService
+	DeviceSvc          *service.DeviceService
+	ConfigMgr          *service.ConfigManager
+	ConnectorSvc       *service.ConnectorService
+	AlertSvc           *service.AlertService
+	RCASvc             *service.RCAService
+	ProviderRepo       repository.ProviderRepository
+	ProviderMgr        *service.ProviderManager
+	DeviceConfigRepo   repository.DeviceConfigRepository
 	TopologyLayoutRepo repository.TopologyLayoutRepository
-	AuthSvc          *service.AuthService
-	AuthConfig       config.AuthConfig
+	AuthSvc            *service.AuthService
+	AuthConfig         config.AuthConfig
+	// Batfish 仿真导出依赖
+	GraphDB   graph.GraphDB
+	SnapMgr   *snapshot.SnapshotManager
+	GraphLock *snapshot.GraphLock
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -204,6 +210,12 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 	s.router.DELETE("/snapshot/:name", snapshotH.DeleteSnapshot)
 	s.router.POST("/snapshot/restore", snapshotH.RestoreSnapshot)
 	s.router.GET("/snapshot/diff", snapshotH.DiffSnapshots)
+
+	// Batfish 仿真包导出
+	if deps.GraphDB != nil {
+		batfishH := handlers.NewBatfishExportHandler(deps.GraphDB, deps.SnapMgr, deps.DeviceConfigRepo, deps.GraphLock)
+		s.router.GET("/snapshot/:name/batfish-export", batfishH.ExportBatfishZip)
+	}
 
 	// Audit
 	s.router.GET("/audit", snapshotH.QueryAudit)
