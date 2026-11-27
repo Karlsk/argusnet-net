@@ -32,6 +32,16 @@ export const NetworkHealthChart: React.FC<NetworkHealthChartProps> = ({
   const warnOffset = -normalDash;
   const errorOffset = -(normalDash + warnDash);
 
+  // 按健康分区分颜色
+  const scoreColor =
+    score >= 90 ? '#00ff88' : score >= 70 ? '#fa8c16' : '#ff4d4f';
+  const scoreGlow =
+    score >= 90
+      ? '0 0 10px rgba(0,255,136,0.6)'
+      : score >= 70
+      ? '0 0 10px rgba(250,140,22,0.6)'
+      : '0 0 10px rgba(255,77,79,0.6)';
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', padding: '0 8px' }}>
       {/* 环形仪表盘 */}
@@ -48,34 +58,38 @@ export const NetworkHealthChart: React.FC<NetworkHealthChartProps> = ({
           />
 
           {/* 正常段 (绿色) */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            fill="none"
-            stroke="#00ff88"
-            strokeWidth={strokeWidth}
-            strokeDasharray={`${normalDash} ${circumference}`}
-            strokeDashoffset={0}
-            strokeLinecap="round"
-            transform={`rotate(-90 ${size / 2} ${size / 2})`}
-            style={{ filter: 'drop-shadow(0 0 6px rgba(0, 255, 136, 0.4))' }}
-          />
+          {normalPct > 0 && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
+              stroke="#00ff88"
+              strokeWidth={strokeWidth}
+              strokeDasharray={`${normalDash} ${circumference}`}
+              strokeDashoffset={0}
+              strokeLinecap="round"
+              transform={`rotate(-90 ${size / 2} ${size / 2})`}
+              style={{ filter: 'drop-shadow(0 0 6px rgba(0, 255, 136, 0.4))' }}
+            />
+          )}
 
           {/* 告警段 (橙黄色) */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            fill="none"
-            stroke="#fa8c16"
-            strokeWidth={strokeWidth}
-            strokeDasharray={`${warnDash} ${circumference}`}
-            strokeDashoffset={warnOffset}
-            strokeLinecap="round"
-            transform={`rotate(-90 ${size / 2} ${size / 2})`}
-            style={{ filter: 'drop-shadow(0 0 6px rgba(250, 140, 22, 0.4))' }}
-          />
+          {warnPct > 0 && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
+              stroke="#fa8c16"
+              strokeWidth={strokeWidth}
+              strokeDasharray={`${warnDash} ${circumference}`}
+              strokeDashoffset={warnOffset}
+              strokeLinecap="round"
+              transform={`rotate(-90 ${size / 2} ${size / 2})`}
+              style={{ filter: 'drop-shadow(0 0 6px rgba(250, 140, 22, 0.4))' }}
+            />
+          )}
 
           {/* 异常段 (红色) */}
           {errorPct > 0 && (
@@ -106,7 +120,7 @@ export const NetworkHealthChart: React.FC<NetworkHealthChartProps> = ({
             justifyContent: 'center',
           }}
         >
-          <span style={{ fontSize: 28, fontWeight: 800, color: '#00ff88', textShadow: '0 0 10px rgba(0,255,136,0.6)', lineHeight: 1 }}>
+          <span style={{ fontSize: 28, fontWeight: 800, color: scoreColor, textShadow: scoreGlow, lineHeight: 1 }}>
             {score}
           </span>
           <span style={{ fontSize: 11, color: 'rgba(160, 210, 255, 0.65)', marginTop: 4 }}>健康指数</span>

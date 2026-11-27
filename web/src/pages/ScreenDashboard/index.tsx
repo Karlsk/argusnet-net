@@ -40,7 +40,6 @@ export default function ScreenDashboard() {
     rawNodes,
     filteredNodes,
     incidents,
-    incidentStats,
     rcaStats,
     runningRCAIncidentIds,
     refresh,
@@ -226,7 +225,7 @@ export default function ScreenDashboard() {
                   <span className="screen-card__title">24小时全网告警事件趋势</span>
                 </div>
                 <span className="screen-card__extra">
-                  {incidentStats.critical_count > 0 ? `累计 ${incidentStats.critical_count} 异常事件` : '动态监测'}
+                  {incidents.length > 0 ? `近24H 累计 ${incidents.length} 起事件` : '近24H 运行平稳'}
                 </span>
               </div>
               <div className="screen-card__body">

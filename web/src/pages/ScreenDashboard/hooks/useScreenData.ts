@@ -16,6 +16,7 @@ import type { TopologyNode, TopologyData } from '../../../api/types';
 import type { AlarmTopItem } from '../components/DeviceAlarmTop5';
 import type { TrendPoint } from '../components/AlarmTrendChart';
 import type { ScreenBottomNavKey } from '../components/ScreenFooter';
+import { isIncidentMatchesDevice } from '../components/NetworkMap3D';
 
 // ==================== 接口定义 ====================
 
@@ -50,15 +51,15 @@ export interface UseScreenDataReturn {
   refresh: (includeTopology?: boolean) => Promise<void>;
 }
 
-// 默认 24 小时告警平滑基准采样点（在没有历史告警时优雅保底）
-const DEFAULT_BASELINE_TREND: TrendPoint[] = [
-  { time: '00:00', critical: 0, major: 1, minor: 2 },
-  { time: '04:00', critical: 0, major: 0, minor: 1 },
-  { time: '08:00', critical: 1, major: 2, minor: 4 },
-  { time: '12:00', critical: 1, major: 3, minor: 5 },
-  { time: '16:00', critical: 0, major: 2, minor: 3 },
-  { time: '20:00', critical: 1, major: 2, minor: 4 },
-  { time: '24:00', critical: 0, major: 1, minor: 2 },
+// 空的 24 小时时间桶（无事件时真实展示全 0，不再填充假数据）
+const EMPTY_TREND_BUCKETS: TrendPoint[] = [
+  { time: '00:00', critical: 0, major: 0, minor: 0 },
+  { time: '04:00', critical: 0, major: 0, minor: 0 },
+  { time: '08:00', critical: 0, major: 0, minor: 0 },
+  { time: '12:00', critical: 0, major: 0, minor: 0 },
+  { time: '16:00', critical: 0, major: 0, minor: 0 },
+  { time: '20:00', critical: 0, major: 0, minor: 0 },
+  { time: '24:00', critical: 0, major: 0, minor: 0 },
 ];
 
 /**
@@ -213,31 +214,9 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     return () => clearInterval(timer);
   }, [loadAllData]);
 
-  // 2. 提取当前处于活跃故障中的设备 URI 集合与最高严重度
-  const activeFaultDeviceMap = useMemo(() => {
-    const map = new Map<string, Severity>();
-
-    incidents.forEach((inc) => {
-      // 已解决事件不计入当前活跃故障设备
-      if (inc.status === 'resolved') return;
-
-      // 主故障设备
-      if (inc.primary_uri) {
-        const cur = map.get(inc.primary_uri);
-        if (!cur || inc.severity === 'critical') {
-          map.set(inc.primary_uri, inc.severity);
-        }
-      }
-      // 受波及设备
-      (inc.affected_uris || []).forEach((uri) => {
-        const cur = map.get(uri);
-        if (!cur) {
-          map.set(uri, inc.severity === 'critical' ? 'major' : inc.severity);
-        }
-      });
-    });
-
-    return map;
+  // 2. 提取最近 24 小时内未解决的活跃事件（作为设备状态与健康评估的唯一统一信源）
+  const activeOpenIncidents = useMemo(() => {
+    return incidents.filter((inc) => inc.status !== 'resolved');
   }, [incidents]);
 
   // 提取纯网络设备实体（严格排除 Link 物理链路等其他图元）
@@ -253,7 +232,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     });
   }, [deviceTopo.nodes]);
 
-  // 3. 计算顶部微型统揽指标 (仅针对真实网络设备统计)
+  // 3. 计算顶部微型统揽指标 (仅针对真实网络设备统计，与 3D 沙盘复用同一设备匹配规则)
   const staticBarData = useMemo<StaticBarData>(() => {
     const devices = deviceNodes;
     const total = devices.length || 24;
@@ -261,10 +240,27 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
     let warn = 0;
     let offline = 0;
 
+    const sevRank: Record<string, number> = {
+      critical: 3,
+      major: 2,
+      warning: 1,
+      info: 0,
+    };
+
     devices.forEach((n) => {
       const uri = String(n.uri || n.id || '');
-      const faultSev = activeFaultDeviceMap.get(uri);
+      const name = String(n.name || n.hostname || n.id || '');
       const rawStatus = String(n.status || '').toLowerCase();
+
+      // 找出命中该设备的最高严重度活跃事件
+      let faultSev: Severity | undefined;
+      for (const inc of activeOpenIncidents) {
+        if (isIncidentMatchesDevice(inc, name, uri)) {
+          if (!faultSev || (sevRank[inc.severity] || 0) > (sevRank[faultSev] || 0)) {
+            faultSev = inc.severity;
+          }
+        }
+      }
 
       if (rawStatus === 'offline' || rawStatus === 'down') {
         offline++;
@@ -275,35 +271,45 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       }
     });
 
-    // 如果未产生真实拓扑，使用事件指标优雅推算
+    // 如果未产生真实拓扑，使用近 24H 活跃事件指标推算
     if (devices.length === 0) {
-      error = incidentStats.critical_count || 0;
-      warn = (incidentStats.major_count || 0) + (incidentStats.warning_count || 0);
+      error = activeOpenIncidents.filter((i) => i.severity === 'critical').length;
+      warn = activeOpenIncidents.filter((i) => i.severity === 'major' || i.severity === 'warning').length;
     }
 
     const online = Math.max(0, total - (error + warn + offline));
 
     return { total, online, warn, error, offline };
-  }, [deviceNodes, activeFaultDeviceMap, incidentStats]);
+  }, [deviceNodes, activeOpenIncidents]);
 
-  // 4. 计算全网健康度
+  // 4. 计算全网健康度（设备状态基线分 - 近 24H 活跃告警附加扣分，范围 0 ~ 100）
   const healthData = useMemo<HealthData>(() => {
     const total = staticBarData.total || 1;
     const errorCount = staticBarData.error;
     const warnCount = staticBarData.warn;
     const normalCount = staticBarData.online;
+    const offlineCount = staticBarData.offline;
 
-    // 扣分算法：严重扣 16 分，重大扣 8 分，次要扣 3 分
-    const penalty =
-      (incidentStats.critical_count * 16 +
-        incidentStats.major_count * 8 +
-        incidentStats.warning_count * 3) /
+    // 1) 设备状态基线分：正常 100、一般告警 70、严重故障 20、离线 0
+    const deviceScore =
+      (normalCount * 100 + warnCount * 70 + errorCount * 20 + offlineCount * 0) / total;
+
+    // 2) 使用与设备状态同源的近 24H 未解决活跃事件计算附加扣分（避免历史未关闭事件导致口径割裂）
+    let openCritical = 0;
+    let openMajor = 0;
+    let openWarning = 0;
+    activeOpenIncidents.forEach((inc) => {
+      if (inc.severity === 'critical') openCritical++;
+      else if (inc.severity === 'major') openMajor++;
+      else if (inc.severity === 'warning') openWarning++;
+    });
+
+    const rawEventPenalty =
+      (openCritical * 8 + openMajor * 4 + openWarning * 1) /
       Math.max(1, total / 10);
+    const eventPenalty = Math.min(30, rawEventPenalty);
 
-    let score = Math.round(Math.max(12, 100 - penalty));
-    if (errorCount === 0 && warnCount === 0) {
-      score = 98; // 全网完全健康基准分
-    }
+    const score = Math.max(0, Math.min(100, Math.round(deviceScore - eventPenalty)));
 
     return {
       score,
@@ -311,31 +317,14 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       warnCount,
       errorCount,
     };
-  }, [staticBarData, incidentStats]);
+  }, [staticBarData, activeOpenIncidents]);
 
-  // 5. 计算 24 小时告警事件时序趋势
+  // 5. 计算 24 小时告警事件时序趋势（完全基于真实近 24H 事件，无假数据兜底）
   const trendData = useMemo<TrendPoint[]>(() => {
+    const result = EMPTY_TREND_BUCKETS.map((b) => ({ ...b }));
     if (incidents.length === 0) {
-      return DEFAULT_BASELINE_TREND;
+      return result;
     }
-
-    // 将 24 小时划分为 7 个时间桶
-    const buckets = [
-      { label: '00:00', startHour: 0, endHour: 3 },
-      { label: '04:00', startHour: 4, endHour: 7 },
-      { label: '08:00', startHour: 8, endHour: 11 },
-      { label: '12:00', startHour: 12, endHour: 15 },
-      { label: '16:00', startHour: 16, endHour: 19 },
-      { label: '20:00', startHour: 20, endHour: 23 },
-      { label: '24:00', startHour: 24, endHour: 24 },
-    ];
-
-    const result = buckets.map((b) => ({
-      time: b.label,
-      critical: 0,
-      major: 0,
-      minor: 0,
-    }));
 
     const now = Date.now();
     const oneDayAgo = now - 24 * 3600 * 1000;
@@ -347,7 +336,7 @@ export function useScreenData(activeDimension: ScreenBottomNavKey = 'physical'):
       const dateObj = new Date(incTime);
       const hour = dateObj.getHours();
 
-      // 寻找对应的桶
+      // 寻找对应的 4 小时桶
       const bucketIdx = Math.min(6, Math.floor(hour / 4));
       const sev = (inc.severity || '').toLowerCase();
       if (sev === 'critical') {

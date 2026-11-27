@@ -7,18 +7,18 @@ export interface TrendPoint {
   minor: number;
 }
 
-const DEFAULT_TREND_DATA: TrendPoint[] = [
-  { time: '00:00', critical: 1, major: 3, minor: 6 },
-  { time: '04:00', critical: 0, major: 2, minor: 4 },
-  { time: '08:00', critical: 2, major: 5, minor: 9 },
-  { time: '12:00', critical: 3, major: 8, minor: 14 },
-  { time: '16:00', critical: 1, major: 6, minor: 11 },
-  { time: '20:00', critical: 4, major: 7, minor: 12 },
-  { time: '24:00', critical: 1, major: 4, minor: 8 },
+const EMPTY_TREND_DATA: TrendPoint[] = [
+  { time: '00:00', critical: 0, major: 0, minor: 0 },
+  { time: '04:00', critical: 0, major: 0, minor: 0 },
+  { time: '08:00', critical: 0, major: 0, minor: 0 },
+  { time: '12:00', critical: 0, major: 0, minor: 0 },
+  { time: '16:00', critical: 0, major: 0, minor: 0 },
+  { time: '20:00', critical: 0, major: 0, minor: 0 },
+  { time: '24:00', critical: 0, major: 0, minor: 0 },
 ];
 
 export const AlarmTrendChart: React.FC<{ data?: TrendPoint[] }> = ({
-  data = DEFAULT_TREND_DATA,
+  data = EMPTY_TREND_DATA,
 }) => {
   const width = 330;
   const height = 140;
@@ -30,10 +30,22 @@ export const AlarmTrendChart: React.FC<{ data?: TrendPoint[] }> = ({
   const chartW = width - padLeft - padRight;
   const chartH = height - padTop - padBottom;
 
-  const maxVal = 20;
+  // 自适应 Y 轴上限（避免只有 1~2 条事件时曲线几乎贴底看不清）
+  const hasCritical = data.some((d) => d.critical > 0);
+  const hasMajor = data.some((d) => d.major > 0);
+  const hasMinor = data.some((d) => d.minor > 0);
+  const hasAnyEvent = hasCritical || hasMajor || hasMinor;
+
+  const peakVal = data.reduce(
+    (max, d) => Math.max(max, d.critical, d.major, d.minor),
+    0
+  );
+  const maxVal = Math.max(4, Math.ceil((peakVal * 1.25) / 2) * 2);
+  const yTicks = [0, Math.round(maxVal / 2), maxVal];
 
   // 坐标映射
-  const getX = (index: number) => padLeft + (index / (data.length - 1)) * chartW;
+  const getX = (index: number) =>
+    data.length > 1 ? padLeft + (index / (data.length - 1)) * chartW : padLeft;
   const getY = (val: number) => padTop + chartH - (val / maxVal) * chartH;
 
   // 生成平滑贝塞尔曲线路径
@@ -92,28 +104,68 @@ export const AlarmTrendChart: React.FC<{ data?: TrendPoint[] }> = ({
             </linearGradient>
           </defs>
 
-          {/* 背景网格虚线 */}
-          {[0, 10, 20].map((v) => (
-            <line
-              key={v}
-              x1={padLeft}
-              y1={getY(v)}
-              x2={width - padRight}
-              y2={getY(v)}
-              stroke="rgba(32, 160, 255, 0.08)"
-              strokeDasharray="3 3"
-            />
+          {/* 背景网格虚线与 Y 轴刻度 */}
+          {yTicks.map((v) => (
+            <g key={v}>
+              <line
+                x1={padLeft}
+                y1={getY(v)}
+                x2={width - padRight}
+                y2={getY(v)}
+                stroke="rgba(32, 160, 255, 0.08)"
+                strokeDasharray="3 3"
+              />
+              <text
+                x={padLeft - 5}
+                y={getY(v) + 3}
+                fill="rgba(160, 210, 255, 0.45)"
+                fontSize="9"
+                textAnchor="end"
+                fontFamily="monospace"
+              >
+                {v}
+              </text>
+            </g>
           ))}
 
-          {/* 渐变阴影面 */}
-          <path d={makeAreaPath('minor')} fill="url(#grad-minor)" />
-          <path d={makeAreaPath('major')} fill="url(#grad-major)" />
-          <path d={makeAreaPath('critical')} fill="url(#grad-critical)" />
+          {/* 仅渲染实际有数据的事件类型，避免全 0 类型在底边堆叠假折线 */}
+          {hasMinor && (
+            <>
+              <path d={makeAreaPath('minor')} fill="url(#grad-minor)" />
+              <path d={makePath('minor')} fill="none" stroke="#20a0ff" strokeWidth="1.8" />
+            </>
+          )}
+          {hasMajor && (
+            <>
+              <path d={makeAreaPath('major')} fill="url(#grad-major)" />
+              <path d={makePath('major')} fill="none" stroke="#fa8c16" strokeWidth="1.8" />
+            </>
+          )}
+          {hasCritical && (
+            <>
+              <path d={makeAreaPath('critical')} fill="url(#grad-critical)" />
+              <path
+                d={makePath('critical')}
+                fill="none"
+                stroke="#ff4d4f"
+                strokeWidth="2"
+                style={{ filter: 'drop-shadow(0 0 4px rgba(255, 77, 79, 0.5))' }}
+              />
+            </>
+          )}
 
-          {/* 曲线线条 */}
-          <path d={makePath('minor')} fill="none" stroke="#20a0ff" strokeWidth="1.8" />
-          <path d={makePath('major')} fill="none" stroke="#fa8c16" strokeWidth="1.8" />
-          <path d={makePath('critical')} fill="none" stroke="#ff4d4f" strokeWidth="2" style={{ filter: 'drop-shadow(0 0 4px rgba(255, 77, 79, 0.5))' }} />
+          {/* 无事件时显示真实平稳基线提示 */}
+          {!hasAnyEvent && (
+            <text
+              x={padLeft + chartW / 2}
+              y={padTop + chartH / 2}
+              fill="rgba(0, 255, 136, 0.55)"
+              fontSize="11"
+              textAnchor="middle"
+            >
+              近24小时无告警事件
+            </text>
+          )}
 
           {/* X 轴时间刻度文字 */}
           {data.map((d, i) => (
