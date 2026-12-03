@@ -2,9 +2,12 @@
   "schema_version": "1.0",
   "extensions": {
     "git": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:9731aa8143a72fbebfdb440f155038ab42642517c2b2bdbbf67c8fdbe076ed79",
+      "version": "1.0.10",
+      "source": {
+        "kind": "catalog",
+        "catalog": "default"
+      },
+      "manifest_hash": "sha256:99a628cd428afe389163b7354243f55d0a1670566e64d8ce414779db66957903",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -20,9 +23,12 @@
       "installed_at": "2026-06-15T03:09:57.016174+00:00"
     },
     "agent-context": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:9a1dc02d2d0139bb03860392ecacef79183be2c442feda2f9ccaa4e5907b1e47",
+      "version": "1.0.3",
+      "source": {
+        "kind": "catalog",
+        "catalog": "default"
+      },
+      "manifest_hash": "sha256:790fe14ee139490b46d25ebdc37964b9e620e88c65d92ba21e6bdf5274ea7a81",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
