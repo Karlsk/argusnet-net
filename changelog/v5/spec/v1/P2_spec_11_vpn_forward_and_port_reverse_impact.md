@@ -2,7 +2,7 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：11（预估工时：`1.0 人天`）
-- **对应 PR**：`V1-4B`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-4B`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/01_PG17与Go内存图替换Neo4j及四层VPN网业关联详细设计.md` §2.3；`P2_PRD` §3.4
 - **前置依赖**：`P2_spec_10_vpn_ac_and_biz_service_ontology`（`V1-4A`）
 - **下游消费者**：P4 `CortexOps` 业务影响面分析 Agent、P2 `IncidentDispatcher` 拓扑富化器
@@ -23,8 +23,8 @@
 |---|---|---|---|
 | 1 | 双向网业关联内存索引与正反查引擎 | `internal/graph/vpn_index.go` | 新增 |
 | 2 | VPN 正向拓扑与端口反向影响 REST Handler、错误码 `MM=07` 与路由注册 | `internal/api/handlers/vpn_impact.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 3 | MCP 工具 `query_vpn_and_customer_impact` 注册与前端工具目录同步 | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/api/handlers/mcp.go` | 修改 |
-| 4 | 前端 VPN 网业关联浏览器与拓扑右键端口影响抽屉 | `web/src/pages/VpnServiceExplorer.tsx` + `web/src/pages/Topology.tsx` + `web/src/App.tsx` | 新增/修改 |
+| 3 | MCP 工具 `query_vpn_and_customer_impact` 注册与前端工具目录同步（同步更新两端工具数单测） | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/mcp/mcp_test.go` + `internal/api/handlers/mcp.go` + `internal/api/handlers/mcp_test.go` | 修改 |
+| 4 | 前端 VPN 网业关联浏览器、API 客户端、侧边栏导航与拓扑右键端口影响抽屉 | `web/src/pages/VpnServiceExplorer.tsx` + `web/src/api/vpn.ts` + `web/src/pages/Topology.tsx` + `web/src/App.tsx` + `web/src/components/Layout/AppLayout.tsx` | 新增/修改 |
 
 ## 3. 数据库设计
 
@@ -38,6 +38,24 @@
     - 返回结构包含：`VPN` 详情、`AccessPoints []VPNACDetail`（所属 PE、VRF、AC 接口、VLAN、对端 CE/客户站点）、`Tunnels []TunnelPathDetail`（关联 SRv6/TE 隧道及 `SegmentList.hops` 展开后的物理路径节点/链路）、`BizServices []BizServiceSummary`（客户名、两站点 A/Z、SLA 等级）；
   - `QueryPortImpact(ctx context.Context, dbName, device, iface string) (*PortImpactResult, error)`
     - 返回结构包含：`PortRole`（`"PE_AC_PORT"` | `"CORE_NNI_TRUNK"` | `"HYBRID"` | `"UNUSED"`）、`DirectVPNACs []VPNACDetail`、`TransitTunnels []TunnelPathDetail`、`AffectedVPNs []VPNSummary`、`AffectedBizServices []BizServiceSummary`、`HighestSLALevel string`（`PLATINUM > GOLD > SILVER > NONE`）、`QueryDurationMs int64`。
+- 哨兵错误冻结：`graph.ErrVPNNotFound`、`graph.ErrDeviceNotFound`（供 Handler 精准映射至 `404071`）；
+- **快照懒加载 + `GraphLock` 读锁与设备名/子接口/`hops` 兼容防偏骨架**：
+
+```go
+// internal/api/handlers/vpn_impact.go（Handler 必须注入 snapMgr 与 graphLock）
+dbName := cmp.Or(c.Query("snapshot"), "default")
+if dbName != "default" && h.snapMgr != nil {
+    if err := h.snapMgr.EnsureLoaded(ctx, dbName); err != nil { ... }
+}
+h.lock.RLock()
+defer h.lock.RUnlock()
+
+// internal/graph/vpn_index.go 关键兼容规则：
+// 1. 设备定位：入参 device 可能是 hostname / serial_number / device:<serial>，须先在 Device 节点中反查出 device_serial，再拼 iface:<serial>_<normIf>
+// 2. 子接口兜底：若精确 iface:<serial>_100GE1/0/1.100 未命中，剥离 .vlan 后缀回退匹配父物理口 iface:<serial>_100GE1/0/1
+// 3. SegmentList.hops 真实格式为 "STRICT(NJ-P-01:link-123)"，且 PG JSONB 读回为 []any，须统一转 []string 后做 link_id 子串或节点匹配
+```
+- 前端页面路由冻结为 `/vpn-services`，在 `AppLayout.tsx` 侧边栏注册入口；`WithVPNImpactQuery(q)` 遵循条件注册约定（仅 `q != nil` 时注册 MCP 工具）。
 
 ### 4.2 路由契约与 MCP 工具契约
 - `GET /api/v1/vpn/:vpn_id/topology`（可选 `?snapshot=default`）：正向查询 VPN 四层全景拓扑；
@@ -47,9 +65,9 @@
   - Output：直接返回结构化 `VPNTopologyResult` 或 `PortImpactResult` JSON。
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN`）：
-  - `400071`：`port-impact` 缺少 `device` 或 `interface` 参数，或 MCP `mode` 非法
-  - `404071`：指定 `vpn_id` 在图中不存在，或指定 `device` 在图中不存在
+- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN`），冻结 Go 常量名：
+  - `400071` (`CodeVPNImpactBadRequest`)：`port-impact` 缺少 `device` 或 `interface` 参数，或 MCP `mode` 非法
+  - `404071` (`CodeVPNImpactNotFound`)：指定 `vpn_id` 在图中不存在，或指定 `device` 在图中不存在
 
 ### 4.4 SQL 契约
 - 本篇不直接执行 SQL，全部通过 `GraphDB.GetFullGraph` / `GetNodeByURI` / `GetNeighbors` 在内存中 O(N) 计算。
@@ -78,9 +96,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 MCP 工具清单（新增 `query_vpn_and_customer_impact`）
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 MCP 工具清单（新增 `query_vpn_and_customer_impact`）
 - [ ] Swagger 注解更新
-- [ ] `spec/README.md`：`V1-4B` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V1-4B` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -95,7 +113,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/graph/... ./internal/api/handlers/... ./internal/mcp/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心代码单测覆盖率 `≥ 80%`
 - [ ] 1000 节点规模基准测试下，单次端口反向查询耗时 `< 15ms`

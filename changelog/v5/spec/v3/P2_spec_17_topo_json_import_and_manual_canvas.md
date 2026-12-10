@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：17（预估工时：`1.5 人天`）
-- **对应 PR**：`V3-1B`（见 `spec/README.md` §2.3）
+- **对应 PR**：`V3-1B`（见 `changelog/v5/spec/README.md` §2.3）
 - **上位契约**：`设计文档/网络运维基础平台/00_P2_基于NetworkDigitalTwinPlatform演进总体技术架构设计.md` §4；`P2_PRD` §3.5 & §5
-- **前置依赖**：`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）
+- **前置依赖**：`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_16_manual_cmdb_device_and_batch_import`（统一 `SyncService.FullSync` 4 阶段融合流水线）
 - **下游消费者**：`P2_spec_19`（解耦控制器发现拓扑合入）
 
 ## 1. 背景与范围
@@ -22,7 +22,7 @@
 | 1 | 拓扑 JSON Schema 校验、导入合并与导出服务 | `internal/service/topology_manual_service.go` | 新增 |
 | 2 | `SyncService.FullSync` 保留 `JSON_IMPORT` / `MANUAL` 且 `is_locked=true` 的人工拓扑节点与连线 | `internal/service/sync_service.go` | 修改 |
 | 3 | 拓扑 JSON 导入/导出与人工节点/连线 CRUD Handler 与错误码 `MM=07` | `internal/api/handlers/topology_manual.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 4 | 前端 Cytoscape 拓扑编辑模式（新增节点/手动拉线/删除锁定边/导入 JSON 弹窗） | `web/src/pages/Topology.tsx` + `web/src/components/TopoJsonImportModal.tsx` | 修改/新增 |
+| 4 | 前端 Cytoscape 拓扑编辑模式（基于原生 Cytoscape 事件实现节点拖拽与源→目标连线，不引入额外 `cytoscape-edgehandles` 依赖；含导入 JSON 弹窗与 API 客户端） | `web/src/components/TopologyGraph/TopologyGraph.tsx` + `web/src/pages/Topology.tsx` + `web/src/components/TopoJsonImportModal.tsx` + `web/src/api/topology.ts` | 修改/新增 |
 
 ## 3. 数据库设计
 
@@ -32,24 +32,56 @@
 
 ## 4. 冻结契约
 
-### 4.1 导出符号（Go 接口与核心方法签名）
-- `service.TopologyJSONPayload` 标准化拓扑交换契约：
+### 4.1 导出符号（Go 接口、结构体与 `FullSync` 4 阶段防偏骨架）
+- `service.TopologyJSONPayload` 标准化拓扑交换契约（复用既有 `repository.Position`，不重复定义坐标结构）：
   ```go
+  type ManualTopoNode struct {
+      URI        string         `json:"uri"`                  // 如 "device:CE-01"
+      Label      string         `json:"label"`                // "Device" | "Interface" | ...
+      Properties map[string]any `json:"properties,omitempty"` // 必填项受 SchemaRegistry 校验
+      IsLocked   bool           `json:"is_locked"`
+  }
+
+  type ManualTopoLink struct {
+      LinkID       string         `json:"link_id"`       // 唯一链路 ID，空则按两端字典序生成
+      SourceDevice string         `json:"source_device"` // 设备 serial_number（去 device: 前缀）
+      SourcePort   string         `json:"source_port"`   // 源接口名，如 "100GE1/0/5"
+      DestDevice   string         `json:"dest_device"`   // 对端设备 serial_number
+      DestPort     string         `json:"dest_port"`     // 对端接口名
+      Properties   map[string]any `json:"properties,omitempty"`
+      IsLocked     bool           `json:"is_locked"`
+  }
+
   type TopologyJSONPayload struct {
-      SchemaVersion string            `json:"schema_version"` // 固定 "argusnet.topo/v1"
-      Mode          string            `json:"mode"`           // "merge" | "replace_imported"
-      Nodes         []ManualTopoNode  `json:"nodes"`
-      Links         []ManualTopoLink  `json:"links"`
-      Layouts       map[string]Point2D `json:"layouts,omitempty"`
+      SchemaVersion string                         `json:"schema_version"` // 固定 "argusnet.topo/v1"
+      Mode          string                         `json:"mode"`           // "merge" | "replace_imported"
+      Nodes         []ManualTopoNode               `json:"nodes"`
+      Links         []ManualTopoLink               `json:"links"`
+      Layouts       map[string]repository.Position `json:"layouts,omitempty"`
   }
   ```
-- `service.NewTopologyManualService(gdb graph.GraphDB, lock *snapshot.GraphLock, layoutRepo repository.TopologyLayoutRepository) *TopologyManualService`
+- `service.NewTopologyManualService(gdb graph.GraphDB, lock *snapshot.GraphLock, layoutRepo repository.TopologyLayoutRepository, reg schema.SchemaRegistry) *TopologyManualService`（注入 `SchemaRegistry` 以派生完整继承链 `Labels` 如 `["Resource","Device"]` 供 `PGMemoryGraph` `byLabel` 索引查询）
   - `ImportJSON(ctx context.Context, payload TopologyJSONPayload, operator string) (*TopoImportSummary, error)`
   - `ExportJSON(ctx context.Context, snapshotName string, sourceFilter string) (*TopologyJSONPayload, error)`
   - `UpsertManualNode(ctx context.Context, node ManualTopoNode, operator string) (*assembler.Node, error)`
   - `DeleteManualNode(ctx context.Context, uri string) error`
   - `UpsertManualLink(ctx context.Context, link ManualTopoLink, operator string) (*assembler.Node, error)`
   - `DeleteManualLink(ctx context.Context, linkURI string) error`
+- **前端 Cytoscape 渲染与 `SyncService.FullSync` 4 阶段融合红线**：
+  ```go
+  // 1) Link 节点必写属性（web/src/components/TopologyGraph/TopologyGraph.tsx:340-343 严格读取 source_node/dest_node 绘边！）
+  linkProps["source_node"] = srcSerial
+  linkProps["source_tp"]   = link.SourcePort
+  linkProps["dest_node"]   = dstSerial
+  linkProps["dest_tp"]     = link.DestPort
+
+  // 2) SyncService.FullSync 4 阶段顺序（必须在 ClearDB 之前抢救手动锁定图层，绝不可沿用旧版先 ClearDB 后 Collect 的顺序！）
+  // Phase 0: snapshotManualOverlay(ctx) 提取 default 图中 is_locked=true / source_mode IN (MANUAL,JSON_IMPORT) 的节点与边
+  // Phase 1: 采集全部 Connector -> Normalizer，按 URI 建 map 去重
+  // Phase 2: 融合 manual_cmdb_devices (spec_16)
+  // Phase 3: Assembler.Assemble -> 合并 Phase 0 手动节点/边 + biz_services (spec_10)
+  // Phase 4: ClearDB("default") -> BulkCreate("default", finalNodes, finalRels) -> CreateFromData 快照
+  ```
 
 ### 4.2 路由契约与 MCP 工具契约
 - `POST /api/v1/topology/import-json`：校验并导入标准拓扑 JSON（支持 `mode=merge` 增量合入或 `mode=replace_imported` 仅替换历史 JSON 导入图层，不破坏控制器自动拓扑与画布手动锁定边）
@@ -58,10 +90,10 @@
 - `POST /api/v1/topology/manual/links` & `DELETE /api/v1/topology/manual/links?uri=<encoded_uri>`：手动画布增删物理连线（自动派生两端 `Interface` 若缺失、创建 `Link` 节点及 `ENDPOINT`/`CONNECTS_TO` 关系边）
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN & Topology`）：
-  - `400074`：`schema_version` 不受支持、节点 URI 非法、连线端点不存在或自环连线非法
-  - `403074`：尝试通过人工删除接口删除 `source_mode = CONTROLLER` 的自动同步节点/连线
-  - `404074`：待删除的人工节点或连线不存在
+- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN & Topology`），冻结 Go 常量名：
+  - `400074` (`CodeTopoManualBadRequest`)：`schema_version` 不受支持、节点 URI 非法、连线端点不存在或自环连线非法
+  - `403074` (`CodeTopoManualForbidden`)：尝试通过人工删除接口删除 `source_mode = CONTROLLER` 的自动同步节点/连线
+  - `404074` (`CodeTopoManualNotFound`)：待删除的人工节点或连线不存在
 
 ### 4.4 SQL 契约
 - 复用 `PGMemoryGraph` 的 `Upsert`/`DeleteByURIs`/`DeleteRelations` 事务双写，严禁绕过 `GraphLock` 写锁直接修改 PG 表或内存 Map。
@@ -84,9 +116,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：补充 `argusnet.topo/v1` 标准 JSON 拓扑格式示例与多模式融合规则
+- [ ] `AGENTS.md` & `CLAUDE.md`：补充 `argusnet.topo/v1` 标准 JSON 拓扑格式示例与多模式融合规则
 - [ ] Swagger 注解更新
-- [ ] `spec/README.md`：`V3-1B` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V3-1B` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -100,7 +132,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/service/... ./internal/api/handlers/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 响应信封与 `400074`/`403074`/`404074` 错误码严格遵循 `internal/api/response`

@@ -67,7 +67,7 @@ $ARGUMENTS
 | 排期看板 / 模版 / 上位文档 | `changelog/v5/spec/README.md`、`spec-template.md`、`docs/*.md`、`changelog/v1~v4/*`、`changelog/RDP.md` | 拒绝并说明：此类文档不直接产码，仅作排期总盘或上位契约；引导改传 `changelog/v5/spec/<v1\|v2\|v3>/P2_spec_NN_*.md` |
 | 已实施 | 状态头或 `changelog/v5/spec/README.md` 看板标为 `已实施` / `[x]` | 停下确认是否重复实施（如为增量改动，确认直接改或另出新 Spec） |
 | 暂缓中 | 状态头含 `暂缓` | 停下等待用户明确开工指令 |
-| 无效输入 / 未传路径 / 仅传编号 | 路径不存在、为空，或仅传 `V1-1A` / `spec 01` | 读取 `changelog/v5/spec/README.md` 看板并映射至仓内 `changelog/v5/spec/<v1\|v2\|v3>/P2_spec_NN_*.md`，列出对应文件或下一批可开工的未完成 PR（如 `P2_spec_01` / `P2_spec_05` / `P2_spec_08` / `P2_spec_12`）请用户确认 |
+| 无效输入 / 未传路径 / 仅传编号 | 路径不存在、为空，或仅传 `V1-2A` / `spec 05` | 读取 `changelog/v5/spec/README.md` 看板并映射至仓内 `changelog/v5/spec/<v1\|v2\|v3>/P2_spec_NN_*.md`，列出对应文件或按方案 A 下一批可开工的未完成 PR（首篇为 `P2_spec_05` / `V1-2A`）请用户确认 |
 
 ---
 

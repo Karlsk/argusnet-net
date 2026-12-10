@@ -57,7 +57,7 @@
 
 ## 三、完整执行序列（手动兜底流程）
 
-> 推荐使用 `/spec-dev changelog/v5/spec/v1/P2_spec_01_device_ext_and_ssh_credentials.md` 一键编排以下全部步骤；如需手动分步运行，按第 0~6 步依次执行。
+> 推荐使用 `/spec-dev changelog/v5/spec/v1/P2_spec_05_graphdb_typed_interface_and_pg_store.md` 按方案 A（Wave 1 首篇）一键编排以下全部步骤；如需手动分步运行，按第 0~6 步依次执行。
 
 ### 第 0 步：前置核查（开工前三分钟）
 
@@ -172,9 +172,9 @@ P2_spec_01（PR V1-1A）需求：Bastion & CMDB 扩展——设备人工扩展�
 
 明确不做（边界）：本篇不包含 SSH 建连、连接池与只读命令执行（留给 spec_02），不包含华为 VRPv8 CLI 解析（留给 spec_03），不包含 WebSSH 终端（留给 spec_04），不包含手动新增非控制器设备（留给 V3 spec_16）。
 
-验收标准：以 changelog/v5/spec/v1/P2_spec_01_device_ext_and_ssh_credentials.md §8/§9 为准：gofmt/go vet/go build/go test -race/golangci-lint 全绿，internal/bastion 与新增 handler 覆盖率 ≥ 80%，000021 迁移 up/down 可逆，凭据接口零密钥泄漏，全量依赖零 GPL/AGPL。
+验收标准：以 changelog/v5/spec/v1/P2_spec_01_device_ext_and_ssh_credentials.md §8/§9 为准：gofmt/go vet/go build/go test -race/golangci-lint 全绿，pkg/crypto 与新增 handler 覆盖率 ≥ 80%，000022 迁移 up/down 可逆，凭据接口零密钥泄漏，全量依赖零 GPL/AGPL。
 
-依赖与假设：无前置 PR 依赖（V1 Step 1 首篇）；下游消费者为 spec_02、spec_04、spec_16；所有单测基于纯内存/Mock 独立运行，PG 集成测试在有数据库环境时执行。
+依赖与假设：前置依赖 P2_spec_07（Wave 1 图引擎底座，迁移号承接 spec_05 的 000021）；下游消费者为 spec_02、spec_04、spec_13、spec_16、spec_19；所有单测基于纯内存/Mock 独立运行，PG 集成测试在有数据库环境时执行。
 ```
 
 ### 4.2 `/speckit-plan` 参数骨架（组装时替换尖括号内容）
@@ -182,7 +182,7 @@ P2_spec_01（PR V1-1A）需求：Bastion & CMDB 扩展——设备人工扩展�
 ```text
 技术栈：Go 1.26.1（仓库根目录，module gitlab.com/pml/network-digital-twin，CGO_ENABLED=0 静态编译）+ Gin v1.12 + PostgreSQL 17（jackc/pgx/v5 pgxpool + golang-migrate/migrate/v4 可逆 up/down 迁移）+ 图引擎（GraphDB 强类型接口：PGMemoryGraph / Neo4j 双驱动兼容，逻辑多 DB 隔离）+ YAML Schema Registry（ontology/*.yaml，gopkg.in/yaml.v3）+ EventBus（Channel / IBM sarama Kafka）+ Streamable HTTP MCP（/mcp/*path，modelcontextprotocol/go-sdk）+ Viper + log/slog + OpenTelemetry / Prometheus + Swagger（swaggo）；前端（如涉及）采用 web/ 下的 React 19 + TypeScript 6 + Vite 8 + Ant Design 6 + Cytoscape + Three.js + Zustand + oxlint（构建产物经 internal/webfs 嵌入）。严禁引入任何 GPL / AGPL 协议代码或依赖；严禁全局变量与 init()，所有依赖经 NewXxx(...) 构造函数与接口注入。
 
-模块落位：<从 Spec §2 交付物表逐行映射「交付物 → 仓库真实路径」，标明层级职责与边界红线；例如 spec_01：internal/repository/migrations/000021_device_ext_and_ssh_creds.{up,down}.sql、internal/bastion/crypto.go、internal/repository/bastion_repo.go、internal/config/config.go + configs/config.yaml、internal/api/handlers/device_ext.go + internal/api/server.go、internal/api/response/response.go（MM=06）、internal/service/analysis_service.go + cmd/server/main.go>。
+模块落位：<从 Spec §2 交付物表逐行映射「交付物 → 仓库真实路径」，标明层级职责与边界红线；例如 spec_01：internal/repository/migrations/000022_device_ext_and_ssh_creds.{up,down}.sql、pkg/crypto/aes.go + pkg/utils/uri.go、internal/repository/bastion_repo.go、internal/config/config.go + configs/config.yaml、internal/api/handlers/device_ext.go + internal/api/handlers/auth_helper.go + internal/api/server.go、internal/api/response/response.go（MM=06）、internal/service/analysis_service.go + cmd/server/main.go>。
 
 冻结契约逐字对齐 <Spec 路径> §4（导出接口与函数签名、Ontology URI 模板、`/api/v1/...` 路由与鉴权、MCP 工具双端注册与 `/mcp/*path` 鉴权、`internal/api/response` 统一信封与 6 位 HHHMMX 错误码、外部 5xx `skip_global_cb` 防误熔断、PG17 `$1,$2` 参数化 SQL 与 `ON CONFLICT` 契约），引用条目使用 Spec 原文命名不自造同义词。
 
@@ -193,18 +193,17 @@ P2_spec_01（PR V1-1A）需求：Bastion & CMDB 扩展——设备人工扩展�
 
 ## 五、20 篇 PR Spec 推进路线与注意事项
 
-1. **按 `changelog/v5/spec/README.md` DAG 顺序逐阶段推进**：
-   - **V1 Step 1 — SSH 受控网关 & 扩展属性（4 篇）**：`spec_01` (`V1-1A`, `000021`) → `spec_02` (`V1-1B`, `000022`) → 并行 `spec_03` (`V1-1C`) / `spec_04` (`V1-1D`)
-   - **V1 Step 2 — PG17 + 内存图去 Neo4j（3 篇，可与 Step 1 并行开发）**：`spec_05` (`V1-2A`, `000023`) → 并行 `spec_06` (`V1-2B`) / `spec_07` (`V1-2C`)
-   - **V1 Step 3 — 防抖 / 静默 / IncidentHandler（2 篇，可并行开发）**：`spec_08` (`V1-3A`, `000024`) → `spec_09` (`V1-3B`)
-   - **V1 Step 4 — 四层网业关联 & Influx 模板（3 篇）**：`spec_07` 完成后推进 `spec_10` (`V1-4A`, `000025`) → `spec_11` (`V1-4B`)；`spec_12` (`V1-4C`) 无前置可随时并行
-   - **V2 — 告警处理器治理体系（3 篇）**：`spec_09` 完成后串行推进 `spec_13` (`V2-1A`, `000026`) → `spec_14` (`V2-1B`, `000027`) → `spec_15` (`V2-1C`)
-   - **V3 — 解耦控制器 / 手动 CMDB / 多模式拓扑 / 自监控（5 篇）**：`spec_16` (`V3-1A`, `000028`，依赖 `01`,`07`)、`spec_17` (`V3-1B`，依赖 `07`)、`spec_18` (`V3-1C`，依赖 `02`) → `spec_19` (`V3-1D`，依赖 `02`,`16`,`17`) → `spec_20` (`V3-1E`, `000029`，依赖 `19`)
-2. **PG17 迁移编号并行合入警示（重要）**：
-   - `golang-migrate/migrate/v4` 严格要求已执行数据库的迁移版本号**单调递增**。虽然 `spec_01`（`000021`）、`spec_05`（`000023`）、`spec_08`（`000024`）在业务逻辑上可并行分支开发，但**合入 `main` 时须按编号递增顺序合入**；若需打破编号顺序提前合入，必须在合入前与人工确认并顺延调整 `internal/repository/migrations/` 编号，避免已升级环境执行 `Up()` 时跳号或失败。
+1. **按 `changelog/v5/spec/README.md` 方案 A（Wave 1 ~ Wave 5）顺序逐阶段推进（零依赖倒置 + 迁移号 `000021~000029` 严格递增）**：
+   - **Wave 1 — PG17 + 内存图底座去 Neo4j（3 篇）**：`spec_05` (`V1-2A`, `000021`) → `spec_06` (`V1-2B`) / `spec_07` (`V1-2C`)
+   - **Wave 2 — SSH 受控网关 & WebSSH（4 篇）**：`spec_01` (`V1-1A`, `000022`) → `spec_02` (`V1-1B`, `000023`) → 并行 `spec_03` (`V1-1C`) / `spec_04` (`V1-1D`)
+   - **Wave 3 — 告警治理 + 四层网业 + Influx 模板（5 篇）**：`spec_08` (`V1-3A`, `000024`) → `spec_09` (`V1-3B`)；`spec_10` (`V1-4A`, `000025`) → `spec_11` (`V1-4B`)；`spec_12` (`V1-4C`，依赖 `spec_02` 的 `skip_global_cb` 与 `MCPOption`)
+   - **Wave 4 — V2 告警处理器治理体系（3 篇）**：`spec_13` (`V2-1A`, `000026`) → `spec_14` (`V2-1B`, `000027`) → `spec_15` (`V2-1C`)
+   - **Wave 5 — V3 手动 CMDB / 多模式拓扑 / 自动备份 / 解耦控制器 / 自监控（5 篇）**：`spec_16` (`V3-1A`, `000028`) → `spec_17` (`V3-1B`) / `spec_18` (`V3-1C`) → `spec_19` (`V3-1D`) → `spec_20` (`V3-1E`, `000029`)
+2. **PG17 迁移编号合入铁律**：
+   - `golang-migrate/migrate/v4` 严格要求已执行数据库的迁移版本号**单调递增**。方案 A 已将全部 9 个迁移按 `000021(spec_05) → 000022(spec_01) → 000023(spec_02) → 000024(spec_08) → 000025(spec_10) → 000026(spec_13) → 000027(spec_14) → 000028(spec_16) → 000029(spec_20)` 顺排；若未来需打破 Wave 顺序提前合入含迁移的 PR，必须在合入前与人工确认并顺延调整编号。
 3. **每完成一篇及时更新看板与文档**：验收通过并由用户确认后，按 Spec `§7` 同步更新 `CLAUDE.md` / `AGENTS.md`、Swagger 注解及 [changelog/v5/spec/README.md](../changelog/v5/spec/README.md) 看板勾选状态 `[ ]` → `[x]`。
 4. **不产码文档不走本流程**：`docs/*.md`、`changelog/v1~v4/*`、`changelog/RDP.md`、`changelog/v5/spec/README.md` 与 `spec-template.md` 均属上位设计、提案归档或排期总盘，只作契约溯源与引用，不直接喂给 `/spec-dev`。
 5. **常用快捷指令**：
    ```text
-   /spec-dev changelog/v5/spec/v1/P2_spec_01_device_ext_and_ssh_credentials.md
+   /spec-dev changelog/v5/spec/v1/P2_spec_05_graphdb_typed_interface_and_pg_store.md
    ```

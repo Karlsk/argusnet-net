@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：13（预估工时：`1.5 人天`）
-- **对应 PR**：`V2-1A`（见 `spec/README.md` §2.2）
+- **对应 PR**：`V2-1A`（见 `changelog/v5/spec/README.md` §2.2）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §2；`P2_PRD` §3.3 & §5
-- **前置依赖**：`P2_spec_09_incident_handler_interface_and_p4_webhook`（`V1-3B`）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（复用 `pkg/crypto.EncryptAESGCM` 与 `bastion.aes_key`）、`P2_spec_09_incident_handler_interface_and_p4_webhook`（`V1-3B`）、`P2_spec_10_vpn_ac_and_biz_service_ontology`（迁移号承接 `000025`）
 - **下游消费者**：`P2_spec_14`（PG17 Outbox 重试与 DLQ）、`P2_spec_15`（IM 通知与分发审计）
 
 ## 1. 背景与范围
@@ -20,10 +20,10 @@
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
 | 1 | 告警处理器与路由规则 PG17 迁移脚本 | `internal/repository/migrations/000026_incident_handler_configs.{up,down}.sql` | 新增 |
-| 2 | `IncidentHandlerConfigRepository` 接口与 PG17 实现（敏感密钥加密落库） | `internal/repository/incident_handler_repo.go` | 新增 |
-| 3 | 动态路由规则评估器与热重载管理器 `DynamicDispatcher` | `internal/alert/router.go` + `internal/alert/handler.go` | 新增/修改 |
-| 4 | 处理器配置 CRUD + Dry-Run 匹配测试 + 连通性拨测 Handler 与错误码 `MM=08` | `internal/api/handlers/incident_handler.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 5 | 告警处理器路由治理前端页面 | `web/src/pages/AlertHandlers.tsx` + `web/src/App.tsx` | 新增/修改 |
+| 2 | `IncidentHandlerConfigRepository` 接口与 PG17 实现（通过无循环依赖的 `pkg/crypto.EncryptAESGCM` 加密落库，**严禁导入 `internal/bastion`**） | `internal/repository/incident_handler_repo.go` | 新增 |
+| 3 | 动态路由规则评估器与 `IncidentDispatcher` 热重载/包装器升级 | `internal/alert/router.go` + `internal/alert/handler.go` | 新增/修改 |
+| 4 | 处理器配置 CRUD + Dry-Run 匹配测试 + 连通性拨测 Handler（接管并移除 `spec_09` 的 `GET /api/v1/alerts/handlers` 防 Gin 路由冲突）、错误码 `MM=08` | `internal/api/handlers/incident_handler.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
+| 5 | 告警处理器路由治理前端页面、API 客户端与侧边栏导航接入 | `web/src/pages/AlertHandlers.tsx` + `web/src/api/alertHandlers.ts` + `web/src/App.tsx` + `web/src/components/Layout/AppLayout.tsx` | 新增/修改 |
 
 ## 3. 数据库设计
 
@@ -39,7 +39,7 @@
   - `stop_on_match BOOLEAN NOT NULL DEFAULT FALSE`（命中后是否阻断后续低优先级处理器，默认 `false` 支持多路并发）
   - `match_rules_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb`（如 `{"severities":["critical","major"],"domains":["CORE"],"device_patterns":["NJ-*"],"alert_name_patterns":["*LinkDown*"],"event_types":["INCIDENT_CREATED","INCIDENT_UPDATED"]}`；`severities` 统一对齐 `alert.Severity` 全小写常量并匹配时 `strings.ToLower` 容错）
   - `config_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb`（非敏感参数：endpoint、timeout_ms、min_severity 等）
-  - `encrypted_secret TEXT NOT NULL DEFAULT ''`（直接复用 `spec_01` 的 `bastion.EncryptSecret` 输出 `base64(nonce|ciphertext)` 存储 `hmac_secret` / IM Webhook Token，出口 API 严格脱敏）
+  - `encrypted_secret TEXT NOT NULL DEFAULT ''`（直接复用 `spec_01` 下沉至叶子包的 `pkg/crypto.EncryptAESGCM` 输出 `base64(nonce|ciphertext)` 存储 `hmac_secret` / IM Webhook Token，彻底消除 `repository ↔ bastion` 循环导入，出口 API 严格脱敏）
   - `created_by VARCHAR(64) NOT NULL DEFAULT ''`
   - `created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
   - `updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
@@ -51,23 +51,33 @@
 - `alert.MatchRules` 结构体：`Severities []Severity`、`EventTypes []IncidentEventType`、`Domains []string`（从 `evt.TopoEnrich["device_type"]` 或 `evt.Incident.Alerts[*].Labels["domain"]` 提取并忽略大小写匹配）、`DevicePatterns []string`、`AlertNamePatterns []string`、`TagEquals map[string]string`
 - `alert.EvaluateMatchRules(rules MatchRules, evt IncidentEvent) bool`
 - **零循环依赖契约**：在 `internal/alert` 定义本地模型 `alert.HandlerConfig` 与薄接口 `alert.HandlerConfigStore`（由 `repository.IncidentHandlerConfigRepository` 隐式实现，严禁 `internal/alert` 导入 `internal/repository`）
-- `alert.HandlerFactory` 注册表接口：`Build(cfg alert.HandlerConfig, plainSecret string) (IncidentHandler, error)`
+- `alert.HandlerFactory` 注册表接口：`Build(cfg alert.HandlerConfig, plainSecret string) (IncidentHandler, error)`（在 `cmd/server/main.go` 注册 `"builtin_rca"` 构造闭包捕获 `policyFn` 与 `rcaSvc.StartAutoAnalysis`，注册 `"p4_webhook"` 构造器）
 - `(*IncidentDispatcher).ReloadFromRepo(ctx context.Context) error`（支持启动自动预热与 API 变更后原位原子替换，零中断）
 - `(*IncidentDispatcher).DryRun(evt IncidentEvent) []DryRunMatchResult`（返回每个处理器是否命中及未命中原因）
+- **不破坏 `spec_09` `IncidentHandler` 接口的包装器骨架**：
+
+```go
+// internal/alert/router.go — 包装器承载 UID/Priority/StopOnMatch/MatchRules，零破坏 spec_09 接口
+type routedHandler struct {
+    cfg     HandlerConfig
+    handler IncidentHandler
+}
+// 前端路由冻结为 /alerts/handlers，挂载至 AppLayout.tsx alerts-group 菜单；created_by 经 currentUsername(c) 提取
+```
 
 ### 4.2 路由契约与 MCP 工具契约
-- `GET /api/v1/alerts/handlers`：返回 PG17 中所有处理器配置（接管 V1 只读端点，敏感字段仅返回 `has_secret: true`）
+- `GET /api/v1/alerts/handlers`：返回 PG17 中所有处理器配置（接管 V1 只读端点，**须同步移除 `internal/api/server.go` 中 `spec_09` 在 `AlertHandler` 上的同名路由注册防 Gin 启动 panic**，敏感字段仅返回 `has_secret: true`）
 - `POST /api/v1/alerts/handlers`：新增处理器及路由规则并即时热重载
 - `PUT /api/v1/alerts/handlers/:handler_uid`：更新处理器配置/启停/优先级并即时热重载
 - `DELETE /api/v1/alerts/handlers/:handler_uid`：删除处理器配置并即时热重载
 - `POST /api/v1/alerts/handlers/dry-run`：输入模拟告警事件，预览会被路由到哪些处理器（供运维上线前核验）
-- `POST /api/v1/alerts/handlers/:handler_uid/test`：发送一条测试事件检验目标端点连通性
+- `POST /api/v1/alerts/handlers/:handler_uid/test`：发送一条测试事件检验目标端点连通性（外部拨测失败返回 5xx 前必须调用 `c.Set("skip_global_cb", true)` 防击穿全局熔断器）
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`）：
-  - `400082`：`handler_type` 非法、`match_rules_jsonb` 通配符语法错误或 Webhook URL 非法（防 SSRF 仅允许 http/https 且可配内网白名单）
-  - `404082`：`handler_uid` 不存在
-  - `409082`：`handler_uid` 冲突已存在
+- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`），冻结 Go 常量名：
+  - `400082` (`CodeAlertHandlerBadRequest`)：`handler_type` 非法、`match_rules_jsonb` 通配符语法错误或 Webhook URL 非法（防 SSRF 仅允许 http/https 且可配内网白名单）
+  - `404082` (`CodeAlertHandlerNotFound`)：`handler_uid` 不存在
+  - `409082` (`CodeAlertHandlerConflict`)：`handler_uid` 冲突已存在
 
 ### 4.4 SQL 契约
 - 使用 `pgx/v5` 参数化查询；若 `incident_handler_configs` 首次启动为空，自动将 `configs/config.yaml` 中配置的 V1 处理器种子数据幂等写入（`ON CONFLICT (handler_uid) DO NOTHING`），确保 V1 → V2 零痛平滑升级。
@@ -89,9 +99,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 V2 告警处理器动态路由架构说明
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 V2 告警处理器动态路由架构说明
 - [ ] Swagger 注解更新
-- [ ] `spec/README.md`：`V2-1A` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V2-1A` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -106,7 +116,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `000026` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`

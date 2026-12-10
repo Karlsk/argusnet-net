@@ -2,7 +2,7 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：04（预估工时：`1.5 人天`）
-- **对应 PR**：`V1-1D`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-1D`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/03_内嵌SSH受控网关与WebSSH终端详细设计.md` §3.4；`P2_PRD` §3.1
 - **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`
 - **下游消费者**：P4 `CortexOps` 作战室底部 WebSSH 穿透复用
@@ -25,19 +25,22 @@
 | 2 | 一次性 WebSSH 票据管理器（30s TTL、原子消费、防重放） | `internal/bastion/ticket_store.go` | 新增 |
 | 3 | WebSSH 独立直连双工桥接、票据签发与 `.cast` 下载 Handler | `internal/api/handlers/webssh.go` + `internal/api/server.go` + `internal/api/response/response.go` | 新增/修改 |
 | 4 | `middleware.Auth` 对 `GET /api/v1/webssh/` WS 升级路径放行（交由一次性 Ticket 核销） | `internal/api/middleware/auth.go` | 修改 |
-| 5 | 前端依赖安装 (`@xterm/xterm`, `@xterm/addon-fit`, `asciinema-player`) | `web/package.json` | 修改 |
-| 6 | 可复用 WebSSH 终端抽屉组件与审计录像回放页面 | `web/src/components/Bastion/WebSSHTerminalDrawer.tsx` + `web/src/pages/BastionAudit.tsx` + `web/src/App.tsx` | 新增/修改 |
+| 5 | 前端依赖安装 (`@xterm/xterm`, `@xterm/addon-fit`, `asciinema-player`) 与 Vite WS 代理 (`ws: true`) | `web/package.json` + `web/vite.config.ts` | 修改 |
+| 6 | 可复用 WebSSH 终端抽屉组件、API 客户端、审计录像回放页面与侧边栏导航接入 | `web/src/components/Bastion/WebSSHTerminalDrawer.tsx` + `web/src/api/bastion.ts` + `web/src/pages/BastionAudit.tsx` + `web/src/App.tsx` + `web/src/components/Layout/AppLayout.tsx` | 新增/修改 |
 
 ## 3. 数据库设计
 
-本篇无新增数据表，复用 `000022` 已建的 `ssh_exec_audits` 表（写入 `actor_type = 'HUMAN_WEBSSH'`、`device_uid` 经 `NormalizeDeviceUID` 去前缀、`command_text` 汇总行与 `cast_file_path` 相对路径）。
+本篇无新增数据表，复用 `000023`（`spec_02`）已建的 `ssh_exec_audits` 表（写入 `actor_type = 'HUMAN_WEBSSH'`、`device_uid` 经 `utils.NormalizeDeviceUID` 去前缀、`command_text` 汇总行与 `cast_file_path` 相对路径）及 `BastionRepository` 的 `CreateAudit`/`UpdateAudit`/`GetAuditByID` 方法。
 
 ## 4. 冻结契约
 
 ### 4.1 导出符号
-- `bastion.NewTicketStore(ttl time.Duration) *TicketStore`（`Issue(claims, deviceUID) (ticket string)`、`Consume(ticket, deviceUID) (*TicketPayload, bool)` — 原子单次消费）
+- `bastion.NewTicketStore(ttl time.Duration) *TicketStore`（`Issue(claims *auth.CustomClaims, deviceUID string) (ticket string)`、`Consume(ticket, deviceUID string) (*TicketPayload, bool)` — 原子单次消费；`claims` 从 `c.Get("currentUser")` 提取 `*auth.CustomClaims`）
 - `bastion.NewCastRecorder(baseDir, sessionID string, cols, rows int, title string, maxBytes int64) (*CastRecorder, error)`
-- 前端共享组件 Props：`WebSSHTerminalDrawerProps { deviceUid: string; hostname: string; open: boolean; presetCli?: string; onClose: () => void }`
+- 前端共享组件 Props：`WebSSHTerminalDrawerProps { deviceUid: string; hostname: string; open: boolean; presetCli?: string; onClose: () => void }`；前端审计页路由冻结为 `/bastion`（在 `AppLayout.tsx` 侧边栏注册入口）；
+- **WS 升级与 `.cast` 鉴权防偏约束**：
+  - `websocket.Upgrader` 显式配置 `CheckOrigin`（放行同源及配置的开发/反代来源），且 WS 升级前若 SSH 建连失败返回 5xx 须设置 `c.Set("skip_global_cb", true)`；
+  - 前端 `asciinema-player` 无法直接给 URL 附加 `Authorization: Bearer` Header，播放 `.cast` 须先经 `fetch('/api/v1/bastion/audits/:id/cast', { headers: { Authorization: ... } })` 获取文本并构造 `URL.createObjectURL(blob)` 传入播放器（组件卸载时 `URL.revokeObjectURL`）。
 
 ### 4.2 路由契约
 - `POST /api/v1/webssh/tickets`（走标准 `Authorization: Bearer <jwt>` 鉴权，入参 `{"device_uid":"NJ-PE-01","trace_id":"..."}`，返回 `{"ticket":"<random_32b_hex>","expires_in_sec":30}`）
@@ -75,9 +78,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新前端新增页面、WebSSH 一次性票据流程及与 AI 连接池隔离说明
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新前端新增页面、WebSSH 一次性票据流程及与 AI 连接池隔离说明
 - [ ] Swagger 注解更新 `/api/v1/webssh/tickets` 与 `/api/v1/bastion/audits/:id/cast`
-- [ ] `spec/README.md`：`V1-1D` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V1-1D` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -90,7 +93,7 @@
 
 ## 9. 验收门
 
-- [ ] `go build ./... && go test -race ./...` 与 `cd web && npm run build` 均零错误通过
+- [ ] `go build ./... && go test -race ./...` 与 `cd web && npm run lint && npm run build` 均零错误通过
 - [ ] 在启用 `auth.enabled = true` 的环境下验证浏览器可正常换取 ticket 打开 WebSSH、执行命令并在审计页回放 `.cast` 录像
 - [ ] 验证打开 WebSSH 期间并发调用 `POST /api/v1/exec/readonly-cli` 互不阻塞、互不串话
 - [ ] 全部依赖为 MIT/BSD/Apache-2.0，零 GPL/AGPL 引入

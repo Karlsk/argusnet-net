@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：12（预估工时：`1.0 人天`）
-- **对应 PR**：`V1-4C`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-4C`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §3；`P2_PRD` §3.4
-- **前置依赖**：无（可与 Step 1~3 并行推进）
+- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（依赖 `circuitbreaker.go` `skip_global_cb` 与 `MCPOption`）
 - **下游消费者**：P2 内置 RCA 引擎、P4 `CortexOps` 遥测取证子 Agent
 
 ## 1. 背景与范围
@@ -22,9 +22,9 @@
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
 | 1 | 4 个骨干网语义查询模板构建器（含严格白名单防注入）与统计摘要算法 | `internal/provider/influxdb_semantic.go` | 新增 |
-| 2 | `InfluxClient` 扩展支持接口维度标签与多字段聚合查询 | `internal/provider/influxdb.go` | 修改 |
-| 3 | `POST /api/v1/metrics/semantic-query` Handler、错误码 `MM=07`、字段映射配置覆写与路由挂载 | `internal/api/handlers/metrics.go` + `internal/api/response/response.go` + `internal/api/server.go` + `configs/config.yaml` | 修改 |
-| 4 | MCP 工具 `query_network_telemetry_metrics` 注册与前端工具目录同步 | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/api/handlers/mcp.go` + `cmd/server/main.go` | 修改 |
+| 2 | `InfluxClient` 扩展支持接口维度标签与多字段聚合查询 + 动态 Provider 桥接服务 `MetricsSemanticService` | `internal/provider/influxdb.go` + `internal/service/metrics_semantic_service.go` | 修改/新增 |
+| 3 | `POST /api/v1/metrics/semantic-query` Handler、错误码 `MM=07`、字段映射配置结构体/覆写与路由挂载 | `internal/api/handlers/metrics.go` + `internal/api/response/response.go` + `internal/api/server.go` + `internal/config/config.go` + `configs/config.yaml` | 修改 |
+| 4 | MCP 工具 `query_network_telemetry_metrics` 注册与前端工具目录同步（含两端单测更新） | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/mcp/mcp_test.go` + `internal/api/handlers/mcp.go` + `internal/api/handlers/mcp_test.go` + `cmd/server/main.go` | 修改 |
 
 ## 3. 数据库设计
 
@@ -49,22 +49,31 @@ type SemanticQueryRequest struct {
     Device       string               `json:"device"`
     Interface    string               `json:"interface,omitempty"`
     TunnelName   string               `json:"tunnel_name,omitempty"`
-    TimeRange    string               `json:"time_range"` // "15m" | "1h" | "6h" | "24h"，默认 "1h"
+    TimeRange    string               `json:"time_range"` // 仅允许 "15m"|"30m"|"1h"|"6h"|"12h"|"24h"|"7d"，默认 "1h"
     IncludeSeries bool                `json:"include_series,omitempty"` // 默认 false，省 AI Token
 }
 
+type AnomalyEvent struct {
+    Timestamp time.Time `json:"timestamp"`
+    Metric    string    `json:"metric"`
+    Value     float64   `json:"value"`
+    Reason    string    `json:"reason"`
+}
+
 type SemanticQueryResult struct {
-    TemplateType SemanticTemplateType `json:"template_type"`
-    Target       string               `json:"target"`
-    TimeRange    string               `json:"time_range"`
-    Status       string               `json:"status"` // "NORMAL" | "WARNING" | "CRITICAL" | "NO_DATA"
-    SummaryText  string               `json:"summary_text"` // 一句话中文诊断摘要
-    Metrics      map[string]any       `json:"metrics"`      // 强类型统计摘要（见 §5）
-    Anomalies    []AnomalyEvent       `json:"anomalies"`    // 最多保留 Top 5 异常时间点
-    Series       map[string][]MetricDataPoint `json:"series,omitempty"` // 仅 IncludeSeries=true 时返回
+    TemplateType SemanticTemplateType           `json:"template_type"`
+    Target       string                         `json:"target"`
+    TimeRange    string                         `json:"time_range"`
+    Status       string                         `json:"status"` // "NORMAL" | "WARNING" | "CRITICAL" | "NO_DATA"
+    SummaryText  string                         `json:"summary_text"` // 一句话中文诊断摘要
+    Metrics      map[string]any                 `json:"metrics"`      // 强类型统计摘要（见 §5）
+    Anomalies    []AnomalyEvent                 `json:"anomalies"`    // 最多保留 Top 5 异常时间点（空为 []）
+    Warnings     []string                       `json:"warnings,omitempty"` // 辅助子字段缺失或局部降级提示
+    Series       map[string][]MetricDataPoint   `json:"series,omitempty"` // 仅 IncludeSeries=true 时返回
 }
 ```
 - `(*InfluxClient).ExecuteSemanticQuery(ctx context.Context, req SemanticQueryRequest) (*SemanticQueryResult, error)`
+- `service.NewMetricsSemanticService(providerRepo repository.ProviderRepository, overrides config.InfluxSemanticConfig) *MetricsSemanticService`（动态读取当前启用的 InfluxDB `DataProvider` 并构造 `InfluxClient`，同时供 `MetricsHandler` 与 `mcp.WithMetricsSemantic(svc)` 复用；`WithMetricsSemantic` 遵循非 nil 条件注册约定）。
 
 ### 4.2 路由契约与 MCP 工具契约
 - `POST /api/v1/metrics/semantic-query`：接收 `SemanticQueryRequest`，通过 `response.OK(c, result)` 返回精简 `SemanticQueryResult`；
@@ -73,13 +82,26 @@ type SemanticQueryResult struct {
   - Output：精简 `SemanticQueryResult`（强制 `IncludeSeries = false`，单次输出控制在 `< 800 tokens`）。
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN & Telemetry`）：
-  - `400073`：`template_type` 不在 4 个白名单内、`time_range` 非法，或 `device`/`interface`/`tunnel_name` 含非法字符（防 InfluxQL 注入）
-  - `503073`：未配置启用的 InfluxDB Provider 或 InfluxDB 实例不可达（返回前同步设置 `c.Set("skip_global_cb", true)`，避免外部 InfluxDB 抖动触发 P2 全站 `SharedCB` 熔断器导致拓扑与告警接口 503）
+- 沿用 `internal/api/response` 6 位错误码（`MM=07 Graph/VPN & Telemetry`），冻结 Go 常量名：
+  - `400073` (`CodeMetricsSemanticBadRequest`)：`template_type` 不在 4 个白名单内、`time_range` 非法，或 `device`/`interface`/`tunnel_name` 含非法字符（防 InfluxQL 注入）
+  - `503073` (`CodeMetricsProviderUnavailable`)：未配置启用的 InfluxDB Provider 或 InfluxDB 实例不可达（返回前同步设置 `c.Set("skip_global_cb", true)`，避免外部 InfluxDB 抖动触发 P2 全站 `SharedCB` 熔断器导致拓扑与告警接口 503）
 
-### 4.4 SQL / InfluxQL 契约
-- **严格防注入白名单**：`time_range` 仅允许 `^(15m|30m|1h|6h|12h|24h|7d)$`；`device`/`interface`/`tunnel_name` 严禁包含单引号、双引号、分号、反斜杠或正则控制注入字符，统一经 `sanitizeInfluxTagValue` 校验后拼接；
-- 保留既有 `telemetry_twamp` 溢出哨兵值（`>= 100000000` 或 `< 0`）过滤逻辑。
+### 4.4 SQL / InfluxQL 契约（含华为接口 `/` 安全转义骨架）
+- **严格防注入白名单**：`time_range` 仅允许 `^(15m|30m|1h|6h|12h|24h|7d)$`；华为接口名合法包含 `/`（如 `100GE1/0/1`），`sanitizeInfluxTagValue` 必须放行 `[A-Za-z0-9._:/-]` 并严禁 `'`/`"`/`\`/`;`/空白/控制字符，拼接 `=~ /(?i).../` 正则子句时必须将 `/` 转义为 `\/`：
+
+```go
+var safeInfluxTagRe = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+func sanitizeInfluxTagValue(v string) (string, error) {
+    if v == "" || !safeInfluxTagRe.MatchString(v) { return "", ErrInvalidTagValue }
+    return v, nil
+}
+func escapeInfluxRegex(v string) (string, error) {
+    s, err := sanitizeInfluxTagValue(v)
+    if err != nil { return "", err }
+    return strings.ReplaceAll(s, "/", `\/`), nil
+}
+```
+- 保留既有 `telemetry_twamp` 溢出哨兵值（`>= 100000000` 或 `< 0`）过滤逻辑与微秒转毫秒（`> 100` 除以 `1000.0`）、字节转 Mbps（`val * 8 / 1e6`）换算规则（与 `handlers/metrics.go:207-213` 保持一致）。
 
 ## 5. 行为语义
 
@@ -105,9 +127,9 @@ type SemanticQueryResult struct {
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 MCP 工具清单（新增 `query_network_telemetry_metrics`）及 InfluxDB 语义模板表
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 MCP 工具清单（新增 `query_network_telemetry_metrics`）及 InfluxDB 语义模板表
 - [ ] Swagger 注解（`@Router /api/v1/metrics/semantic-query`）更新
-- [ ] `spec/README.md`：`V1-4C` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V1-4C` 勾选 `[x]`
 
 ## 8. 测试清单
 

@@ -2,10 +2,10 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：08（预估工时：`1.5 人天`）
-- **对应 PR**：`V1-3A`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-3A`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §1；`P2_PRD` §3.3
-- **前置依赖**：无（可与 Step 1 / Step 2 并行推进）
-- **下游消费者**：`P2_spec_09`、`P2_spec_13`
+- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（按方案 A 迁移号承接 `000023`）
+- **下游消费者**：`P2_spec_09`、`P2_spec_13`、`P2_spec_18`、`P2_spec_20`
 
 ## 1. 背景与范围
 
@@ -22,12 +22,12 @@
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
 | 1 | 维护期静默窗口建表 + `incident_alerts` 扩展列 PG17 迁移脚本 | `internal/repository/migrations/000024_maintenance_windows.{up,down}.sql` | 新增 |
-| 2 | 维护窗口仓储与 `AlertRepository` 新字段持久化读写 | `internal/repository/maintenance_repo.go` + `internal/repository/alert_repo.go` | 新增/修改 |
-| 3 | 滑动窗口震荡防抖引擎 `FlappingSuppressor` | `internal/alert/flapping.go` | 新增 |
+| 2 | 维护窗口仓储与 `AlertRepository` 新字段持久化读写（同步更新 `PGAlertRepository` 全部 6 处 SQL 与 `MemAlertRepository`） | `internal/repository/maintenance_repo.go` + `internal/repository/alert_repo.go` | 新增/修改 |
+| 3 | 滑动窗口震荡防抖引擎 `FlappingSuppressor` 与 `FlappingConfig` 配置项 | `internal/alert/flapping.go` + `internal/config/config.go` + `configs/config.yaml` | 新增/修改 |
 | 4 | 维护期窗口内存缓存与通配符匹配器 `MaintenanceMatcher` | `internal/alert/maintenance.go` | 新增 |
-| 5 | `RawAlert/NormalizedAlert` 补齐 `Status`/`IsFlapping`/`Muted`、`Kafka` 解析与 `IngestWithEvents` 流水线 | `internal/alert/aggregator.go` + `internal/alert/types.go` + `internal/alert/adapter.go` | 修改 |
-| 6 | 维护窗口 CRUD Gin Handler、错误码 `MM=08` 与路由注册 | `internal/api/handlers/maintenance.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 7 | 维护窗口管理前端页面与导航接入 | `web/src/pages/MaintenanceWindows.tsx` + `web/src/App.tsx` | 新增/修改 |
+| 5 | `RawAlert/NormalizedAlert` 补齐 `Status`/`IsFlapping`/`Muted`、`Kafka` 解析、统一 `IncidentEventType` 与 `IngestWithEvents` 流水线 | `internal/alert/aggregator.go` + `internal/alert/types.go` + `internal/alert/adapter.go` | 修改 |
+| 6 | 维护窗口 CRUD Gin Handler（变更同步触发 `MaintenanceMatcher.Refresh`）、错误码 `MM=08` 与路由注册 | `internal/api/handlers/maintenance.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
+| 7 | 维护窗口管理前端页面、API 客户端与侧边栏导航接入 | `web/src/pages/MaintenanceWindows.tsx` + `web/src/api/maintenance.ts` + `web/src/App.tsx` + `web/src/components/Layout/AppLayout.tsx` | 新增/修改 |
 
 ## 3. 数据库设计
 
@@ -71,9 +71,27 @@
   - `IsFlapping bool` (`json:"is_flapping"`)
   - `Muted bool` (`json:"muted"`)
   - `MutedByWindow string` (`json:"muted_by_window,omitempty"`)
-- `AlertAggregator` 新增方法（保留原 `Ingest` 签名兼容既有调用）：
+- `AlertAggregator` 新增方法（保留原 `Ingest` 签名兼容既有调用）与统一事件类型骨架（与 `spec_09` 共用，防类型偏移）：
+
+```go
+// internal/alert/types.go（统一事件类型，供 spec_08/09/13/14 复用）
+type IncidentEventType string
+
+const (
+    EventIncidentCreated  IncidentEventType = "INCIDENT_CREATED"
+    EventIncidentUpdated  IncidentEventType = "INCIDENT_UPDATED"
+    EventIncidentResolved IncidentEventType = "INCIDENT_RESOLVED"
+)
+
+type IncidentDispatchItem struct {
+    Incident       *Incident
+    EventType      IncidentEventType // EventIncidentCreated | EventIncidentUpdated
+    ShouldDispatch bool              // 同一批次命中同一 Incident 时：CREATED 优先覆盖 UPDATED，ShouldDispatch 做逻辑 OR 合并
+}
+```
   - `SetFlappingSuppressor(*FlappingSuppressor)`、`SetMaintenanceMatcher(*MaintenanceMatcher)`
-  - `IngestWithEvents(rawAlerts []RawAlert) ([]*NormalizedAlert, []IncidentDispatchItem, error)`，其中 `IncidentDispatchItem` 包含 `Incident *Incident`、`EventType string`（`"INCIDENT_CREATED"` | `"INCIDENT_UPDATED"`）、`ShouldDispatch bool`（供 `spec_09` 精确识别新建/更新及震荡节流状态）。
+  - `IngestWithEvents(rawAlerts []RawAlert) ([]*NormalizedAlert, []IncidentDispatchItem, error)`
+- `FlappingSuppressor` 支持注入 `nowFn func() time.Time` 便于单测确定性推进时钟；维护窗口 CRUD 的 `created_by` 统一经 `currentUsername(c)`（`c.Get("currentUser")`）提取；前端路由冻结为 `/alerts/maintenance-windows` 并在 `AppLayout.tsx` `alerts-group` 菜单挂载。
 
 ### 4.2 路由契约与 MCP 工具契约
 - `GET /api/v1/alerts/maintenance-windows`：分页查询维护窗口（支持 `?active_only=true`、`?keyword=`）
@@ -83,20 +101,24 @@
 - 响应信封统一使用 `response.OK` / `response.Created` / `response.Fail`。
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler/Maintenance`）：
-  - `400081`：维护窗口参数非法（`end_time <= start_time`、空标题或通配符语法错误）
-  - `404081`：指定 `window_uid` 的维护窗口不存在
-  - `500081`：维护窗口持久化或缓存刷新失败
+- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler/Maintenance`），冻结 Go 常量名：
+  - `400081` (`CodeMaintenanceBadRequest`)：维护窗口参数非法（`end_time <= start_time`、空标题或通配符语法错误）
+  - `404081` (`CodeMaintenanceNotFound`)：指定 `window_uid` 的维护窗口不存在
+  - `500081` (`CodeMaintenanceInternal`)：维护窗口持久化或缓存刷新失败
 
 ### 4.4 SQL 契约
-- 使用 `pgx/v5` 参数化查询 `$1, $2...`；活跃窗口预热查询：`SELECT ... FROM maintenance_windows WHERE enabled = TRUE AND end_time > NOW() ORDER BY start_time ASC`；JSONB 空切片统一序列化为 `'[]'::jsonb`，出口严禁返回 `null`。
+- 使用 `pgx/v5` 参数化查询 `$1, $2...`；活跃窗口预热查询：`SELECT ... FROM maintenance_windows WHERE enabled = TRUE AND end_time > NOW() ORDER BY start_time ASC`；JSONB 空切片统一序列化为 `'[]'::jsonb`，出口严禁返回 `null`；
+- **`alert_repo.go` 6 处 SQL 全覆盖**：`SaveIncidentsBatch`、`SaveAlertsBatch`（含 `incident_id` 非空与为空两段 SQL）、`ListAlertsPaged`（`FlappingOnly` 改为 `ia.is_flapping = TRUE OR ia.flap_count > 0`）、`GetIncident`、`ListIncidentsPaged` 及 `MemAlertRepository` 均须同步读写新增 4 列。
 
 ## 5. 行为语义
 
 - **震荡防抖状态机（`FlappingSuppressor`）**：
   1. 按 `fingerprint` 维护滑动时间窗内的状态变更时间戳队列，每次 `Evaluate` 自动剔除早于 `ts - WindowSeconds` 的历史记录；
   2. **严格界定状态翻转（杜绝把持续硬中断误判为震荡）**：仅当同一 `fingerprint` 在 60 秒滑动窗口内发生实际状态跳变（`firing -> resolved` 或 `resolved -> firing`，或严重度跳变）累计达到 `>= 3` 次时进入 `isFlapping = true`；同态连续重复触发（`firing -> firing -> firing`）仅走去重计数 `Count++`，**绝不计入翻转次数**；
-  3. **吞掉中间恢复抖动**：处于 `isFlapping` 状态时，收到 `resolved` 恢复事件置 `SuppressRecovery = true`，不将原告警或关联 Incident 置为已解决；
+  3. **吞掉中间恢复抖动 & 非震荡 `resolved` 告警语义（已拍板）**：
+     - 处于 `isFlapping == true` 态时，收到 `resolved` 恢复事件置 `SuppressRecovery = true`，不更新原告警为已恢复，也不影响关联 Incident；
+     - **非震荡（`isFlapping == false`）的正常 `resolved` 告警到达时**：仅更新已有 `activeAlerts[fp].Status = "resolved"` 并持久化至 `incident_alerts`，**不新建 Incident、不自动关闭（Resolve）处于开启状态的 Incident**（Incident 统一等待人工或 SOP 确认后显式调用 Resolve 关闭）；
+     - 协调既有 `aggregator.go:360-384`：由 `FlappingSuppressor` 统一驱动 `FlapCount` 与 `IsFlapping`，避免与旧去重分支重复自增 `FlapCount`；
   4. **升级节流**：首次进入震荡态时设置 `ShouldTriggerDownstream = true` 并在告警 `Labels` 写入 `flapping=true, flapping_count=N`；后续在 `WindowSeconds` 期内仅递增计数并落库，置 `ShouldTriggerDownstream = false` 防止风暴级联下游；直到连续超过 `CooldownSeconds`（默认 120s）无新翻转且收到恢复事件时自动退出震荡态；
 - **维护期静默（`MaintenanceMatcher`）**：
   1. 匹配条件：`enabled == true` 且 `start_time <= ts <= end_time`，且 `match_devices`（使用 `path.Match` 大小写不敏感通配符）命中告警设备、`match_interfaces`（为空则全匹配）命中接口、`match_alert_names`（为空则全匹配）命中告警名；
@@ -113,9 +135,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：记录告警流水线新增的防抖与维护窗口阶段
+- [ ] `AGENTS.md` & `CLAUDE.md`：记录告警流水线新增的防抖与维护窗口阶段
 - [ ] Swagger 注解（`@Router /api/v1/alerts/maintenance-windows`）更新
-- [ ] `spec/README.md`：`V1-3A` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V1-3A` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -130,7 +152,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `000024` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`

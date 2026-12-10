@@ -2,10 +2,10 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：02（预估工时：`1.5 人天`）
-- **对应 PR**：`V1-1B`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-1B`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/03_内嵌SSH受控网关与WebSSH终端详细设计.md` §2.2, §3.1-§3.2；`P2_PRD` §3.1
-- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`
-- **下游消费者**：`P2_spec_03`（挂载华为回显 JSON 解析器）、`P2_spec_04`（复用凭据与审计表，但 SSH 连接物理隔离）、`P2_spec_18`（V3 定时配置拉取）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`、`P2_spec_05_graphdb_typed_interface_and_pg_store`（依赖 `GraphDB.GetNodeByURI`）
+- **下游消费者**：`P2_spec_03`（挂载华为回显 JSON 解析器）、`P2_spec_04`（复用凭据与审计表，但 SSH 连接物理隔离）、`P2_spec_12`（复用 `skip_global_cb` 与 `MCPOption`）、`P2_spec_18`/`19`/`20`
 
 ## 1. 背景与范围
 
@@ -21,18 +21,18 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | PG17 审计表迁移脚本 | `internal/repository/migrations/000022_ssh_exec_audits.{up,down}.sql` | 新增 |
+| 1 | PG17 审计表迁移脚本 | `internal/repository/migrations/000023_ssh_exec_audits.{up,down}.sql` | 新增 |
 | 2 | 华为 VRPv8 只读白名单、大表/发包防护校验器与通用文本清洗/头尾截断器 | `internal/bastion/whitelist.go` + `internal/bastion/cleaner.go` | 新增 |
-| 3 | AI 专属 SSH 长连接池、单设备串行有界队列 (`1+8`)、`singleflight` 与 15s TTL 缓存 | `internal/bastion/pool.go` + `internal/bastion/gateway.go` | 新增 |
-| 4 | 审计写入/查询仓储方法与 `MM=06` 错误码补充 | `internal/repository/bastion_repo.go` + `internal/api/response/response.go` | 修改 |
-| 5 | 受控只读执行 API、审计查询 Handler、`/mcp/*path` 补齐 `middleware.Auth` 及 `circuitbreaker.go` 外部故障跳过标记 | `internal/api/handlers/bastion.go` + `internal/api/middleware/circuitbreaker.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 6 | 升级 `NewNetworkTwinServer(..., opts ...MCPOption)` 并注册 `run_huawei_readonly_cli` 及前端目录元数据 | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/api/handlers/mcp.go` | 修改 |
+| 3 | AI 专属 SSH 长连接池、单设备串行有界队列 (`1+8`)、`singleflight` (`golang.org/x/sync` 升级为 direct require) 与 15s TTL 缓存 | `internal/bastion/pool.go` + `internal/bastion/gateway.go` + `go.mod` | 新增/修改 |
+| 4 | 审计写入/更新/单条与分页查询仓储方法与 `MM=06` 错误码补充 | `internal/repository/bastion_repo.go` + `internal/api/response/response.go` | 修改 |
+| 5 | 受控只读执行 API、审计查询 Handler、`/mcp` + `/mcp/*path` 补齐 `middleware.Auth` 及 `circuitbreaker.go` 外部故障跳过（含 HalfOpen 释放防死锁） | `internal/api/handlers/bastion.go` + `internal/api/middleware/circuitbreaker.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
+| 6 | 升级 `NewNetworkTwinServer(..., opts ...MCPOption)` 并注册 `run_huawei_readonly_cli`，同步修复 `handlers/mcp.go` 存量目录缺漏（补齐 `evaluate_blast_radius` 与 Streamable HTTP 说明）及测试 | `internal/mcp/tools.go` + `internal/mcp/registry.go` + `internal/mcp/mcp_test.go` + `internal/api/handlers/mcp.go` + `internal/api/handlers/mcp_test.go` | 修改 |
 
 ## 3. 数据库设计
 
 ### 3.1 `ssh_exec_audits`
-- **迁移落位**：`internal/repository/migrations/000022_ssh_exec_audits.up.sql` & `.down.sql`
-- **列清单**：`id BIGSERIAL PRIMARY KEY`、`trace_id VARCHAR(64) NOT NULL DEFAULT ''`、`actor_type VARCHAR(16) NOT NULL`（`AI_AGENT`/`HUMAN_WEBSSH`）、`actor_id VARCHAR(64) NOT NULL`、`device_uid VARCHAR(128) NOT NULL`（统一经 `NormalizeDeviceUID` 去前缀）、`hostname VARCHAR(128) NOT NULL`、`mgmt_ip VARCHAR(64) NOT NULL`、`command_text VARCHAR(1024) NOT NULL`、`exec_status VARCHAR(32) NOT NULL`（`SUCCESS`/`CACHE_HIT`/`BLOCKED_WHITELIST`/`DEVICE_BUSY`/`QUEUE_TIMEOUT`/`TIMEOUT`/`ERROR`）、`cost_ms INT NOT NULL DEFAULT 0`、`raw_output TEXT NOT NULL DEFAULT ''`、`parsed_jsonb JSONB DEFAULT NULL`、`cast_file_path VARCHAR(256) NOT NULL DEFAULT ''`、`created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
+- **迁移落位**：`internal/repository/migrations/000023_ssh_exec_audits.up.sql` & `.down.sql`
+- **列清单**：`id BIGSERIAL PRIMARY KEY`、`trace_id VARCHAR(64) NOT NULL DEFAULT ''`、`actor_type VARCHAR(16) NOT NULL`（`AI_AGENT`/`HUMAN_WEBSSH`）、`actor_id VARCHAR(64) NOT NULL`、`device_uid VARCHAR(128) NOT NULL`（统一经 `utils.NormalizeDeviceUID` 去前缀）、`hostname VARCHAR(128) NOT NULL`、`mgmt_ip VARCHAR(64) NOT NULL`、`command_text VARCHAR(1024) NOT NULL`、`exec_status VARCHAR(32) NOT NULL`（`RUNNING`/`SUCCESS`/`CACHE_HIT`/`BLOCKED_WHITELIST`/`DEVICE_BUSY`/`QUEUE_TIMEOUT`/`TIMEOUT`/`ERROR`，含 `spec_04` 活跃会话 `RUNNING` 状态）、`cost_ms INT NOT NULL DEFAULT 0`、`raw_output TEXT NOT NULL DEFAULT ''`、`parsed_jsonb JSONB DEFAULT NULL`、`cast_file_path VARCHAR(256) NOT NULL DEFAULT ''`、`created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
 - **索引**：`idx_ssh_audit_trace (trace_id)`、`idx_ssh_audit_dev_time (device_uid, created_at DESC)`
 
 ## 4. 冻结契约
@@ -44,6 +44,37 @@
 - `bastion.OutputParser` 接口：`Parse(command string, cleanedOutput string) (structured map[string]any, complete bool)`
 - `bastion.NewGateway(repo repository.BastionRepository, locator DeviceLocator, cfg config.BastionConfig, dialer SSHDialer, parser OutputParser) *Gateway`
 - `(g *Gateway) ExecReadonlyCLI(ctx context.Context, req ExecRequest) (*ExecResponse, error)`
+- **防偏移核心伪代码（`BastionRepository` 审计方法 + `singleflight.DoChan` 防误取消 + `circuitbreaker.go` HalfOpen 释放）**：
+
+```go
+// 1) internal/repository/bastion_repo.go 追加审计接口（供 spec_02 与 spec_04 共同复用）
+CreateAudit(ctx context.Context, audit *SSHExecAudit) (int64, error)
+UpdateAudit(ctx context.Context, id int64, status string, costMs int, cmdText, castPath string) error
+GetAuditByID(ctx context.Context, id int64) (*SSHExecAudit, error)
+ListAudits(ctx context.Context, filter AuditFilter) ([]SSHExecAudit, int, error)
+
+// 2) internal/bastion/gateway.go — singleflight.DoChan 避免 Caller A 取消连坐 Caller B
+ch := g.sfGroup.DoChan(cacheKey, func() (any, error) {
+    execCtx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
+    defer cancel()
+    return g.runQueuedSSH(execCtx, deviceUID, cleanCmd, isProbeCmd)
+})
+select {
+case <-ctx.Done():
+    return nil, ctx.Err()
+case res := <-ch:
+    if res.Err != nil { return nil, res.Err }
+    return res.Val.(*ExecResponse), nil
+}
+
+// 3) internal/api/middleware/circuitbreaker.go — skip_global_cb 必须释放 HalfOpen 槽位防永久 503 死锁！
+if skip, _ := c.Get("skip_global_cb"); skip == true {
+    if cb.State() == StateHalfOpen {
+        cb.ReleaseHalfOpen() // 仅复位 halfOpenPending=false，不计失败也不切 Open
+    }
+    return
+}
+```
 
 ### 4.2 路由与 MCP 契约
 - `POST /api/v1/exec/readonly-cli`
@@ -55,8 +86,8 @@
     - `raw_output string`（仅 `output_format == "text"` 时返回经过基础清洗 + 8KB 智能头尾截断的文本）
     - `truncated bool`、`total_lines int`、`ai_hint string`（截断时提示追加 `| include <keyword>` 或凭 `audit_id` 查原文）
 - `GET /api/v1/bastion/audits`（分页查询，支持按 `trace_id`、`device_uid`、`actor_type`、`exec_status` 过滤）
-- MCP 工具：`run_huawei_readonly_cli`（在 `internal/mcp/registry.go` 通过 `NewNetworkTwinServer(..., opts ...MCPOption)` 的 `WithBastionGateway(g)` 可选注入，兼容既有 4 参数调用且与 `spec_11`/`spec_12` 并行零冲突；同步登记于 `internal/api/handlers/mcp.go`）；
-- **MCP HTTP 安全红线**：`cmd/server/main.go` 中 `/mcp/*path` 路由必须改挂 `middleware.Auth(cfg.Auth)`（支持 `X-API-Key` 或 `Bearer` 鉴权），彻底封堵免鉴权通过 MCP 直连核心路由器发命令的风险。
+- MCP 工具：`run_huawei_readonly_cli`（在 `internal/mcp/registry.go` 通过 `NewNetworkTwinServer(..., opts ...MCPOption)` 的 `WithBastionGateway(g)` 可选注入；**条件注册约定**：仅当对应 `MCPOption` 非 nil 时注册该扩展工具，保证既有 4 参数调用与原有 8 工具单测 100% 兼容；同时在 `internal/api/handlers/mcp.go` 顺手补齐既有缺失的 `evaluate_blast_radius` 元数据与 `run_huawei_readonly_cli`，并将 `Protocol` 更新为 `"Streamable HTTP / JSON-RPC 2.0"`）；
+- **MCP HTTP 安全红线**：`cmd/server/main.go` 中须同时对 `/mcp` 与 `/mcp/*path` 挂载 `middleware.Auth(cfg.Auth)`（避免 Gin `POST /mcp` 触发 307 重定向丢失 Body），彻底封堵免鉴权通过 MCP 直连核心路由器发命令的风险。
 
 ### 4.3 错误语义
 - `400061` (`CodeBastionCommandBlocked`)：命中非白名单、禁用关键字、多行注入或大表无过滤保护
@@ -87,17 +118,17 @@
 
 ## 6. 任务清单（TDD 粒度）
 
-- [ ] T1: 编写 `000022_ssh_exec_audits.{up,down}.sql`、`BastionRepository` 审计读写方法及 `MM=06` 错误码补充
+- [ ] T1: 编写 `000023_ssh_exec_audits.{up,down}.sql`、`BastionRepository` 完整审计读写/更新/单条查询方法及 `MM=06` 错误码补充
 - [ ] T2: 实现 `internal/bastion/whitelist.go` + `cleaner.go`（覆盖 25+ 攻击/正常命令与 8KB 头尾截断单测）
-- [ ] T3: 实现 `internal/bastion/pool.go` + `gateway.go`（抽象 `SSHDialer` 与 `DeviceLocator` 接口），验证单设备 `1+8` 队列、`singleflight`、两段超时与脏 Shell 销毁单测
-- [ ] T4: 实现 `internal/api/handlers/bastion.go`、路由注册及 MCP `run_huawei_readonly_cli`（同步更新 `registry.go` 与 `handlers/mcp.go`）
-- [ ] T5: 运行 `go test -race ./internal/bastion/... ./internal/mcp/...` 与 `golangci-lint`
+- [ ] T3: 实现 `internal/bastion/pool.go` + `gateway.go`（抽象 `SSHDialer` 与 `DeviceLocator` 接口），验证单设备 `1+8` 队列、`singleflight.DoChan` 独立取消隔离、两段超时与脏 Shell 销毁单测
+- [ ] T4: 实现 `internal/api/handlers/bastion.go`、`circuitbreaker.go` `skip_global_cb` + `ReleaseHalfOpen` 修复、`/mcp` + `/mcp/*path` 鉴权路由及 MCP `run_huawei_readonly_cli`（同步更新 `registry.go`、`handlers/mcp.go` 与两端单测）
+- [ ] T5: 运行 `go test -race ./internal/bastion/... ./internal/mcp/... ./internal/api/...` 与 `PATH="$(go env GOPATH)/bin:$PATH" golangci-lint run --timeout=5m`
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：记录 `run_huawei_readonly_cli` MCP 工具、白名单红线、单设备有界串行队列参数与脏 Shell 销毁原则
+- [ ] `AGENTS.md` & `CLAUDE.md`：记录 `run_huawei_readonly_cli` MCP 工具、白名单红线、单设备有界串行队列参数与脏 Shell 销毁原则
 - [ ] Swagger 注解更新 `/api/v1/exec/readonly-cli` 与 `/api/v1/bastion/audits`
-- [ ] `spec/README.md`：`V1-1B` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V1-1B` 勾选 `[x]`
 
 ## 8. 测试清单
 

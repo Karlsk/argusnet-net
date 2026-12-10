@@ -2,7 +2,7 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：03（预估工时：`1.0 人天`）
-- **对应 PR**：`V1-1C`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-1C`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/03_内嵌SSH受控网关与WebSSH终端详细设计.md` §3.3；`P2_PRD` §3.1
 - **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`
 - **下游消费者**：P4 `CortexOps` 细粒度 WorkerAgent（SRv6/光模块/ISIS/BGP/BFD 专家消费结构化 JSON）
@@ -38,9 +38,15 @@
 - `parser.NewDefaultRegistry() bastion.OutputParser`（实现 `Parse(command string, cleanedOutput string) (structured map[string]any, complete bool)`）
 - 8 个独立解析函数导出：`ParseSRv6TePolicy`、`ParseSRv6LocatorAndSid`、`ParseTransceiverVerbose`、`ParseInterfaceDetail`、`ParseIsisPeer`、`ParseBgpPeer`、`ParseBfdSession`、`ParseRoutingEntry`
 
-### 4.2 JSON 输出字段与二元降级契约
-- `ParseTransceiverVerbose` 完整判定必填字段：`interface`、`rx_power_dbm`、`tx_power_dbm`、`health_state`（`NORMAL`/`WARN`/`ALARM`）、`alarm_flags[]`（选填：`transceiver_type`、`rx_low_alarm_dbm`、`temperature_c`）；
-- `ParseSRv6TePolicy` 完整判定必填字段：`policy_name`、`endpoint`、`oper_status`、`candidate_paths[]`（含 `preference`、`bfd_state`、`segment_list[]`、`down_reason`）；
+### 4.2 JSON 输出字段与二元降级契约（8 个解析器必填字段全冻结）
+- `ParseTransceiverVerbose`：`interface`、`rx_power_dbm`、`tx_power_dbm`、`health_state`（`NORMAL`/`WARN`/`ALARM`）、`alarm_flags[]`（选填：`transceiver_type`、`rx_low_alarm_dbm`、`rx_low_warn_dbm`、`temperature_c`；当 `rx_low_alarm_dbm` 存在且 `rx_power_dbm <= rx_low_alarm_dbm` 时置 `ALARM`，当 `rx_low_warn_dbm` 存在且 `<= rx_low_warn_dbm` 时置 `WARN`，缺失告警阈值时回退默认阈值 `ALARM <= -20.0 dBm` / `WARN <= -16.0 dBm`）；
+- `ParseSRv6TePolicy`：`policy_name`、`endpoint`、`oper_status`、`candidate_paths[]`（含 `preference`、`bfd_state`、`segment_list[]`、`down_reason`）；
+- `ParseSRv6LocatorAndSid`：`locators[]`（含 `name`、`prefix`、`sids[]` 每项含 `sid`、`opcode`、`flavor`）；
+- `ParseInterfaceDetail`：`interface`、`phy_state`、`proto_state`、`mtu`、`in_errors`、`out_errors`、`crc_errors`、`in_bps`、`out_bps`；
+- `ParseIsisPeer`：`peers[]`（含 `process_id`、`system_id`、`interface`、`state`、`level`、`hold_time`）；
+- `ParseBgpPeer`：`local_as`、`router_id`、`peers[]`（含 `peer_ip`、`remote_as`、`state`、`up_down`、`pref_rcvd`）；
+- `ParseBfdSession`：`sessions[]`（含 `discriminator`、`peer_ip`、`interface`、`state`、`type`、`diagnostic`）；
+- `ParseRoutingEntry`：`destination`、`vpn_instance`、`routes[]`（含 `prefix`、`protocol`、`preference`、`cost`、`next_hop`、`interface`）；
 - **二元降级铁律**：
   - 未匹配到任何内置 8 条模板的合法命令（含 `ping`/`tracert`/非常用 `display`），直接返回 `(nil, false)`；
   - 虽命中模板但回显非空且核心必填字段提取失败（例如 VRP 补丁改了表头导致解析条目数为 0 而原文有有效数据行），也必须返回 `(nil, false)`，强制触发网关降级返回清洗后的纯文本 `output_format: "text"`，**严禁返回残缺或全空假 JSON**；
@@ -69,8 +75,8 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：列出支持的 8 条华为 VRPv8 结构化解析命令清单与二元纯文本降级规则
-- [ ] `spec/README.md`：`V1-1C` 勾选 `[x]`
+- [ ] `AGENTS.md` & `CLAUDE.md`：列出支持的 8 条华为 VRPv8 结构化解析命令清单与二元纯文本降级规则
+- [ ] `changelog/v5/spec/README.md`：`V1-1C` 勾选 `[x]`
 
 ## 8. 测试清单
 

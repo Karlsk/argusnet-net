@@ -2,7 +2,7 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：06（预估工时：`1.0 人天`）
-- **对应 PR**：`V1-2B`（见 `spec/README.md` §2.1）
+- **对应 PR**：`V1-2B`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/01_PG17与Go内存图替换Neo4j及四层VPN网业关联详细设计.md` §1；`P2_PRD` §3.2
 - **前置依赖**：`P2_spec_05_graphdb_typed_interface_and_pg_store`
 - **下游消费者**：`P2_spec_07`（完成全库彻底去 Neo4j 强依赖）、P3 `VeriTwin` 消费 Batfish ZIP 导出
@@ -17,10 +17,10 @@
 
 | # | 交付物 | 落位 | 类型 |
 |---|---|---|---|
-| 1 | `SnapshotManager` 导出与双快照 Diff 全面改用 `GetFullGraph` / `DiffDBs` | `internal/snapshot/manager.go` | 修改 |
-| 2 | `BatfishExportHandler` 改用 `ListNodes` 替代 Cypher 查询 Device | `internal/api/handlers/batfish_export.go` | 修改 |
+| 1 | `SnapshotManager` 导出（`Create`/`CreateFromData`）、懒加载（`EnsureLoaded`）、描述更新与双快照 Diff 全面改用 `GetFullGraph` / `DiffDBs` | `internal/snapshot/manager.go` + `internal/repository/snapshot_repo.go` | 修改 |
+| 2 | `BatfishExportHandler` 改用 `ListNodes(ctx, db, "Device", 0, 0)` 替代 Cypher 查询全量 Device | `internal/api/handlers/batfish_export.go` | 修改 |
 | 3 | `batfish_topology.go` 改用 `GetFullGraph` 构造 `layer1_topology.json` | `internal/api/handlers/batfish_topology.go` | 修改 |
-| 4 | 更新对应单元测试适配 `PGMemoryGraph` | `internal/snapshot/manager_test.go` + `internal/api/handlers/batfish_*_test.go` | 修改 |
+| 4 | 更新对应单元测试适配 `PGMemoryGraph`（含新增 `batfish_export_test.go`） | `internal/snapshot/manager_test.go` + `internal/api/handlers/batfish_topology_test.go` + `internal/api/handlers/batfish_export_test.go` | 修改/新增 |
 
 ## 3. 数据库设计
 
@@ -39,13 +39,15 @@
 - 沿用既有 `CodeSnapshotNotFound`、`CodeSnapshotBadRequest` 与 `404001`。
 
 ### 4.4 SQL 契约
-- 在本篇修改的 3 个文件中，`grep "MATCH ("` 数量必须清零为 `0`。
+- 在本篇修改的 3 个业务文件中，`grep -rnE 'MATCH[[:space:]]|\.graph\.Query\(|gdb\.Query\('` 数量必须清零为 `0`；
+- `pgSnapshotRepo.List()` 严禁 `SELECT compressed_graph_blob`（避免列表接口内存膨胀），仅在 `GetByName` / `GetBlob` 时读取二进制列；未落盘本地 YAML 时 `snapshots.file_path` 写入空串 `""`（遵守 `000001_init` `NOT NULL` 约束）。
 
 ## 5. 行为语义
 
-- **快照创建与导出**：调用 `gdb.GetFullGraph(ctx, "default")` 获取完整节点与边，序列化为 Gzip 写入 `snapshots.compressed_graph_blob`（若配置保留 YAML 目录则同步落盘 YAML 归档）；
+- **快照创建与双源归档（`Create` 与 `CreateFromData` 统一）**：调用 `gdb.GetFullGraph(ctx, "default")`（或使用 `CreateFromData` 传入模型），统一序列化为 **Gzip 压缩的 JSON (`assembler.GraphModel`)** 并计算 SHA256 写入 `snapshots.graph_hash` 与 `snapshots.compressed_graph_blob`（若配置保留 YAML 目录则同步落盘 YAML 归档）；
+- **快照懒加载与描述更新**：`EnsureLoaded` 优先从 PG `compressed_graph_blob` 解压恢复逻辑 DB，若为空再回退至 `importFromYAML(filePath)`；`UpdateDescription` 当本地 YAML 文件不存在时不报错，仅更新 PG 元数据与内存缓存；
 - **快照对比 (`Diff`)**：优先直接调用 `gdb.DiffDBs(ctx, snapA, snapB)`，并将 `AddedNodes`/`RemovedNodes`/`ChangedNodes`/`AddedRels`/`RemovedRels`/`ChangedRels` 1:1 映射回 `snapshot.SnapshotDiff`，消除旧版 6 条嵌套 `NOT EXISTS` Cypher，性能提升 50 倍以上；
-- **Batfish Layer1 拓扑导出**：遍历内存图中的 `Link`、`ENDPOINT` 与兜底 `CONNECTS_TO` 关系，生成的 `batfish_*.zip` 中 `layer1_topology.json` 与 `node.json` 内容与旧 Neo4j 版完全一致（逐字节/语义等价）。
+- **Batfish Layer1 拓扑导出**：调用 `ListNodes(ctx, db, "Device", 0, 0)`（全量不截断）与 `GetFullGraph`，严格保持既有 3 级回退优先级：`Link` 自身属性 (`source_node`/`src_device` 等) → `Link -[ENDPOINT]-> Interface`（恰好 2 端点）→ `Device -[CONNECTS_TO]-> Device`（含 `local_interface`/`remote_interface` 属性），确保生成的 `batfish_*.zip` 中 `layer1_topology.json` 与 `node.json` 与旧 Neo4j 版完全等价。
 
 ## 6. 任务清单（TDD 粒度）
 
@@ -56,7 +58,8 @@
 
 ## 7. 文档同步
 
-- [ ] `spec/README.md`：`V1-2B` 勾选 `[x]`
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新快照 Gzip Blob 持久化说明
+- [ ] `changelog/v5/spec/README.md`：`V1-2B` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -67,7 +70,7 @@
 
 ## 9. 验收门
 
-- [ ] `grep -rn "MATCH (" internal/snapshot/ internal/api/handlers/batfish_*.go` 输出为空（0 处 Cypher）
+- [ ] `grep -rnE 'MATCH[[:space:]]|\.graph\.Query\(|gdb\.Query\(' internal/snapshot/ internal/api/handlers/batfish_*.go --exclude='*_test.go'` 输出为空（0 处 Cypher）
 - [ ] `go build ./... && go test -race ./internal/snapshot/... ./internal/api/handlers/...` 全绿
 - [ ] 覆盖率不低于重构前基线
 

@@ -2,10 +2,10 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：14（预估工时：`1.5 人天`）
-- **对应 PR**：`V2-1B`（见 `spec/README.md` §2.2）
+- **对应 PR**：`V2-1B`（见 `changelog/v5/spec/README.md` §2.2）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §2；`P2_PRD` §3.3 & §5
 - **前置依赖**：`P2_spec_13_incident_handler_routing_rules`（`V2-1A`）
-- **下游消费者**：`P2_spec_15`（IM 通知处理器与分发审计看板）
+- **下游消费者**：`P2_spec_15`（IM 通知处理器与分发审计看板）、`P2_spec_20`（自监控 DLQ/积压统计）
 
 ## 1. 背景与范围
 
@@ -22,7 +22,7 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
 | 1 | 告警分发 Outbox 与死信队列表 PG17 迁移脚本 | `internal/repository/migrations/000027_incident_dispatch_outbox.{up,down}.sql` | 新增 |
-| 2 | `OutboxRepository` 接口与 PG17 实现（`FOR UPDATE SKIP LOCKED`） | `internal/repository/incident_outbox_repo.go` | 新增 |
+| 2 | `IncidentOutboxRepository` 接口与 PG17 实现（`FOR UPDATE SKIP LOCKED`） | `internal/repository/incident_outbox_repo.go` | 新增 |
 | 3 | Outbox 后台调度 Worker 与单处理器熔断器 | `internal/alert/outbox_worker.go` | 新增 |
 | 4 | `IncidentDispatcher` 接入 Outbox 模式（可配置同步内存模式用于纯单测） | `internal/alert/handler.go` | 修改 |
 | 5 | DLQ 死信队列查询、人工单条/批量重放 API Handler 与错误码 `MM=08` | `internal/api/handlers/incident_outbox.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
@@ -66,6 +66,17 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
   - `MarkRetryOrDLQ(ctx context.Context, id int64, errMsg string, nextRetryAt *time.Time, toDLQ bool, latencyMs int) error`
   - `ListRecords(ctx context.Context, filter OutboxFilter) ([]OutboxRecord, int, error)`
   - `ReplayDLQ(ctx context.Context, ids []int64) (int64, error)`
+  - `PurgeSucceededBefore(ctx context.Context, cutoff time.Time) (int64, error)`（供每日 30 天保洁调用）
+  - `CountByStatus(ctx context.Context) (map[string]int64, error)`（轻量聚合计数，供 `spec_20` 自监控 2s SLA 复用）
+- **定点执行与不可重试错误契约（防偏移骨架）**：
+
+```go
+// internal/alert/handler.go — 供 OutboxWorker 按 handler_uid 定点执行
+var ErrNonRetryable = errors.New("non-retryable handler error") // 400/401/403 经 fmt.Errorf("%w: ...", ErrNonRetryable) 包装，Worker 用 errors.Is 直接转 DLQ
+func (d *IncidentDispatcher) ExecuteByUID(ctx context.Context, handlerUID string, evt IncidentEvent) error
+// 若 handlerUID 已被删除或禁用：返回包装 ErrNonRetryable 的明确错误，Worker 立即转 DEAD_LETTER 避免无意义重试 5 次。
+// 优雅停机红线（cmd/server/main.go）：须在 pgPool.Close() 之前执行 outboxWorker.Stop(shutdownCtx)。
+```
 - `alert.NewOutboxWorker(store OutboxStore, dispatcher *IncidentDispatcher, cfg OutboxWorkerConfig) *OutboxWorker`
   - `Start(ctx context.Context)` / `Stop(ctx context.Context) error`
 
@@ -75,12 +86,27 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 - `POST /api/v1/alerts/handlers/dlq/replay-batch`：批量重放死信（接收 `{"ids":[...]}`，单次上限 100 条）
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`）：
-  - `400083`：重放 ID 列表为空或超过单批 100 条上限
-  - `404083`：指定死信记录不存在或当前不处于 `DEAD_LETTER` 状态
+- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`），冻结 Go 常量名：
+  - `400083` (`CodeOutboxReplayBadRequest`)：重放 ID 列表为空或超过单批 100 条上限
+  - `404083` (`CodeOutboxRecordNotFound`)：指定死信记录不存在或当前不处于 `DEAD_LETTER` 状态
 
 ### 4.4 SQL 契约
-- 任务抢占使用 PG17 原生原子 CTE：`WITH cte AS (SELECT id FROM incident_dispatch_outbox WHERE (status IN ('PENDING','RETRY_WAIT') AND next_retry_at <= NOW()) OR (status = 'PROCESSING' AND locked_at < NOW() - $1::interval) ORDER BY next_retry_at ASC LIMIT $2 FOR UPDATE SKIP LOCKED) UPDATE incident_dispatch_outbox o SET status='PROCESSING', locked_by=$3, locked_at=NOW() FROM cte WHERE o.id = cte.id RETURNING ...`（天然支持多实例并发无重复消费，并自动回收宕机 Worker 遗留僵尸锁）。
+- `EnqueueBatch` 使用 `INSERT INTO incident_dispatch_outbox (...) VALUES (...) ON CONFLICT (event_id, handler_uid) DO NOTHING` 保证严格幂等入队；
+- 任务抢占使用 PG17 原生原子 CTE（使用 `make_interval(secs => $1)` 传入 `staleLockTimeout.Seconds()`，避免 `pgx/v5` 直接绑定 `time.Duration` 到 `$1::interval` 的类型坑）：
+```sql
+WITH cte AS (
+    SELECT id FROM incident_dispatch_outbox
+    WHERE (status IN ('PENDING','RETRY_WAIT') AND next_retry_at <= NOW())
+       OR (status = 'PROCESSING' AND locked_at < NOW() - make_interval(secs => $1))
+    ORDER BY next_retry_at ASC
+    LIMIT $2
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE incident_dispatch_outbox o
+SET status = 'PROCESSING', locked_by = $3, locked_at = NOW(), updated_at = NOW()
+FROM cte WHERE o.id = cte.id
+RETURNING o.*;
+```
 
 ## 5. 行为语义
 
@@ -99,9 +125,9 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 PG17 Outbox 可靠投递与 DLQ 运维说明
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 PG17 Outbox 可靠投递与 DLQ 运维说明
 - [ ] Swagger 注解（`@Router /api/v1/alerts/handlers/dlq`）更新
-- [ ] `spec/README.md`：`V2-1B` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V2-1B` 勾选 `[x]`
 
 ## 8. 测试清单
 

@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：18（预估工时：`1.0 人天`）
-- **对应 PR**：`V3-1C`（见 `spec/README.md` §2.3）
+- **对应 PR**：`V3-1C`（见 `changelog/v5/spec/README.md` §2.3）
 - **上位契约**：`设计文档/网络运维基础平台/00_P2_基于NetworkDigitalTwinPlatform演进总体技术架构设计.md` §4；`P2_PRD` §3.5 & §5
-- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（`V1-1B`）
+- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（`V1-1B`）、`P2_spec_05_graphdb_typed_interface_and_pg_store`（强类型 `GraphDB`）、`P2_spec_08_alert_flapping_and_maintenance_window`（`alert.RawAlert.Status` 与维护窗静默）、`P2_spec_09_incident_handler_interface_and_p4_webhook`（`IncidentHandler`）
 - **下游消费者**：P3 `VeriTwin` 离线基线配置拉取、P4 变更溯源排障
 
 ## 1. 背景与范围
@@ -22,7 +22,7 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 双源配置采集器（Controller 优先 + `internal/bastion` 完整配置直拉模式）与降噪归一化器 | `internal/service/config_backup_service.go` + `internal/bastion/gateway.go` + `internal/bastion/whitelist.go` | 新增/修改 |
+| 1 | 双源配置采集器（Controller 优先 + `internal/bastion` 完整配置直拉模式）、降噪归一化器与 `SyncService.syncDeviceConfigsAsync` 哈希算法统一 | `internal/service/config_backup_service.go` + `internal/service/sync_service.go` + `internal/bastion/gateway.go` + `internal/bastion/whitelist.go` | 新增/修改 |
 | 2 | 定时全网配置备份调度器 + 配置漂移 Diff 检测与告警注入 | `internal/service/config_backup_scheduler.go` | 新增 |
 | 3 | 配置变更触发 Webhook（对接 Syslog 转发）、手动备份触发 API 与错误码 `MM=06` | `internal/api/handlers/config_backup.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
 | 4 | 配置文件增加 `config_backup` 定时与漂移告警配置项 | `configs/config.yaml` + `internal/config/config.go` | 修改 |
@@ -35,22 +35,23 @@
 
 ### 4.1 导出符号（Go 接口与核心方法签名）
 - `service.ConfigBackupConfig`：`Enabled bool`、`IntervalMinutes int`（默认 `360` 即每 6 小时）、`MaxConcurrency int`（默认 `10`）、`EmitDriftAlert bool`（默认 `true`）、`DriftAlertSeverity alert.Severity`（默认 `alert.SeverityWarning` 即 `"warning"`）
-- `bastion.ExecRequest` 扩展**仅限 Go 进程内部调用的完整输出选项**：`BypassExcerptTruncation bool`、`OverrideExecTimeout time.Duration`、`MaxReadBytes int`（严禁通过 JSON 反序列化暴露给 HTTP/MCP，确保 `display current-configuration` 拉取 `30KB~200KB` 完整配置不被 `spec_02` 的 `8KB` AI Token 截断规则截成半截配置；超时放宽至 `30s`、读取上限放宽至 `2MB`）
+- `bastion.ExecRequest` 扩展**仅限 Go 进程内部调用的完整输出选项（必须标注 `json:"-"` 彻底禁止 HTTP/MCP 反序列化注入）**：`BypassExcerptTruncation bool` (`json:"-"`)、`OverrideExecTimeout time.Duration` (`json:"-"`)、`MaxReadBytes int` (`json:"-"`)，确保 `display current-configuration` 拉取 `30KB~200KB` 完整配置不被 `spec_02` 的 `8KB` AI Token 截断规则截断；超时放宽至 `30s`、读取上限放宽至 `2MB`；
 - `service.readonlyCLIExecutor` 本地薄接口：`ExecReadonlyCLI(ctx context.Context, req bastion.ExecRequest) (*bastion.ExecResponse, error)`（由 `*bastion.Gateway` 隐式满足）
-- `service.NewConfigBackupService(cfgRepo repository.DeviceConfigRepository, bastionExec readonlyCLIExecutor, registry *connector.ConnectorRegistry, gdb graph.GraphDB, alertSvc *AlertService, cfg ConfigBackupConfig) *ConfigBackupService`
-  - `BackupDevice(ctx context.Context, deviceURI, triggerReason string) (*ConfigBackupResult, error)`（返回 `Changed bool`、`OldHash`、`NewHash`、`DiffLinesAdded`、`DiffLinesRemoved`、`DiffPreview string`）
+- `service.AlertIngester` 本地薄接口：`IngestAlerts(ctx context.Context, alerts []alert.RawAlert) ([]*alert.Incident, error)`（由 `*AlertService` 隐式满足，遵循 Interface-First 规范）
+- `service.NewConfigBackupService(cfgRepo repository.DeviceConfigRepository, bastionExec readonlyCLIExecutor, registry *connector.ConnectorRegistry, gdb graph.GraphDB, ingester AlertIngester, cfg ConfigBackupConfig) *ConfigBackupService`
+  - `BackupDevice(ctx context.Context, deviceURI, triggerReason string) (*ConfigBackupResult, error)`（内部基于既有 `github.com/pmezard/go-difflib/difflib` 生成 Unified Diff 摘要，返回 `Changed bool`、`OldHash`、`NewHash`、`DiffLinesAdded`、`DiffLinesRemoved`、`DiffPreview string`；若入参为 `management_ip` 则先查 `GraphDB.ListNodes(ctx, "default", "Device", 0, 0)` 反查出 `deviceURI` 与控制器 `peName`）
   - `BackupAll(ctx context.Context, triggerReason string) (*BatchBackupSummary, error)`
-- `service.NormalizeConfigForHash(rawConfig string) string`（剔除设备动态时间戳头如 `!Last configuration was updated at ...`、页码提示与尾部空白，避免无实际变更的假漂移）
+- `service.NormalizeConfigForHash(rawConfig string) string`（剔除设备动态时间戳头如 `!Last configuration was updated at ...`、页码提示与尾部空白；**哈希一致性红线**：同步改造 `SyncService.syncDeviceConfigsAsync` 使用同一 `NormalizeConfigForHash` 算哈希，且比对存量旧记录时若 `latest.Content != ""` 也对 `latest.Content` 归一化后比对，彻底杜绝全量同步与配置备份交替运行产生 100% 假漂移告警）。
 
 ### 4.2 路由契约与 MCP 工具契约
-- `POST /api/v1/configs/backup/trigger`：手工触发全网或指定设备列表（`{"device_uris":[...]}`）立即执行配置备份与漂移比对
-- `POST /api/v1/configs/change-event`：接收来自外部 Syslog Collector（如 Vector/FluentBit 过滤 `CFGMAN_CFGCHANGED`）或未来控制器的配置变更通知，按设备做 30s 防抖合并后异步触发单机增量备份
+- `POST /api/v1/configs/backup/trigger`：手工触发全网或指定设备列表（`{"device_uris":[...]}`）立即执行配置备份与漂移比对（外部 SSH/控制器 5xx 返回前必须调用 `c.Set("skip_global_cb", true)` 防击穿全局熔断器）
+- `POST /api/v1/configs/change-event`：接收来自外部 Syslog Collector（如 Vector/FluentBit 过滤 `CFGMAN_CFGCHANGED`，经 `X-API-Key` 通过既有 `middleware.Auth` 认证）或未来控制器的配置变更通知，按设备做 30s 防抖合并后异步触发单机增量备份
 - `GET /api/v1/configs/backup/status`：返回最近一次全网备份任务统计（成功数、失败数、发生配置变更的设备清单与耗时）
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=06` 资产/配置域）：
-  - `400066`：变更事件缺少 `device_uri`/`management_ip` 或目标设备不在资产库中
-  - `409066`：全网备份任务正在执行中（防止并发重复触发压垮设备控制面）
+- 沿用 `internal/api/response` 6 位错误码（`MM=06` 资产/配置域），冻结 Go 常量名：
+  - `400066` (`CodeConfigBackupBadRequest`)：变更事件缺少 `device_uri`/`management_ip` 或目标设备不在资产库中
+  - `409066` (`CodeConfigBackupRunning`)：全网备份任务正在执行中（防止并发重复触发压垮设备控制面）
 
 ### 4.4 SQL 契约
 - 复用 `repository.DeviceConfigRepository.GetLatestConfig` 与 `SaveConfig`；仅当归一化哈希与 `latest.ConfigHash` 不一致（或设备尚无历史基线）时才调用 `SaveConfig` 写入新历史记录，彻底防止历史表被无变更定时任务刷爆。
@@ -73,9 +74,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新配置自动备份调度器与 Syslog 变更事件接入指南
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新配置自动备份调度器与 Syslog 变更事件接入指南
 - [ ] Swagger 注解更新
-- [ ] `spec/README.md`：`V3-1C` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V3-1C` 勾选 `[x]`
 
 ## 8. 测试清单
 

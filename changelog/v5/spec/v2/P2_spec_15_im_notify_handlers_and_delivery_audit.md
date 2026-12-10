@@ -2,7 +2,7 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：15（预估工时：`1.0 人天`）
-- **对应 PR**：`V2-1C`（见 `spec/README.md` §2.2）
+- **对应 PR**：`V2-1C`（见 `changelog/v5/spec/README.md` §2.2）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §2；`P2_PRD` §3.3 & §5
 - **前置依赖**：`P2_spec_14_handler_retry_outbox_and_dlq`（`V2-1B`）
 - **下游消费者**：无（V2 告警治理闭环收官篇）
@@ -22,7 +22,7 @@
 | 1 | 飞书/钉钉/企微三合一 `IMNotifyHandler` 与富文本卡片模板渲染器 | `internal/alert/handler_im_notify.go` | 新增 |
 | 2 | `HandlerFactory` 注册 `im_notify` 类型 | `internal/alert/router.go` | 修改 |
 | 3 | 分发审计日志查询、成功率/耗时统计接口与错误码 `MM=08` | `internal/api/handlers/incident_outbox.go` + `internal/repository/incident_outbox_repo.go` + `internal/api/response/response.go` + `internal/api/server.go` | 修改 |
-| 4 | 前端投递审计列表、统计指标卡与 DLQ 一键重放面板 | `web/src/pages/AlertHandlers.tsx` | 修改 |
+| 4 | 前端投递审计列表、统计指标卡、API 客户端与 DLQ 一键重放面板 | `web/src/pages/AlertHandlers.tsx` + `web/src/api/alertHandlers.ts` | 修改 |
 
 ## 3. 数据库设计
 
@@ -34,20 +34,32 @@
 - `alert.IMProviderType` 枚举：`IMProviderFeishu = "feishu"`、`IMProviderDingTalk = "dingtalk"`、`IMProviderWeCom = "wecom"`
 - `alert.IMNotifyConfig`：`Provider IMProviderType`、`WebhookURL string`、`SignSecret string`（可选，飞书/钉钉加签密钥）、`AtMobiles []string`、`PortalBaseURL string`（用于生成一键跳转拓扑/排障详情的深链接）、`TimeoutSeconds int`
 - `alert.NewIMNotifyHandler(uid, name string, cfg IMNotifyConfig) (*IMNotifyHandler, error)`（实现 `IncidentHandler`）
-- `repository.IncidentOutboxRepository` 新增审计统计方法：
-  - `GetHandlerStats(ctx context.Context, since time.Time) ([]HandlerDeliveryStats, error)`（返回各 `handler_uid` 的 `total`、`succeeded`、`dead_letter`、`retry_wait`、`success_rate_pct`、`avg_latency_ms`、`p95_latency_ms`）
+- `alert.HandlerDeliveryStats` 模型定义在 `internal/alert`（延续 `spec_14` 零循环依赖原则），`repository.IncidentOutboxRepository` 新增审计统计方法：
+  - `GetHandlerStats(ctx context.Context, since time.Time) ([]alert.HandlerDeliveryStats, error)`（返回各 `handler_uid` 的 `total`、`succeeded`、`dead_letter`、`retry_wait`、`success_rate_pct`、`avg_latency_ms`、`p95_latency_ms`）
 
 ### 4.2 路由契约与 MCP 工具契约
 - `GET /api/v1/alerts/handlers/deliveries`：分页查询分发审计流水（支持 `?incident_id=`、`?handler_uid=`、`?status=`、`?start_time=`、`?end_time=`）
 - `GET /api/v1/alerts/handlers/stats?range=24h`：查询各告警处理器在 `1h | 24h | 7d` 内的成功率、死信数、平均与 P95 投递耗时
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`）：
-  - `400084`：`IMProviderType` 不在 `feishu | dingtalk | wecom` 内、`WebhookURL` 非法或 `stats` 时间范围参数非法
-- IM 平台返回 HTTP 200 但 JSON 业务错误码非 0（如飞书 `code != 0`、钉钉/企微 `errcode != 0`）时，必须精准解析错误码并返回非 nil `error`，从而驱动 Outbox 重试或进入 DLQ（严禁误判成功）。
+- 沿用 `internal/api/response` 6 位错误码（`MM=08 AlertHandler`），冻结 Go 常量名与边界（`400084` 专用于 IM 平台参数及统计范围校验，通用处理器 CRUD 仍走 `spec_13` 的 `400082`）：
+  - `400084` (`CodeIMNotifyBadRequest`)：`IMProviderType` 不在 `feishu | dingtalk | wecom` 内、IM `WebhookURL` 非法或 `stats` 时间范围参数非法
+- IM 平台返回 HTTP 200 但 JSON 业务错误码非 0（如飞书 `code != 0`、钉钉/企微 `errcode != 0`）时，必须精准解析错误码并返回非 nil `error`（其中凭证/签名无效类永久错误包装 `alert.ErrNonRetryable` 直接进 DLQ，限流/临时错误返回普通 error 驱动 Outbox 重试，严禁误判成功）。
 
-### 4.4 SQL 契约
-- `GetHandlerStats` 使用 PG17 单条聚合 SQL：`SELECT handler_uid, handler_type, COUNT(*), COUNT(*) FILTER (WHERE status='SUCCEEDED'), COUNT(*) FILTER (WHERE status='DEAD_LETTER'), ROUND(AVG(latency_ms))::int, PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)::int FROM incident_dispatch_outbox WHERE created_at >= $1 GROUP BY handler_uid, handler_type`。
+### 4.4 SQL 契约（修正补齐 `retry_wait` 与 `COALESCE` 防空表 `NULL` 扫描错误）
+```sql
+SELECT handler_uid,
+       handler_type,
+       COUNT(*) AS total,
+       COUNT(*) FILTER (WHERE status = 'SUCCEEDED')   AS succeeded,
+       COUNT(*) FILTER (WHERE status = 'RETRY_WAIT')  AS retry_wait,
+       COUNT(*) FILTER (WHERE status = 'DEAD_LETTER') AS dead_letter,
+       COALESCE(ROUND(AVG(latency_ms)), 0)::int AS avg_latency_ms,
+       COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)), 0)::int AS p95_latency_ms
+FROM incident_dispatch_outbox
+WHERE created_at >= $1
+GROUP BY handler_uid, handler_type;
+```
 
 ## 5. 行为语义
 
@@ -56,11 +68,11 @@
   2. 故障标题、主设备/接口 `PrimaryURI`、聚合原始告警数、是否处于震荡态（`flapping`）；
   3. 来自 `TopoEnrich` 的受影响对端设备、受影响 VPN 及客户业务摘要（无数据则自动隐藏该区块）；
   4. 跳转 P2 拓扑定位与排障详情页的点击按钮（当配置 `PortalBaseURL` 时）；
-- **平台原生签名规范**：
-  - 飞书：当 `SignSecret != ""` 时按官方规范计算 `Base64(HMAC-SHA256(key = timestamp + "\n" + secret, data = ""))` 并附带 `timestamp` 与 `sign` 字段；
-  - 钉钉：当 `SignSecret != ""` 时按官方规范计算 `URLEncode(Base64(HMAC-SHA256(secret, timestampMs + "\n" + secret)))` 并追加至 URL Query；
-  - 企业微信：按官方 Markdown 消息体结构发送；
-- **脱敏与长度保护**：单条消息文本上限 `4000` 字节，超长自动安全截断并追加 `...(详情见平台)`，防止被 IM 接口拒收。
+- **平台原生签名与 `@` 提醒规范**：
+  - 飞书：当 `SignSecret != ""` 时用 Unix **秒**字符串计算 `Base64(HMAC-SHA256(key = timestampSec + "\n" + secret, data = ""))` 并附带 `timestamp` 与 `sign` 字段；
+  - 钉钉：当 `SignSecret != ""` 时用 Unix **毫秒**（`time.Now().UnixMilli()`）计算 `URLEncode(Base64(HMAC-SHA256(secret, timestampMs + "\n" + secret)))` 并追加至 URL Query；
+  - 企业微信：按官方 Markdown 消息体结构发送（注：企微 `markdown` 消息体不支持 `mentioned_mobile_list`，当配置 `AtMobiles` 时以 `<@userid>` 或文本尾注手机号方式提示，不报错）；
+- **脱敏与 UTF-8 安全截断保护**：单条消息文本上限 `4000` 字节，截断时必须按合法 UTF-8 Rune 边界截断（严禁直接 `s[:4000]` 切碎中文多字节字符导致 JSON 解析拒收）并追加 `...(详情见平台)`。
 
 ## 6. 任务清单（TDD 粒度）
 
@@ -72,9 +84,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 V2 告警治理全能力清单（动态路由 + Outbox/DLQ + 三大 IM 通知 + 投递审计）
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 V2 告警治理全能力清单（动态路由 + Outbox/DLQ + 三大 IM 通知 + 投递审计）
 - [ ] Swagger 注解更新
-- [ ] `spec/README.md`：`V2-1C` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V2-1C` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -89,7 +101,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 响应信封与 `400084` 错误码严格遵循 `internal/api/response`

@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：19（预估工时：`1.5 人天`）
-- **对应 PR**：`V3-1D`（见 `spec/README.md` §2.3）
+- **对应 PR**：`V3-1D`（见 `changelog/v5/spec/README.md` §2.3）
 - **上位契约**：`设计文档/网络运维基础平台/00_P2_基于NetworkDigitalTwinPlatform演进总体技术架构设计.md` §4；`P2_PRD` §3.5 & §5
-- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（`V1-1B`）、`P2_spec_16_manual_cmdb_device_and_batch_import`（`V3-1A`）、`P2_spec_17_topo_json_import_and_manual_canvas`（`V3-1B`）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（`pkg/crypto`）、`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（`V1-1B`）、`P2_spec_03_huawei_vrpv8_cli_json_parser`（复用 `display bgp/isis peer` 解析）、`P2_spec_16_manual_cmdb_device_and_batch_import`（`V3-1A`）、`P2_spec_17_topo_json_import_and_manual_canvas`（`V3-1B`）
 - **下游消费者**：`P2_spec_20`（主动采集阈值监控与平台自监控）
 
 ## 1. 背景与范围
@@ -23,12 +23,13 @@
 |---|---|---|---|
 | 1 | `SSHLLDPConnector` 实现（华为 VRPv8 LLDP/接口/路由发现） | `internal/connector/ssh_lldp/connector.go` + `parser.go` | 新增 |
 | 2 | `SNMPConnector` 实现（SNMPv2c/v3 MIB-II + LLDP-MIB 采集） | `internal/connector/snmp/connector.go` + `mib_parser.go` | 新增 |
-| 3 | `ConnectorFactory` 注册 `"ssh_lldp"` 与 `"snmp"` Builder | `cmd/server/main.go` + `internal/connector/config.go` | 修改 |
-| 4 | 华为 VRPv8 & Cisco/标准 LLDP-MIB 真实回显样例单元测试 | `internal/connector/ssh_lldp/connector_test.go` + `internal/connector/snmp/connector_test.go` | 新增 |
+| 3 | `ConnectorFactory` 注册 `"ssh_lldp"`/`"snmp"` Builder（调整 `main.go` 装配顺序至 `bastionRepo`/`manualRepo`/`Gateway` 就绪之后） + 补齐连接器创建/删除与密钥加解密脱敏 API（含 `TestConnector` `skip_global_cb`） | `cmd/server/main.go` + `internal/connector/config.go` + `internal/service/connector_service.go` + `internal/api/handlers/connector.go` + `internal/api/server.go` | 修改 |
+| 4 | 前端系统设置页连接器管理新增“创建连接器”弹窗（支持 `ssh_lldp`/`snmp`/`controller`/`mock` 类型模板与脱敏展示） | `web/src/pages/Settings.tsx` + `web/src/api/connectors.ts` | 修改 |
+| 5 | 华为 VRPv8 & Cisco/标准 LLDP-MIB 真实回显样例单元测试 | `internal/connector/ssh_lldp/connector_test.go` + `internal/connector/snmp/connector_test.go` | 新增 |
 
 ## 3. 数据库设计
 
-本篇无新增或修改数据表（连接器配置直接复用既有 PG17 `connector_configs` 表与 `ConnectorConfigRepository`，设备种子列表来自 `manual_cmdb_devices` 或连接器 `config.seed_devices`；SNMPv2c 社区字/SNMPv3 认证加密密钥使用 `spec_01` 的 `bastion.EncryptSecret` 加密后存入 `connector_configs.config` 密文字段或扩展 `ssh_credentials.auth_type` 枚举支持 `SNMP_V2C`/`SNMP_V3`）。
+本篇无新增或修改数据表，**已拍板（选项 1）**：连接器配置直接复用既有 PG17 `connector_configs` 表与 `ConnectorConfigRepository`，设备种子列表来自 `manual_cmdb_devices` 或连接器 `config.seed_devices`；SNMPv2c `community` 与 SNMPv3 `auth_passphrase`/`priv_passphrase` 统一经 `pkg/crypto.EncryptAESGCM(aesKey, ...)` 加密后以 `encrypted_community` / `encrypted_auth_passphrase` / `encrypted_priv_passphrase` 字段存入 `connector_configs.config` JSONB，同时在 `handlers/connector.go` 的 `GET /api/v1/connectors` 出口统一剥离全部密文字段并仅返回 `has_secret: true`（更新时未传新密钥自动保留原密文，不触碰 `ssh_credentials` 表）。
 
 ## 4. 冻结契约
 
@@ -36,13 +37,19 @@
 - 两者严格实现 `internal/connector/interface.go` 中的 `connector.Connector`（`Metadata()`、`Collect(ctx, entityType)`、`Stream(ctx, entityType)`、`Ping(ctx)`）：
   - `ssh_lldp.ReadonlyCLIExecutor` 本地薄接口（由 `*bastion.Gateway` 隐式满足）及 `ssh_lldp.NewBuilder(executor ReadonlyCLIExecutor, manualRepo repository.ManualCMDBRepository) connector.ConnectorBuilder`
     - 注册类型名：`"ssh_lldp"`，支持 `EntityTypes: ["Device", "Interface", "Link", "ISIS", "BGP"]`
-  - `snmp.NewBuilder(bastionRepo repository.BastionRepository, aesKey []byte, manualRepo repository.ManualCMDBRepository) connector.ConnectorBuilder`
-    - 注册类型名：`"snmp"`，支持 `EntityTypes: ["Device", "Interface", "Link"]`
-- `ssh_lldp.ParseHuaweiLLDPNeighborBrief(deviceName, rawOutput string) []LLDPNeighbor`
+  - `snmp.SNMPClient` 薄接口（用于 `gosnmp` 适配与纯内存单测 Mock）：`Connect() error`、`Close() error`、`Get(oids []string) (*gosnmp.SnmpPacket, error)`、`BulkWalkAll(rootOid string) ([]gosnmp.SnmpPDU, error)`
+  - `snmp.NewBuilder(aesKey []byte, manualRepo repository.ManualCMDBRepository) connector.ConnectorBuilder`（使用 `pkg/crypto.DecryptAESGCM` 解密 `connector_configs.config` 中的 SNMP 凭据，注册类型名：`"snmp"`，支持 `EntityTypes: ["Device", "Interface", "Link"]`）
+- `ssh_lldp.ParseHuaweiLLDPNeighborBrief(deviceName, rawOutput string) []LLDPNeighbor`（`display bgp peer` 与 `display isis peer` 直接复用 `spec_03` 的 `internal/bastion/parser`）
 - `snmp.BuildLinkResourcesFromLLDP(localDevice string, ifMap map[int]string, neighbors []SNMPLLDPNeighbor) []connector.Resource`
+- **前端 Cytoscape 边渲染 & `main.go` 装配顺序防偏约束**：
+  - `SSHLLDPConnector` 与 `SNMPConnector` 产出的每条 `Link` 资源 `Properties` 必须同时包含 `source_node`、`source_tp`、`dest_node`、`dest_tp` 与 `endpoints: ["iface:...", "iface:..."]`（对齐 `controller/transform.go:216-243` 与 `TopologyGraph.tsx:340-343`，否则前端画布连线不可见）；
+  - `cmd/server/main.go` 必须将 `bastionRepo`、`manualRepo` 与 `bastion.Gateway` 初始化**前移至 `factory.RegisterBuilder` 与 `connRepo.List()` 循环之前**，确保数据库已存的 `ssh_lldp`/`snmp` 连接器启动即可构造成功。
 
 ### 4.2 路由契约与 MCP 工具契约
-- 复用既有连接器管理 API（`GET /api/v1/connectors`、`POST /api/v1/connectors/:name/test`、`POST /api/v1/sync`）与 MCP 工具 `sync_data`，前端连接器配置页下拉框新增 `ssh_lldp` 与 `snmp` 两种类型模板，零新增破坏性接口。
+- 在既有 `GET /api/v1/connectors`、`PUT /api/v1/connectors/:name`、`PATCH /api/v1/connectors/:name/status`、`POST /api/v1/connectors/:name/test`（`TestConnector` 失败返 5xx 前须补齐 `c.Set("skip_global_cb", true)`）基础上，**补齐**：
+  - `POST /api/v1/connectors`：新增连接器配置（支持 `ssh_lldp`/`snmp`/`controller`/`mock`，写入前加密敏感字段，响应仅返回 `has_secret: true`）
+  - `DELETE /api/v1/connectors/:name`：删除非内置连接器配置并从 `ConnectorRegistry` 反注册
+- 前端 `web/src/pages/Settings.tsx` 补齐“新增连接器”弹窗与 `ssh_lldp`/`snmp` 类型表单模板；复用既有 `POST /api/v1/sync` 与 MCP `sync_data`。
 
 ### 4.3 错误语义
 - 单台目标设备 SSH/SNMP 超时或认证失败时，**严禁中止整批 `Collect` 同步**，仅记录带设备标识的 `slog.Warn` 并在单次同步元数据中累计失败数，保证其余可达设备拓扑完整产出；
@@ -70,8 +77,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新无控制器部署指南与 `ssh_lldp`/`snmp` 连接器配置示例
-- [ ] `spec/README.md`：`V3-1D` 勾选 `[x]`
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新无控制器部署指南与 `ssh_lldp`/`snmp` 连接器配置示例
+- [ ] Swagger 注解更新（新增 `POST/DELETE /api/v1/connectors`）
+- [ ] `changelog/v5/spec/README.md`：`V3-1D` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -85,7 +93,8 @@
 
 ## 9. 验收门
 
-- [ ] `go build ./... && go test -race ./internal/connector/... ./internal/service/...` 全绿
+- [ ] `go build ./... && go test -race ./internal/connector/... ./internal/service/... ./internal/api/handlers/...` 全绿
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 验证在无 SDN 控制器环境下可独立完成资产发现 → 图构建 → 拓扑展示 → 爆炸半径评估闭环

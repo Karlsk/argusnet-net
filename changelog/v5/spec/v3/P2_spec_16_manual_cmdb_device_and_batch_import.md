@@ -2,9 +2,9 @@
 
 - **状态**：`冻结待实施`
 - **篇号顺序**：16（预估工时：`1.5 人天`）
-- **对应 PR**：`V3-1A`（见 `spec/README.md` §2.3）
+- **对应 PR**：`V3-1A`（见 `changelog/v5/spec/README.md` §2.3）
 - **上位契约**：`设计文档/网络运维基础平台/00_P2_基于NetworkDigitalTwinPlatform演进总体技术架构设计.md` §4；`P2_PRD` §3.5 & §5
-- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（`V1-1A`）、`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（`V1-1A`）、`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_14_handler_retry_outbox_and_dlq`（迁移号承接 `000027`）
 - **下游消费者**：`P2_spec_19`（无控制器 SSH LLDP/SNMP 发现连接器）
 
 ## 1. 背景与范围
@@ -19,11 +19,11 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 手动 CMDB 设备台账 PG17 迁移脚本 | `internal/repository/migrations/000028_manual_cmdb_devices.{up,down}.sql` | 新增 |
+| 1 | 手动 CMDB 设备台账 PG17 迁移脚本 + 扩充 `Device.device_type` 枚举 (`Firewall`/`Switch`) | `internal/repository/migrations/000028_manual_cmdb_devices.{up,down}.sql` + `ontology/device.yaml` | 新增/修改 |
 | 2 | `ManualCMDBRepository` 接口与 PG17 实现 | `internal/repository/manual_cmdb_repo.go` | 新增 |
-| 3 | CSV/JSON 批量导入解析校验器与 `SyncService` 防覆盖合入逻辑 | `internal/service/cmdb_import_service.go` + `internal/service/sync_service.go` | 新增/修改 |
-| 4 | 手动 CMDB 设备 CRUD & 批量导入 Handler 与错误码 `MM=06` | `internal/api/handlers/manual_cmdb.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
-| 5 | 新增前端手动设备资产页、批量导入向导与来源徽章展示 | `web/src/pages/DeviceAssets.tsx` + `web/src/components/DeviceBatchImportModal.tsx` + `web/src/App.tsx` | 新增/修改 |
+| 3 | CSV/JSON 批量导入解析校验器与 `SyncService` 防覆盖合入逻辑（`WithManualCMDBRepository` + Assemble 前按 URI 去重） | `internal/service/cmdb_import_service.go` + `internal/service/sync_service.go` | 新增/修改 |
+| 4 | 手动 CMDB 设备 CRUD & 批量导入 Handler（含 `GraphLock` 写锁与融合视图）与错误码 `MM=06` | `internal/api/handlers/manual_cmdb.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
+| 5 | 新增前端手动设备资产页、API 客户端、批量导入向导与侧边栏导航接入 | `web/src/pages/DeviceAssets.tsx` + `web/src/components/DeviceBatchImportModal.tsx` + `web/src/api/cmdb.ts` + `web/src/App.tsx` + `web/src/components/Layout/AppLayout.tsx` | 新增/修改 |
 
 ## 3. 数据库设计
 
@@ -31,13 +31,13 @@
 - **迁移落位**：`internal/repository/migrations/000028_manual_cmdb_devices.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
-  - `device_uri VARCHAR(128) NOT NULL UNIQUE`（统一格式 `device:<serial_number_or_hostname>`）
+  - `device_uri VARCHAR(128) NOT NULL UNIQUE`（严格对齐 `ontology/device.yaml` `stableKeys: [serial_number]` 与 `spec_01` `device_ext_attrs.device_uid`，统一格式 `device:<serial_number>`）
   - `serial_number VARCHAR(128) NOT NULL UNIQUE`
   - `hostname VARCHAR(128) NOT NULL`
   - `management_ip VARCHAR(64) NOT NULL`
   - `vendor VARCHAR(64) NOT NULL DEFAULT ''`
   - `model VARCHAR(64) NOT NULL DEFAULT ''`
-  - `device_type VARCHAR(32) NOT NULL DEFAULT 'Edge'`（`Core` / `Edge` / `Access` / `Firewall` / `Switch`）
+  - `device_type VARCHAR(32) NOT NULL DEFAULT 'Edge'`（同步扩展 `ontology/device.yaml` `device_type.enum` 为 `[Core, Edge, Access, Firewall, Switch]`，避免 `schema/validator.go` 拒收）
   - `os_version VARCHAR(64) NOT NULL DEFAULT ''`
   - `source_mode VARCHAR(24) NOT NULL DEFAULT 'MANUAL'`（`MANUAL` | `CSV_IMPORT` | `JSON_IMPORT`）
   - `is_manual_locked BOOLEAN NOT NULL DEFAULT TRUE`
@@ -60,20 +60,35 @@
 - `service.CMDBImportService`：
   - `ParseAndValidateCSV(r io.Reader) (*BatchImportPreview, error)`
   - `CommitImport(ctx context.Context, items []ManualCMDBDevice, operator string) (*BatchImportResult, error)`
+- **注入与防重复 URI 融合骨架**：
+  - `SyncService` 沿用既有选项模式：`service.WithManualCMDBRepository(repo repository.ManualCMDBRepository)`；
+  - `HandlerDeps` 注入 `ManualCMDBRepo`、`BastionRepo`、`GraphDB`、`GraphLock`；`POST/PUT/DELETE` 写图必须持 `GraphLock.Lock()` + `defer Unlock()`；`created_by` 经 `currentUsername(c)` 提取；前端路由冻结为 `/cmdb/devices`（挂载于 `AppLayout.tsx`）；
+  - **Assemble 前按 URI 去重融合**（避免 `GraphAssembler` 产出重复 URI 触发 PG17 `23505` 主键冲突）：
+```go
+// internal/service/sync_service.go (Phase 2)
+// normalizedByURI := map[string]*normalizer.NormalizedResource{...} // 来自自动发现 Connector
+// for _, m := range manualDevs {
+//     if existing, ok := normalizedByURI[m.DeviceURI]; ok {
+//         // 双源重叠：保留控制器动态字段(status/version)，按 locked_fields(空且 is_manual_locked=true 时默认 ["management_ip","hostname","vendor","model"]) 覆盖受保护字段
+//     } else {
+//         // 纯手动设备：转 connector.Resource -> s.normalizer.Normalize -> 标 source_mode="MANUAL" 写入 normalizedByURI[m.DeviceURI]
+//     }
+// }
+```
 
 ### 4.2 路由契约与 MCP 工具契约
 - `GET /api/v1/cmdb/devices`：查询手动纳管设备列表（支持与控制器设备融合视图 `?source_mode=ALL|CONTROLLER|MANUAL`）
 - `POST /api/v1/cmdb/devices`：手动新增单台设备并立即 Upsert 至 `PGMemoryGraph`（联动支持同时绑定 `spec_01` 的 `device_ext_attrs` 与 `ssh_credential_id`）
-- `PUT /api/v1/cmdb/devices/:device_uid`：更新手动纳管设备及锁定策略（路径参数统一经 `bastion.NormalizeDeviceUID` 去 `device:` 前缀，避免冒号编码差异）
+- `PUT /api/v1/cmdb/devices/:device_uid`：更新手动纳管设备及锁定策略（路径参数统一经 `utils.NormalizeDeviceUID` 去 `device:` 前缀，避免冒号编码差异）
 - `DELETE /api/v1/cmdb/devices/:device_uid`：删除手动纳管设备（仅允许删除 `source_mode != CONTROLLER` 的资产）
 - `GET /api/v1/cmdb/devices/import-template`：下载标准 CSV 模板
 - `POST /api/v1/cmdb/devices/import`：支持 `multipart/form-data`（CSV）或 `application/json` 批量导入，支持 `?dry_run=true` 仅做校验预览不落库
 
 ### 4.3 错误语义
-- 沿用 `internal/api/response` 6 位错误码（`MM=06/07` 复用资产域 `MM=06`）：
-  - `400065`：CSV/JSON 格式非法、IP 格式不合法或单次导入超出上限（最大 2000 条）
-  - `404065`：指定手动设备不存在
-  - `409065`：与已有设备序列号冲突且未开启 `overwrite=true`
+- 沿用 `internal/api/response` 6 位错误码（`MM=06` 资产域），冻结 Go 常量名：
+  - `400065` (`CodeManualCMDBBadRequest`)：CSV/JSON 格式非法、IP 格式不合法或单次导入超出上限（最大 2000 条）
+  - `404065` (`CodeManualCMDBNotFound`)：指定手动设备不存在
+  - `409065` (`CodeManualCMDBConflict`)：与已有设备序列号冲突且未开启 `overwrite=true`
 
 ### 4.4 SQL 契约
 - 批量导入在单事务内执行 `INSERT INTO manual_cmdb_devices ... ON CONFLICT (device_uri) DO UPDATE`；`dry_run=true` 全程零写入数据库。
@@ -97,9 +112,9 @@
 
 ## 7. 文档同步
 
-- [ ] `CLAUDE.md`：更新 V3 手动 CMDB 资产纳管与同步合并策略文档
+- [ ] `AGENTS.md` & `CLAUDE.md`：更新 V3 手动 CMDB 资产纳管与同步合并策略文档
 - [ ] Swagger 注解（`@Router /api/v1/cmdb/devices`）更新
-- [ ] `spec/README.md`：`V3-1A` 勾选 `[x]`
+- [ ] `changelog/v5/spec/README.md`：`V3-1A` 勾选 `[x]`
 
 ## 8. 测试清单
 
@@ -113,7 +128,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/repository/... ./internal/service/... ./internal/api/handlers/...` 全绿
-- [ ] `cd web && npm run build` 前端构建零报错
+- [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
 - [ ] `000028` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
