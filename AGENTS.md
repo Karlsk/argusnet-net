@@ -1,17 +1,19 @@
-# 项目开发规范
+# 项目开发规范（v2.0.0）
+
+> **版本**：`v2.0.0`（2026-12-10）| **同步对齐**：[.specify/memory/constitution.md](.specify/memory/constitution.md) (`v2.0.0`)、`AGENTS.md` 与 `CLAUDE.md` 保持完全同步。
 
 ## 项目概览
 
-**项目名**: `network-digital-twin` — 基于本体论的网络数字孪生系统
+**项目名**: `network-digital-twin`（ArgusNet）— 基于本体论的网络数字孪生与运维基础平台
 
-**解决的三大痛点**:
-1. **数据孤岛**: 控制器 vs 数据中台割裂，多源数据无法统一
-2. **缺乏语义认知**: 图数据库无语义，无法支撑高阶分析
-3. **高阶运维断层**: RCA 等运维分析依赖专家经验，无法自动化
+**解决的核心痛点**:
+1. **数据孤岛**: 控制器、CMDB、监控/时序库与告警源割裂，多源数据无法统一建模
+2. **缺乏语义认知**: 传统图库与台账无网络业务语义，无法跨层穿透物理→协议→隧道→VPN→客户业务分析
+3. **高阶运维断层**: 爆炸半径评估、告警收敛、根因排查（RCA）与安全受控 CLI 执行缺乏自动化与合规审计底座
 
-**核心价值**: 通过 YAML Schema Registry 定义网络本体（K8s CRD 风格），插件式 Connector 采集多源数据，归一化后构建 Neo4j 图孪生体，通过 MCP 暴露给外部 Agent 平台（Claude Code / OpenCode），实现网络拓扑的统一建模、快照管理和智能分析。
+**核心价值**: 通过 YAML Schema Registry 定义网络与业务本体（K8s CRD 风格），经插件式 Connector 与两层 EventBus 采集归一化后构建统一图孪生体（支持 PG17 + 内存图 `PGMemoryGraph` 与 Neo4j 双驱动），同时沉淀 PostgreSQL 17 持久化台账、告警收敛/RCA 排障、时序遥测、Batfish 仿真导出与受控 SSH/WebSSH 能力，通过 Gin REST API、内嵌 React Web UI 与 Streamable HTTP MCP 暴露给运维人员和外部 Agent 平台。
 
-**整体架构**: 分层 IR（中间表示）管线设计 — Connector → Normalizer → GraphAssembler → GraphDB → Neo4j，每层只关心自己的转换，通过显式契约解耦。
+**整体架构**: 分层 IR（中间表示）管线设计 — `Connector → Normalizer → GraphAssembler → GraphDB`，每层只关心自己的转换，通过显式接口契约解耦。
 
 **Go Module**: `gitlab.com/pml/network-digital-twin`
 
@@ -21,46 +23,44 @@
 
 | 类别 | 选型 | 说明 |
 |------|------|------|
-| 语言 | Go 1.21+ | 主开发语言 |
-| 本体定义 | YAML Schema Registry (K8s CRD 风格) | 单一数据源，新增实体零代码 |
-| 图数据库 | Neo4j CE + 驱动层逻辑多 DB | CE 不支持多 DB，通过 `_db` 属性实现逻辑隔离 |
-| 快照格式 | YAML Snapshot + Neo4j 逻辑 DB | YAML 归档导出，Neo4j 内可查询/对比/沙盒 |
-| 元数据存储 | MVP 本地文件 | V1 引入 PostgreSQL |
-| 智能层 | 纯算法引擎 + MCP | RCA/Simulation/Impact 确定性算法，不依赖 LLM |
-| 协议 | MCP (stdio JSON-RPC) | 暴露给外部 Agent 平台的工具协议 |
-| HTTP API | Gin | V2 REST API 框架，与 MCP 共用 8080 端口 |
-| 配置 | Viper | 全局配置加载 |
-| 部署 | Docker Compose | Neo4j CE + Go 服务 |
-| Lint | golangci-lint | 代码质量检查 |
-| Schema 解析 | `gopkg.in/yaml.v3` | YAML 多文档解析 |
+| 后端语言 | Go 1.26.1 | 主开发语言，`CGO_ENABLED=0` 静态编译 |
+| HTTP API | Gin v1.12 (`internal/api/`) | REST API + 中间件链（CORS/RequestID/Logger/Tracing/Metrics/RateLimit/CircuitBreaker/Auth）+ Swagger (`swaggo`) |
+| 前端 UI | React 19 + TypeScript 6 + Vite 8 + Ant Design 6 + Cytoscape + Three.js + Zustand (`web/`) | `oxlint` 校验，生产构建产物由 `internal/webfs/` (`//go:embed all:dist`) 嵌入 Go 二进制 |
+| 本体定义 | YAML Schema Registry (`ontology/`, `gopkg.in/yaml.v3`) | K8s CRD 风格单一数据源，支持 `Extends` 继承，新增实体/关系零代码 |
+| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000020`+） |
+| 图数据库引擎 | `GraphDB` 接口双驱动：`PGMemoryGraph`（v5 默认，PG17 + Go `RWMutex` 内存邻接图）/ Neo4j CE（可选兼容） | 逻辑多 DB 隔离（`db_name` / `_db`），业务层统一走强类型 `GraphDB` 方法（v5 起业务代码零原始 Cypher） |
+| 事件总线 | 两层架构：DataSource (Webhook/Kafka) + EventBus (`channel` / `IBM/sarama` Kafka) | 支持 Kafka 不可用自动降级内存 Channel |
+| 时序监控 | InfluxDB Provider (`internal/provider/`) | 动态数据接入与骨干语义模板查询 |
+| 分析与仿真 | 纯算法引擎 (`internal/engine/`) + 外部 SOP/AIOps (`internal/sop/`) + Batfish ZIP 导出 | 爆炸半径（Impact/SPOF）、流式 RCA、Batfish 仿真快照导出 |
+| MCP 协议 | `modelcontextprotocol/go-sdk` (`internal/mcp/`) | 统一挂载于 `/mcp/*path`（Streamable HTTP，共用 8080 端口，v5 强制 `middleware.Auth`）及 stdio 客户端 |
+| 可观测性 | `log/slog` + Prometheus (`/metrics`) + OpenTelemetry (`otel`) | 结构化日志、指标采集与分布式追踪（未设 `OTelEndpoint` 时 Noop） |
+| 配置与鉴权 | Viper (`internal/config/`) + JWT / OAuth2 / 静态 API Key (`pkg/auth/`, `internal/user/`) | 支持 YAML + 环境变量覆盖 + 数据库动态配置 |
+| 质量与测试 | `gofmt` / `go vet` / `golangci-lint` (`.golangci.yml`) / `testify` / `testcontainers-go` | 单元测试（`-race`）、集成测试（`-tags=integration`）、E2E（`-tags=e2e`） |
+| 开源协议合规 | MIT / BSD / Apache-2.0 / ISC | **严禁引入任何 GPL / AGPL 协议代码或依赖**（Go 与 npm 均须校验） |
 
 ---
 
-## 核心功能模块（MVP + V1 范围）
+## 核心功能模块（`main` 现网 + v5 演进）
 
 | # | 模块 | 包路径 | 职责 |
 |---|------|--------|------|
-| 1 | Schema Registry | `internal/schema/` | YAML 本体定义加载、EntityType/RelationType 注册与查询、Schema 校验、**Extends 继承合并** |
-| 2 | Connector 框架 | `internal/connector/` | 插件式数据源适配器接口 + Registry + **ConnectorFactory 工厂模式** |
-| 3 | HTTP 客户端公共层 | `internal/connector/httpclient.go` | **Token/Basic Auth、指数退避重试、限流、分页** |
-| 4 | NetboxConnector | `internal/connector/netbox/` | **Device + Interface 采集 (REST API)** |
-| 5 | CMDBConnector | `internal/connector/cmdb/` | **ISIS + Link + Network_Slice 采集 (REST API)** |
-| 6 | ControllerConnector | `internal/connector/controller/` | **Device_Status + Telemetry 动态状态采集** |
-| 7 | 归一化引擎 | `internal/normalizer/` | 字段标准化（fieldMapping）、URI 生成（uriTemplate）、属性类型校验 |
-| 8 | GraphAssembler (IR 层) | `internal/assembler/` | NormalizedResource → GraphModel 组装，节点转换 + 关系推导 + 孤儿边校验、**多 Label 节点** |
-| 9 | 图数据库驱动 | `internal/graph/` | GraphDB 接口封装，Cypher 生成 + 执行，逻辑多 DB，BuildCypher 预览、**多 Label 索引** |
-| 10 | 快照管理 | `internal/snapshot/` | 快照创建/恢复/列表/删除/对比，YAML 归档 + Neo4j 逻辑 DB 懒加载、**MetaCache 缓存**、**属性级 Diff (ChangedNodes/ChangedRels)** |
-| 11 | 审计日志 | `internal/snapshot/audit.go` | **AuditLog 审计记录 (FIFO + defer 模式)** |
-| 12 | GraphLock 并发保护 | `internal/snapshot/graphlock.go` | sync.RWMutex 保护 Restore/FullSync/IncrementalSync 写锁互斥 |
-| 13 | 同步服务 | `internal/service/sync_service.go` | 全量同步（ClearDB + BulkCreate）+ 增量同步（Webhook + Channel 缓冲 + Upsert/Delete） |
-| 14 | MCP Server | `internal/mcp/` | stdio JSON-RPC 工具暴露层，只读工具 + 写操作工具 |
-| 15 | 全局配置 | `internal/config/` | Viper 配置加载，支持环境变量覆盖、**快照 TTL 保留策略** |
-| 16 | Docker Compose | `deploy/docker-compose.yml` | Neo4j CE + Go 服务编排 |
-| 17 | Gin HTTP API | `internal/api/` | REST API Server 封装、路由注册、中间件（限流/熔断/统一响应） |
-
-**MVP 不包含（V1 已实现）**: 真实 Connector (Netbox/CMDB/Controller)、ConnectorFactory 工厂模式、HTTP 客户端公共层、属性级 Diff (LocalDiff/CypherDiff)、EntityType Extends 继承、Neo4j 多 Label、MetaCache 缓存、AuditLog 审计日志、快照 TTL 保留策略、全量集成测试。
-
-**V2 预留**: RCA/Impact/Simulation Engine、可观测性、定时调度。
+| 1 | Schema Registry | `internal/schema/` | YAML 本体定义加载、EntityType/RelationType 注册与查询、校验、`Extends` 继承与多标签解析 |
+| 2 | Connector 框架 | `internal/connector/` | 插件式数据源接口 + Registry + `ConnectorFactory` + 公共 `httpclient`（Auth/Retry/RateLimit/Pagination）+ `mock`/`netbox`/`cmdb`/`controller` |
+| 3 | 归一化与组装 IR | `internal/normalizer/`, `internal/assembler/` | 字段标准化与不可变 URI 生成；节点转换、关系推导、多 Label 组装与孤儿边校验 |
+| 4 | 图数据库驱动 | `internal/graph/` | `GraphDB` 强类型接口 + 双驱动（v5 默认 `PGMemoryGraph` + `Neo4jClient` 兼容）、逻辑多 DB 隔离与属性级 Diff |
+| 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
+| 6 | 事件总线 | `internal/events/` | 两层事件架构：Webhook/Kafka DataSource 与 Channel/Kafka EventBus（含自动降级） |
+| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000020`+）及各领域 PG/内存仓储实现 |
+| 8 | 分析与仿真引擎 | `internal/engine/` | 只读图分析：爆炸半径（`ImpactEngine`）、SPOF 与主备冗余评估、RCA/Simulation 扩展 |
+| 9 | 告警与根因排障 | `internal/alert/`, `internal/sop/` | 告警归一化/去重/聚合/关联/静默防抖、事件收敛（Incident）、外部 SOP 流式 RCA 与 v5 `IncidentHandler`/Outbox |
+| 10 | 数据源与遥测 | `internal/provider/` | 外部数据源管理与 InfluxDB 时序指标查询 |
+| 11 | 认证与用户 | `internal/user/`, `pkg/auth/` | JWT、OAuth2、静态 API Key 与 RBAC 角色管理 |
+| 12 | 业务编排层 | `internal/service/` | `SyncService`/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
+| 13 | MCP Server | `internal/mcp/` | 8+ 个 MCP 工具注册（`NewNetworkTwinServer(..., opts ...MCPOption)`）与执行层，与 `internal/api/handlers/mcp.go` 元数据双端同步 |
+| 14 | Gin HTTP API | `internal/api/` | 路由注册、中间件链、`response` 统一信封与 6 位 `HHHMMX` 错误码、Batfish 导出与 SPA 路由兜底 |
+| 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化；`webfs` 内嵌 `all:dist` |
+| 16 | 可观测与配置 | `internal/observability/`, `internal/config/` | 彩色 slog、Prometheus 指标、OTel Tracing、Viper 配置加载与 env 覆盖 |
+| 17 | 受控 SSH 网关（v5） | `internal/bastion/` | 设备扩展属性、AES-256-GCM SSH 凭据、AI 专属只读 SSH 池（`1+8` 串行队列/白名单/脏 Shell 销毁）、独立直连 WebSSH + 一次性 Ticket + `.cast` 录像审计 |
 
 ---
 
@@ -70,71 +70,49 @@
 
 ```
 network-digital-twin/
-├── cmd/server/main.go           # 服务入口 (HTTP + MCP)
-├── internal/                    # 私有业务代码，禁止外部导入
-│   ├── config/config.go         # Viper 全局配置
-│   ├── schema/                  # Schema Registry (本体定义)
-│   │   ├── registry.go          # SchemaRegistry 实现
-│   │   ├── types.go             # EntityType, RelationType 结构体
-│   │   └── validator.go         # Schema 校验器
-│   ├── connector/               # Connector 框架 + V1 工厂模式
-│   │   ├── interface.go         # Connector + ConnectorRegistry 接口
-│   │   ├── types.go             # Resource, Metadata 结构体
-│   │   ├── factory.go           # ConnectorFactory 工厂模式
-│   │   ├── httpclient.go        # HTTP 客户端公共层 (Auth/Retry/RateLimit/Pagination)
-│   │   ├── mock/mock.go         # Mock Connector
-│   │   ├── netbox/              # NetboxConnector (Device + Interface)
-│   │   ├── cmdb/                # CMDBConnector (ISIS + Link + Network_Slice)
-│   │   └── controller/          # ControllerConnector (Device_Status + Telemetry)
-│   ├── normalizer/normalizer.go # 归一化引擎
-│   ├── assembler/               # GraphAssembler (IR 层)
-│   │   ├── assembler.go         # 组装逻辑
-│   │   └── types.go             # GraphModel, Node, Relation
-│   ├── graph/                   # 图数据库驱动层
-│   │   ├── interface.go         # GraphDB 接口
-│   │   ├── neo4j.go             # Neo4j 实现
-│   │   └── logical_db.go        # 逻辑多 DB 管理
-│   ├── snapshot/                # 快照管理 + V1 增强
-│   │   ├── manager.go           # 快照生命周期 + MetaCache 缓存
-│   │   ├── exporter.go          # 图 → YAML 导出
-│   │   ├── importer.go          # YAML → 图导入
-│   │   ├── audit.go             # AuditLog 审计日志
-│   │   └── graphlock.go         # GraphLock 并发保护
-│   ├── engine/                  # 分析引擎 (纯算法，V1 实现)
-│   ├── service/                 # 业务编排层
-│   │   ├── sync_service.go      # 全量/增量同步编排
-│   │   ├── snapshot_service.go  # 快照管理编排
-│   │   └── analysis_service.go  # 分析查询编排
-│   ├── mcp/                     # MCP Server
-│   │   ├── server.go            # Server 主体 (stdio)
-│   │   ├── registry.go          # Tool 注册中心
-│   │   └── tools.go             # 工具实现
-│   └── api/                     # Gin HTTP API (V2)
-│       ├── server.go            # Server 封装 + 路由注册
-│       ├── response/            # 统一响应格式 + 错误码
-│       │   └── response.go
-│       ├── middleware/           # Gin 中间件
-│       │   ├── ratelimit.go     # 令牌桶限流
-│       │   └── circuitbreaker.go # 三态熔断器
-│       └── handlers/            # API Handler
-│           ├── health.go        # 健康检查
-│           ├── sync.go          # 同步端点
-│           ├── snapshot.go      # 快照端点
-│           ├── topology.go      # 拓扑端点
-│           ├── device.go        # 设备端点
-│           └── monitor.go       # 监控端点
-├── pkg/utils/uri.go             # 可复用工具函数（URI 生成等）
-├── ontology/                    # YAML 本体定义文件
-├── configs/                     # 运行配置文件
-├── testdata/                    # 测试数据 + Golden Files
-└── deploy/                      # 部署配置
+├── cmd/
+│   ├── server/main.go               # 主服务入口 (Gin HTTP + /mcp/*path + Web UI)
+│   ├── migrate-data/                # 数据迁移工具
+│   ├── mcp-client/                  # MCP 调试客户端
+│   └── *-test / pipeline-demo/      # 联调与演示工具
+├── internal/                        # 私有业务代码，禁止外部导入
+│   ├── config/                      # Viper 全局配置与环境变量覆盖
+│   ├── schema/                      # Schema Registry (ontology 加载/继承/校验)
+│   ├── connector/                   # Connector 接口/工厂/HTTP 公共层 + netbox/cmdb/controller/mock
+│   ├── normalizer/                  # 归一化引擎 (Resource → NormalizedResource)
+│   ├── assembler/                   # GraphAssembler IR 层 (NormalizedResource → GraphModel)
+│   ├── graph/                       # GraphDB 强类型接口 + PGMemoryGraph (v5) / Neo4j 实现
+│   ├── snapshot/                    # 快照生命周期/导出导入/AuditLog/GraphLock
+│   ├── events/                      # 两层事件总线 (Channel / Kafka)
+│   ├── engine/                      # 只读分析引擎 (ImpactEngine / RCA / Simulation)
+│   ├── alert/                       # 告警归一化、去重、关联聚合与事件管理
+│   ├── sop/                         # 外部 AIOps / SOP 流式诊断客户端
+│   ├── provider/                    # 外部时序/数据源适配器 (InfluxDB 等)
+│   ├── user/                        # 用户与角色领域模型
+│   ├── bastion/                     # [v5] AES 凭据、AI 只读 SSH 池、VRPv8 解析器、WebSSH Ticket & .cast
+│   ├── repository/                  # PG17 连接池、migrations/000001+ 与各域 PG/Mem Repository
+│   ├── service/                     # 业务编排 Service 层
+│   ├── mcp/                         # MCP Server 注册中心与工具实现
+│   ├── api/                         # Gin HTTP API (server.go, response/, middleware/, handlers/)
+│   ├── observability/               # slog 彩色 Handler、Prometheus 指标、OTel Tracing
+│   └── webfs/                       # 内嵌前端静态资源 (//go:embed all:dist)
+├── pkg/                             # 跨包复用的无状态工具 (auth/, utils/)
+├── ontology/                        # YAML 本体定义 (device/interface/link/vpn/tunnel/... + relations.yaml)
+├── configs/                         # 运行配置文件 (config.yaml, connectors.yaml)
+├── web/                             # React 19 + TS 6 + Vite 8 + AntD 6 前端工程
+├── docs/                            # 架构文档、API 集成指导、swagger/、spec-kit-execution-guide.md
+├── changelog/                       # 演进记录与 v5 PR Spec 看板 (changelog/v5/spec/)
+├── specs/                           # Spec-Kit 执行留痕目录 (specs/NNN-slug/)
+├── test/e2e/                        # E2E 测试套件
+├── testdata/                        # 测试 Fixtures 与 Golden Files
+└── deploy/                          # Dockerfile 与 docker-compose.yml
 ```
 
 **包命名规则**:
 - `internal/` 下的包禁止被外部项目导入
-- 包名 = 目录名，使用小写单词，不用下划线（如 `normalizer` 而非 `norm_engine`）
+- 包名 = 目录名，使用小写单词，不用下划线（如 `normalizer`、`bastion` 而非 `norm_engine`）
 - 每个包只暴露必要的接口和类型，实现细节不导出（小写开头）
-- `pkg/utils/` 只放真正跨项目复用的无状态工具函数
+- 单文件建议 ≤ 400 行、硬上限 800 行，超出应按职责拆分
 
 ### 各层职责边界
 
@@ -143,50 +121,43 @@ network-digital-twin/
 | **Connector** | 外部数据源 | `Resource` | ❌ | 采集原始数据 | 不做字段映射、不做校验 |
 | **Normalizer** | `Resource` | `NormalizedResource` | ✅ EntityType | 字段标准化、URI 生成（**只处理节点**） | 不处理关系推导 |
 | **GraphAssembler** | `NormalizedResource` | `GraphModel` | ✅ EntityType.relationFields + RelationType | 节点转换 + 关系推导 + 孤儿边校验 | 不操作数据库 |
-| **GraphDB** | `GraphModel` | 数据库操作 | ❌ | Cypher 生成 + 执行 | 不读 Schema、不做业务判断 |
+| **GraphDB** | `GraphModel` / 强类型查询 | 存储读写与遍历 | ❌ | PG17+内存图双写 / Neo4j 读写与逻辑 DB 隔离 | 不读 Schema、不做业务判断 |
 
 **数据流管线**:
 ```
-Connector → Resource → Normalizer → NormalizedResource → GraphAssembler → GraphModel → GraphDB → Neo4j
+Connector → Resource → Normalizer → NormalizedResource → GraphAssembler → GraphModel → GraphDB
 ```
-
-**Schema 消费者规则**:
-- Normalizer 读 `EntityType`（属性类型、枚举、默认值、fieldMapping、normalize、uriTemplate）
-- GraphAssembler 读 `EntityType.relationFields` + `RelationType`
-- GraphDB **不读 Schema**，只接收 `GraphModel`
-- Validator 读 `EntityType` 校验数据合法性
 
 ### 跨模块调用规则
 
 ```
-MCP Server / HTTP API → Service 层 → Engine / GraphDB / SnapshotManager
-                       ↓
-           SchemaRegistry ← Normalizer ← Connector
-                       ↓
-           GraphAssembler → GraphDB
+HTTP API (Gin) / MCP Server (/mcp/*path) → Service 层 → Engine / GraphDB / SnapshotManager / Repository / Bastion
+                                               ↓
+                                   SchemaRegistry ← Normalizer ← Connector
+                                               ↓
+                                   GraphAssembler → GraphDB
 ```
 
 **调用规则**:
+1. **HTTP API / MCP → Service**: Handler 与 MCP 层只做参数解析、鉴权上下文提取与响应封装，**不包含业务逻辑**，统一通过 `HandlerDeps` 或 `MCPOption` 注入 Service/Gateway
+2. **Service → 下层**: Service 是编排层，组合 Connector、Normalizer、Assembler、GraphDB、SnapshotManager、Repository 等接口
+3. **共享 GraphLock**: `SyncService`、`SnapshotManager` 与 Batfish 导出共享同一个 `GraphLock` 实例，保证 `FullSync`/`IncrementalSync`/`Restore` 三个写操作互斥
+4. **Connector 不调用 Normalizer**: Connector 只输出 `Resource`，由 `SyncService` 串联管线
+5. **GraphDB 不知道 Schema**: GraphDB 只接收 `GraphModel` 与强类型查询参数；**除 `internal/graph/neo4j.go` 内部外，v5 业务代码严禁拼接原始 `MATCH (` Cypher 字符串**
+6. **Engine 层只读**: `ImpactEngine`/分析引擎只通过 `GraphDB` 强类型只读方法读取图，不写入
+7. **显式依赖注入**: 所有依赖通过 `NewXxx(...)` 构造函数注入，**禁止全局变量与 `init()`**
+8. **MCP 工具双端同步**: 新增 MCP 工具须同步更新 `internal/mcp/registry.go`（`tools.go`）与 `internal/api/handlers/mcp.go` 元数据清单
 
-1. **MCP → Service**: MCP 层只做工具注册和参数路由，**不包含业务逻辑**，统一通过 Service 层编排
-2. **Service → 下层**: Service 是编排层，调用 Connector、Normalizer、Assembler、GraphDB、SnapshotManager
-3. **SyncService 和 SnapshotManager 共享同一个 GraphLock 实例**，FullSync/IncrementalSync/Restore 三个写操作互斥
-4. **Connector 不调用 Normalizer**: Connector 只输出 Resource，由 Service 层串联管线
-5. **GraphDB 不知道 Schema**: GraphDB 只接收 GraphModel，与 Schema 完全解耦
-6. **Engine 层只读**: ImpactEngine/RCAEngine/SimulationEngine 只通过 GraphDB.Query 读取数据，不写入
-7. **依赖注入**: 所有依赖通过构造函数传入，不使用全局变量或 init()
-8. **HTTP API → Service**: Handler 层只做参数解析和响应构造，**不包含业务逻辑**，统一通过 HandlerDeps 注入 Service 层
-
-**MCP 工具分类**:
+**MCP 工具分类（当前 8 个核心工具 + v5 扩展）**:
 
 | 类型 | 工具 | 说明 |
 |------|------|------|
-| 只读 | `query_topology`, `query_snapshot` | 无副作用，Agent 可自由调用 |
-| 写操作 | `sync_data`, `restore_snapshot` | 有副作用，需谨慎使用 |
+| 只读 | `query_topology`, `evaluate_blast_radius`, `query_snapshot`, `query_monitor`, `query_device_info`, `query_topology_live`（及 v5 `run_huawei_readonly_cli` 等） | 无副作用，安全可重试，需经 `/mcp/*path` 鉴权（v5） |
+| 写操作 | `sync_data`, `restore_snapshot` | 有副作用，明确标记并记录审计日志 |
 
 ---
 
-## 规范（并发、超时、重试、容错）
+## 规范（并发、超时、重试、容错与安全）
 
 ### 并发保护 — GraphLock
 
@@ -198,59 +169,45 @@ type GraphLock struct {
 
 | 操作 | 锁类型 | 说明 |
 |------|--------|------|
-| `Restore` | 写锁 `Lock()` | ClearDB + CloneDB 期间禁止增量写入 |
+| `Restore` | 写锁 `Lock()` | ClearDB + CloneDB 期间禁止其他写入 |
 | `FullSync` | 写锁 `Lock()` | ClearDB + BulkCreate 期间禁止增量写入 |
 | `IncrementalSync` | 写锁 `Lock()` | Upsert/DeleteByURIs 期间禁止其他写入 |
-| MCP Query | 读锁 `RLock()` | 查询期间允许其他读，阻塞写 |
-| `Snapshot.Create` | 读锁 `RLock()` | 导出期间允许其他读 |
+| 拓扑查询 / 爆炸半径 / MCP 只读查询 | 读锁 `RLock()` | 允许并发读，阻塞写 |
+| `Snapshot.Create` / Batfish 导出 | 读锁 `RLock()` | 导出期间允许并发读 |
 
-**规则**:
-- Restore/FullSync/IncrementalSync 三个写操作**互斥**，同一时刻只有一个能执行
-- 锁被持有时，新的写入请求**阻塞等待**（或返回 503）
-- 只读查询始终使用读锁，不阻塞其他读操作
+**规则**: 必须使用 `defer lock.Unlock()` / `defer lock.RUnlock()`，禁止在锁内执行不可控外部网络阻塞 I/O。
 
 ### 事件总线防丢
 
 ```
-DataSource (Webhook/Kafka) → publisher.Publish(event) → [EventBus 共享通道] → consumer.Consume(handler) → GraphLock → IncrementalSync
+DataSource (Webhook/Kafka) → publisher.Publish(event) → [EventBus: Channel / Kafka] → consumer.Consume(handler) → GraphLock → IncrementalSync
 ```
 
-- DataSource 层通过 `publisher.Publish(event)` 将事件写入 EventBus 后**立即返回 202 Accepted**（毫秒级）
-- EventBus 层单协程串行消费，保证事件顺序，避免并发写入冲突
-- EventBus Channel 满时返回 `503 Service Unavailable`
-- **V2 架构**: EventBus 支持 Channel（内存）和 Kafka（持久化）两种模式，`cfg.EventBus.Mode` 控制
+- Webhook 写入 EventBus 后**立即返回 202 Accepted**；Channel 满时非阻塞返回 `503 Service Unavailable`（`503011`）
+- 单协程串行消费保证顺序；`event_bus.mode=kafka` 且 Kafka 不可用时自动降级到内存 Channel
 
-### 超时规范
-
-| 场景 | 超时策略 |
-|------|---------|
-| Neo4j 连接 | `neo4j.WithConnectionTimeout(10 * time.Second)` |
-| Neo4j 查询 | 所有 Query 方法必须接收 `context.Context`，通过 ctx 控制超时 |
-| FullSync | 外层 ctx 控制，建议 5 分钟超时 |
-| Webhook 入队 | 非阻塞 select，channel 满立即返回错误 |
-| MCP 工具调用 | 由 MCP Server 框架控制超时 |
-
-### 重试与容错
+### 超时、重试与容错
 
 | 场景 | 策略 |
 |------|------|
-| Neo4j 连接失败 | 启动时 `waitForNeo4j` 指数退避重试（最多 30 次，间隔 2s） |
-| 孤儿边 | 跳过 + Warn 日志，不阻断同步，`SyncResult.OrphanEdgesSkipped++` |
-| Schema 校验失败 | 跳过该 Resource + Error 日志，不阻断整批 |
-| 增量同步失败 | 记录 Error 日志，事件不重试（V1 引入 Kafka 后支持重试） |
-| Channel 满 | 返回 503，由外部系统重试 |
+| 数据库/外部调用 | 所有外部操作必传 `context.Context` 首参，通过 `ctx` 控制超时与取消 |
+| HTTP Server | `ReadHeaderTimeout: 10s`，优雅停机 `Shutdown(5s)` + EventBus 先停 consumer 再停 publisher (`10s`) |
+| 孤儿边 | 跳过 + `Warn` 日志，不阻断整批同步，`SyncResult.OrphanEdgesSkipped++` |
+| Schema 校验失败 | 启动加载失败则 fail-fast 退出；单条 Resource 校验失败跳过 + `Error` 日志不阻断整批 |
+| 外部设备 5xx 防误熔断 | 外部设备 SSH / Webhook / IM 失败返回 5xx 前调用 `c.Set("skip_global_cb", true)`，避免击穿全局熔断器导致全站 503 |
 
-### Fallback 与降级
+### 安全、脱敏与鉴权红线
 
-- Neo4j 不可用时：MCP 只读工具返回错误信息，写操作拒绝入队
-- Schema 文件缺失：启动时报错退出（fail-fast），不允许带病运行
-- Connector 返回空数据：跳过该 Connector，继续处理其他 Connector
+1. **认证与路由白名单**（`internal/api/middleware/auth.go`）：`/api/v1/*` 与（v5 起）`/mcp/*path` 均受 `middleware.Auth` 保护（支持 JWT 与静态 API Key）；仅显式白名单路径（`/health`、`/metrics`、`/swagger/*`、`/api/v1/auth/{config,login-url,login,callback,dev-login}`）及 WebSSH 一次性 30s Ticket 升级路径放行。
+2. **凭据加密与强制脱敏**：SSH 密码/私钥等凭据使用 AES-256-GCM 密文落盘；Go 响应结构体密文字段标注 `json:"-"`，仅返回 `has_secret: bool`；**任何 API 与日志严禁打印明文密码、私钥、Token 或连接串密码**。
+3. **AI SSH 池与 WebSSH 物理隔离**：AI 只读执行走专属连接池（单设备 `1+8` 有界串行队列、`singleflight`、白名单硬拦截、脏 Shell 立即 `Close()` 销毁）；人类 WebSSH 按需独立直连，绝不借用 AI 池、绝不占 AI 队列。
+4. **参数化查询与路径防穿越**：SQL 统一 `$1, $2` 占位符，Cypher 统一 `$param` 绑定；文件下载（如 `.cast`）必须做路径穿越校验。
 
 ### HTTP API 可靠性
 
-#### 统一 JSON 响应格式
+#### 统一 JSON 响应格式（`internal/api/response`）
 
-所有 API 响应必须使用以下结构：
+所有标准 REST API 必须使用 `internal/api/response`：
 
 ```go
 type Response struct {
@@ -260,157 +217,53 @@ type Response struct {
 }
 ```
 
-#### 错误码规范（6 位 HHHMMX 格式）
+- 成功：`response.OK(c, data)`（200）/ `response.Created(c, data)`（201）/ `response.PageResponse`
+- 失败：`response.Fail(c, httpCode, errCode, msg)`
+- 协议例外：SSE 流（`/api/v1/rca/analyze/stream`）、WebSocket（`/api/v1/webssh/:device_uid`）、二进制/文本流下载（Batfish ZIP、`.cast` 录像）、`/metrics` 与 `/mcp/*path`
 
-错误码采用 6 位 HHHMMX 格式（国内大厂风格）：
-- HHH = HTTP 状态码类别（400/401/404/429/500/501/503）
-- MM  = 模块编号（00=通用, 01=Sync, 02=Snapshot, 03=Topology, 04=Device, 05=Monitor）
-- X   = 序号（0-9）
+#### 错误码规范（6 位 `HHHMMX` 格式）
 
-**通用模块错误码 (MM=00)**
+- `HHH` = HTTP 状态码类别（`400/401/403/404/429/500/501/503`）
+- `MM`  = 模块编号：
+  - `00` 通用 | `01` Sync | `02` Snapshot | `03` Topology | `04` Device | `05` Monitor
+  - **v5 扩展模块段**：`06` Bastion/WebSSH/手动 CMDB | `07` Graph/VPN/BizService/Influx | `08` 告警治理/IncidentHandler/Outbox/自监控
+- `X`   = 模块内序号（`0-9`）
 
-| 错误码  | HTTP Status | 含义 |
-|---------|-------------|------|
-| 0       | 200         | 成功 |
-| 400001  | 400         | 请求参数错误 |
-| 401001  | 401         | 未认证 |
-| 404001  | 404         | 资源未找到 |
-| 429001  | 429         | 请求限流 |
-| 500001  | 500         | 服务内部错误 |
-| 501001  | 501         | 功能未实现 |
-| 503001  | 503         | 服务不可用（熔断） |
+#### 限流与熔断
 
-**模块级错误码示例**
-
-| 错误码  | 模块     | 含义 |
-|---------|----------|------|
-| 400011  | Sync     | 不支持的同步动作 |
-| 503011  | Sync     | Webhook 队列满 |
-| 404021  | Snapshot | 快照未找到 |
-| 500031  | Topology | 拓扑查询失败 |
-| 404041  | Device   | Connector 未找到 |
-| 404051  | Monitor  | 监控 Connector 未找到 |
-
-#### 限流（Rate Limiting）
-
-- 实现: `internal/api/middleware/ratelimit.go`，基于 `golang.org/x/time/rate` 令牌桶
-- 默认: 100 req/s，burst=200
-- 超限: 返回 429 + `{"code":429001,"message":"rate limit exceeded"}`
-
-#### 熔断器（Circuit Breaker）
-
-- 实现: `internal/api/middleware/circuitbreaker.go`，三态模型（Closed → Open → HalfOpen）
-- 触发: 连续 5 次 5xx 错误
-- 恢复: 熔断后 30 秒进入半开，放过一个请求探测，成功则关闭，失败则重新熔断
-- 熔断时: 返回 503 + `{"code":503001,"message":"service unavailable, circuit breaker open"}`
-
-#### Handler 编写规范
-
-- Handler 不直接依赖具体 Service 实现，通过 HandlerDeps 接口注入
-- 请求参数绑定失败 → 返回 400 + 错误码 400001（CodeBadRequest）
-- Service 层返回 error → 返回 500 + 错误码 500001（CodeInternalError）
-- 成功 → 返回 200 + `response.OK(c, data)`
+- **限流**（`internal/api/middleware/ratelimit.go`）：令牌桶，超限返回 `429` + `429001`
+- **熔断器**（`internal/api/middleware/circuitbreaker.go`）：三态模型（Closed → Open → HalfOpen），触发后返回 `503` + `503001`；带 `skip_global_cb` 标记的外部上游错误不计入全局熔断计数
 
 ---
 
-## 部署架构
+## 数据库与存储规范
 
-```yaml
-# deploy/docker-compose.yml
-services:
-  neo4j:
-    image: neo4j:5-community
-    ports: ["7474:7474", "7687:7687"]
-    environment:
-      NEO4J_AUTH: neo4j/password
-    volumes:
-      - neo4j_data:/data
+### PostgreSQL 17 规范（主持久化库）
 
-  app:
-    build: .
-    depends_on: [neo4j]
-    environment:
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USER: neo4j
-      NEO4J_PASSWORD: password
-      ONTOLOGY_DIR: /app/ontology
-      SNAPSHOT_DIR: /app/snapshots
-    volumes:
-      - ./ontology:/app/ontology
-      - snapshot_data:/app/snapshots
-```
+- 驱动与迁移：`jackc/pgx/v5`（`pgxpool`）+ `golang-migrate/migrate/v4`
+- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000020`），**必须成对编写且可逆执行**
+- 字段约定：时间列统一 `TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`；JSON 结构使用 `JSONB NOT NULL DEFAULT '{}'::jsonb` 或 `'[]'::jsonb`（API 出口严禁 `null`）
+- 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`
+- 装配顺序红线（v5 `spec_05` 起）：`pgPool` 初始化与 `RunMigrations` 须前置至 `GraphDB` 初始化之前，确保 `PGMemoryGraph` 启动即可预热 `default` 逻辑库
 
-**部署规范**:
-- Neo4j CE 使用官方 Docker 镜像，**不依赖 n10s 插件**
-- Go 服务使用 multi-stage build（golang → alpine）
-- 环境变量通过 `docker-compose.yml` 或 `.env` 文件注入
-- ontology 目录通过 volume 挂载，支持热更新 Schema
-- 快照目录持久化存储，YAML 归档文件永久保留
+### 图数据库驱动规范（双驱动兼容）
+
+- **逻辑 DB 隔离**：所有 `GraphDB` 方法显式携带 `db` 参数（默认 `"default"`，快照名为对应逻辑 DB）。`PGMemoryGraph` 按 `db_name` 隔离并先提交 PG 事务再更新内存图；`Neo4jClient` 由驱动层强制注入 `$_db`，所有内部 Cypher 必须带 `WHERE n._db = $_db` 且维护 `(_db, uri)` 复合索引。
+- **强类型演进**：v5 起业务层（`SnapshotManager`、`BatfishExportHandler`、`AnalysisService`、`ImpactEngine`）统一调用 `GetNodeByURI` / `ListNodes` / `GetNeighbors` / `GetFullGraph` / `DiffDBs`，`PGMemoryGraph.Query` 返回 `ErrCypherUnsupportedInPGMemory` 防止 Cypher 耦合回流。
+- **多标签索引**：节点 `Labels` 含完整继承链（如 `["Resource", "Device"]`），驱动层须为所有标签建索引以保证按基类查询语义一致。
 
 ---
 
-## 数据库规范
+## 构建、测试与部署说明
 
-### 通用字段约定（Neo4j 节点属性）
-
-| 字段 | 类型 | 说明 | 必填 |
-|------|------|------|------|
-| `_db` | string | 逻辑 DB 标识，驱动层强制注入 | ✅ |
-| `uri` | string | 节点唯一标识，由 `uriTemplate` + `stableKeys` 生成 | ✅ |
-
-**`_db` 使用规范**:
-- 驱动层**强制注入** `_db` 参数，业务代码不手动处理
-- 所有 Cypher 模板**必须**使用 `WHERE n._db = $_db` 过滤
-- 创建节点时**必须**设置 `_db` 属性：`SET n._db = $_db`
-- 默认 DB 名为 `"default"`，快照 DB 名为快照名称
-
-```cypher
--- ✅ 正确: 使用 $_db 变量
-MATCH (d:Device) WHERE d._db = $_db RETURN d
-
--- ❌ 错误: 缺少 _db 过滤
-MATCH (d:Device) RETURN d
-```
-
-### 索引设计原则
-
-**核心原则**: 每个实体类型**必须**创建 `(_db, uri)` 复合索引。
-
-```cypher
--- 每个 Label 都必须有 (_db, uri) 复合索引
-CREATE INDEX device_db_uri FOR (d:Device) ON (d._db, d.uri);
-CREATE INDEX interface_db_uri FOR (i:Interface) ON (i._db, i.uri);
-CREATE INDEX srv6_policy_db_uri FOR (s:SRv6_Policy) ON (s._db, s.uri);
--- ... 每个 EntityType 都需要
-```
-
-**索引规则**:
-1. `(_db, uri)` 是唯一必须的复合索引，保证逻辑 DB 内 URI 查找高效
-2. 新增 EntityType 时，**必须同步新增对应索引**（在 `ensureIndexes` 方法中维护）
-3. MERGE 操作基于 `(_db, uri)` 复合键，保证幂等性
-4. 不在高频过滤的属性上盲目加索引，按需评估
-
-### 大表处理策略
-
-| 场景 | 策略 |
-|------|------|
-| 全量批量创建 | `UNWIND $batch AS row` 批量写入，每批 500 条 |
-| 全量删除 | `MATCH (n {_db: $_db}) DETACH DELETE n` 按逻辑 DB 整体清除 |
-| 快照导出 | 分页读取（`SKIP/LIMIT`），流式写入 YAML |
-| 快照恢复 | `CloneDB` 使用 Cypher 批量复制 |
-| 逻辑 DB 清理 | LRU 策略，最多保留 `maxActive`（默认 5）个活跃逻辑 DB |
-
-### 分页查询规范
-
-```go
-// GraphDB.Query 接口
-Query(ctx context.Context, db string, cypher string, params map[string]any) ([]map[string]any, error)
-```
-
-- 查询结果默认返回全量（MVP 数据量小，~20 节点）
-- V1 数据量增长后，Cypher 模板中使用 `SKIP $offset LIMIT $limit` 分页
-- MCP `query_topology` 工具支持 `limit` 参数
-- 快照 Diff 查询使用 Cypher 差集，结果集有限，无需分页
+- **前端嵌入注意事项（`internal/webfs`）**：`internal/webfs/webfs.go` 使用 `//go:embed all:dist`，仓库不提交构建产物；在冷克隆工作区执行全仓 `go build ./...` / `go test -race ./...` 前，需确保 `internal/webfs/dist/` 存在（生产/Docker 由 `deploy/Dockerfile` 复制 `web/dist` 注入）。
+- **常用命令**：
+  - 格式化与静态检查：`gofmt -l .`、`go vet ./...`、`golangci-lint run --timeout=5m`（`make lint`）
+  - 单元测试与竞态检测：`go test -race ./...`、`go test -race -cover ./internal/<pkg>/...`
+  - 集成测试与 E2E：`make test-integration`（`-tags=integration`，需 Docker）、`make test-e2e`（`-tags=e2e`）
+  - Swagger 文档更新：`make swagger`（`swag init -g cmd/server/main.go -o docs/swagger`）
+  - 前端检查与构建：`cd web && npm run lint && npm run build`
+- **部署架构**：`deploy/docker-compose.yml` 编排 Go 单二进制（内嵌前端）+ PostgreSQL 17 + Kafka + Neo4j（v5 `spec_07` 后 Neo4j 迁入 `profiles: ["neo4j"]` 可选组，默认仅依赖 PG17 即可运行）。
 
 ---
 
@@ -420,219 +273,63 @@ Query(ctx context.Context, db string, cypher string, params map[string]any) ([]m
 
 **1. 包名小写短词，与目录名一致**
 ```go
-// ✅ import "gitlab.com/pml/network-digital-twin/internal/normalizer"
-package normalizer
-
+// ✅ package normalizer / package bastion
 // ❌ package Normalizer / package norm_engine
 ```
 
-**2. 接口用方法名 + er 后缀命名**
+**2. 接口用方法名 + er 后缀命名，多方法接口用名词**
 ```go
-// ✅ 单方法接口
 type Reader interface { Read(p []byte) (n int, err error) }
-
-// ✅ 多方法接口直接用名词
 type GraphDB interface { ... }
 type Connector interface { ... }
 ```
 
-**3. 导出用大写开头，不导出用小写开头，不加 Get 前缀**
-```go
-// ✅ getter 直接用名词
-func (s *SchemaRegistry) GetEntityType(name string) (*EntityType, error)
-// 注意: 本项目的 SchemaRegistry 接口方法使用 Get 前缀是为了语义清晰，属于例外
+**3. 导出用大写开头，不导出用小写开头，getter 通常不加 Get 前缀**（`SchemaRegistry.GetEntityType` 等既有方法为例外）
 
-// ✅ 字段访问
-owner := obj.Owner()  // 不是 obj.GetOwner()
-```
+**4. 使用 MixedCaps 而非下划线**（`GraphAssembler`, `NormalizedResource`, `SyncEvent`）
 
-**4. 使用 MixedCaps 而非下划线**
-```go
-// ✅ GraphAssembler, NormalizedResource, SyncEvent
-// ❌ graph_assembler, normalized_resource, sync_event
-```
-
-**5. 接收者用类型缩写，1-2 个字符**
-```go
-// ✅
-func (a *GraphAssembler) Assemble(...)
-func (n *Normalizer) Normalize(...)
-func (s *SyncService) FullSync(...)
-
-// ❌ func (assembler *GraphAssembler) ...
-// ❌ func (self *Normalizer) ...
-```
+**5. 接收者用类型缩写，1–2 个字符**（`func (a *GraphAssembler) Assemble(...)`，不用 `self`/`this`）
 
 ### 错误处理
 
-**6. 错误必须处理，不允许静默吞掉**
-```go
-// ✅ 处理或向上返回
-result, err := registry.Load(dir)
-if err != nil {
-    return fmt.Errorf("load schema from %s: %w", dir, err)
-}
+**6. 错误必须处理，不允许静默吞掉**（禁止无理由 `result, _ := ...`）
 
-// ❌ 忽略错误
-result, _ := registry.Load(dir)
-```
-
-**7. 使用 `fmt.Errorf` + `%w` 包装错误，携带上下文**
+**7. 使用 `fmt.Errorf` + `%w` 包装错误，携带操作上下文**
 ```go
-// ✅ 包含操作上下文
 return fmt.Errorf("normalize resource %s/%s: %w", resource.Kind, resource.ID, err)
-
-// ❌ 丢失上下文
-return err
 ```
 
 **8. 错误信息小写开头，不加句号**
-```go
-// ✅
-return errors.New("connector not found: " + name)
-return fmt.Errorf("invalid entity type %q: missing required field %s", kind, field)
 
-// ❌
-return errors.New("Connector not found.")
-```
+**9. 用 `errors.Is` / `errors.As` 做错误判断，不用字符串比较**
 
-**9. 用 errors.Is / errors.As 做错误判断，不用字符串比较**
-```go
-// ✅
-if errors.Is(err, ErrSchemaNotFound) { ... }
-
-// ❌
-if err.Error() == "schema not found" { ... }
-```
-
-**10. 定义哨兵错误用于业务判断**
-```go
-var (
-    ErrSchemaNotFound    = errors.New("schema not found")
-    ErrConnectorNotFound = errors.New("connector not found")
-    ErrEventQueueFull    = errors.New("event queue full")
-    ErrDBNotExists       = errors.New("logical db not exists")
-)
-```
+**10. 定义哨兵错误用于业务判断**（如 `ErrSchemaNotFound`、`ErrConnectorNotFound`、`ErrEventQueueFull`、`ErrDBNotExists`、`ErrCypherUnsupportedInPGMemory`）
 
 ### 日志规范
 
-**11. 使用结构化日志（slog），不用 fmt.Println**
-```go
-// ✅ 结构化日志
-log.Warn("orphan edge skipped",
-    "type", rel.Type,
-    "from", rel.From,
-    "to", rel.To,
-)
-log.Info("full sync completed",
-    "nodes", result.NodesCreated,
-    "relations", result.RelationsCreated,
-    "duration_ms", elapsed.Milliseconds(),
-)
+**11. 使用结构化日志（`log/slog`），不用 `fmt.Println` / `log.Printf`**
 
-// ❌
-fmt.Println("sync done, nodes:", count)
-```
+**12. 日志级别规范**：`Debug`（单条处理详情）、`Info`（关键业务里程碑）、`Warn`（可恢复跳过/降级）、`Error`（不可恢复错误）
 
-**12. 日志级别规范**
-| 级别 | 场景 |
-|------|------|
-| `Debug` | 开发调试信息（单条 Resource 处理详情） |
-| `Info` | 关键业务流程（同步开始/完成、快照创建/恢复） |
-| `Warn` | 可恢复的异常（孤儿边跳过、Schema 校验单条失败） |
-| `Error` | 不可恢复错误（Neo4j 连接失败、全量同步失败） |
-
-**13. 日志中不输出完整大对象，只输出关键标识**
-```go
-// ✅ 输出关键标识
-log.Info("connector collected resources", "connector", c.Metadata().Name, "count", len(resources))
-
-// ❌ 输出全部数据
-log.Info("resources:", resources)
-```
+**13. 日志中不输出完整大对象与任何敏感凭据，只输出关键标识与计数**
 
 ### 并发编程
 
-**14. 用 context.Context 传递取消信号和超时，不用全局变量**
-```go
-// ✅ 所有外部操作都接受 ctx
-func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error)
-func (g *neo4jClient) Query(ctx context.Context, db string, cypher string, params map[string]any) (...)
+**14. 用 `context.Context` 作为首参传递取消信号和超时，不放入 struct，不用全局超时变量**
 
-// ❌ 使用全局超时
-var globalTimeout = 30 * time.Second
-```
+**15. 用 channel + goroutine 做异步解耦，不用深层回调**（EventBus Publisher/Consumer 模式）
 
-**15. 用 channel + goroutine 做异步处理，不用回调**
-```go
-// ✅ 本项目标准模式: EventPublisher/Consumer 共享通道
-// V2: EventBus 层（Channel 或 Kafka 模式），publisher/consumer 共享底层通道
-publisher, consumer := events.NewChannelEventBus(100) // 或 NewKafkaPublisher/NewKafkaConsumer
-go func() {
-    consumer.Consume(ctx, func(ctx context.Context, event events.SyncEvent) error {
-        s.lock.Lock()
-        defer s.lock.Unlock()
-        s.processEvent(ctx, event)
-        return nil
-    })
-}()
-```
+**16. 用 `sync.RWMutex` 区分读写锁**（`GraphLock` 模式）
 
-**16. 用 sync.RWMutex 区分读写锁，不无脑用 sync.Mutex**
-```go
-// ✅ 本项目的 GraphLock 模式
-type GraphLock struct { mu sync.RWMutex }
-func (l *GraphLock) Lock()    { l.mu.Lock() }    // 写操作
-func (l *GraphLock) RLock()   { l.mu.RLock() }   // 读操作
-```
+**17. `defer` 释放锁和资源，确保异常路径也能释放**
 
-**17. defer 释放锁和资源，确保异常路径也能释放**
-```go
-// ✅
-func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
-    s.lock.Lock()
-    defer s.lock.Unlock()
-    // ... 业务逻辑
-}
+**18. 关闭 EventBus 与后台协程前确保发送方已通过 `context` 停止，先停 consumer 再停 publisher**
 
-// ❌ 忘记 defer，异常路径可能死锁
-s.lock.Lock()
-result, err := s.doSync(ctx)
-s.lock.Unlock()  // 如果 doSync panic，锁不会释放
-```
+### 架构与注入
 
-**18. 关闭 EventBus 资源前确保所有发送方已停止**
-```go
-// ✅ 使用 context 取消 + WaitGroup 等待所有发送方停止
-ctx, cancel := context.WithCancel(parentCtx)
-defer cancel()
-// ... 等待所有 goroutine 结束
-defer publisher.Close()
-defer consumer.Close()
-```
+**19. 用 `interface` 做跨模块依赖注入，不依赖具体实现结构体**
 
-### 其他核心规范
-
-**19. 用 interface 做依赖注入，不用具体实现**
-```go
-// ✅ 依赖接口
-type SyncService struct {
-    registry   *connector.ConnectorRegistry
-    normalizer *normalizer.Normalizer
-    assembler  *assembler.GraphAssembler
-    graph      graph.GraphDB       // ← 接口，不是 *neo4jClient
-    lock       *snapshot.GraphLock
-}
-```
-
-**20. 构造函数用 NewXxx 命名，返回接口或指针**
-```go
-// ✅
-func NewSchemaRegistry() *SchemaRegistry { ... }
-func NewNeo4jClient(uri, user, password string) (GraphDB, error) { ... }
-func NewSyncService(...) *SyncService { ... }
-```
+**20. 构造函数统一用 `NewXxx(...)` 命名，返回接口或指针，禁止全局变量与 `init()`**
 
 ---
 
@@ -640,14 +337,15 @@ func NewSyncService(...) *SyncService { ... }
 
 | 约束 | 说明 |
 |------|------|
-| URI 不可变 | 由 `identity.stableKeys`（不可变标识）生成，禁止使用 hostname/IP 等可变属性 |
-| 新增实体零代码 | 只需新增 YAML 文件 + Schema Registry 自动加载 |
-| 新增关系零代码 | 只需修改 YAML `relationFields` + `relations.yaml` |
-| GraphDB 不读 Schema | 只接收 GraphModel，与 Schema 完全解耦 |
-| 写操作互斥 | FullSync / IncrementalSync / Restore 同一时刻只能一个执行 |
-| Cypher 必须带 `_db` | 驱动层强制注入，所有模板必须使用 `$_db` |
-| Webhook 立即返回 | 写入 Channel 后返回 202，不阻塞外部系统 |
-| 孤儿边不阻断 | 跳过 + Warn，不阻断整批同步 |
-| YAML 快照永久保留 | 删除快照只清理 Neo4j 逻辑 DB，YAML 归档不删除 |
-| 属性增量合并 | `SET d += $props`，未传入的属性保持不变 |
-| 关系增量更新 | MERGE 新增，只有 `delete_relation` 事件才删除 |
+| URI 不可变 | 由 `identity.stableKeys` + `uriTemplate` 生成，禁止使用 hostname/IP 等可变属性 |
+| 新增实体/关系零代码 | 优先通过 `ontology/*.yaml` + `relations.yaml` 扩展 |
+| GraphDB 不读 Schema | 只接收 `GraphModel` 与强类型查询参数；v5 业务层禁写原始 `MATCH (` Cypher |
+| 写操作互斥 | `FullSync` / `IncrementalSync` / `Restore` 共享 `GraphLock` 写锁互斥 |
+| 统一响应与错误码 | REST API 统一走 `internal/api/response` + 6 位 `HHHMMX`（`MM=00`~`08`） |
+| 凭据强制脱敏 | AES-256-GCM 密文落盘、`json:"-"`、日志与响应零明文 |
+| WebSSH 与 AI SSH 隔离 | AI 专属连接池（`1+8` 队列 + 脏 Shell 销毁）与人工 WebSSH 独立直连 100% 物理隔离 |
+| MCP 双端同步与鉴权 | 新增 MCP 工具同步登记 `registry.go` 与 `handlers/mcp.go`；`/mcp/*path` 走 `middleware.Auth` |
+| PG17 可逆迁移 | `0000NN_*.{up,down}.sql` 成对可逆，JSONB 非 `null`，SQL 参数化 `$1, $2` |
+| 孤儿边不阻断 | 跳过 + `Warn`，不阻断整批同步 |
+| 快照归档保留 | 清理活跃逻辑 DB 不删除 YAML/Gzip 快照归档 |
+| 开源协议红线 | 严禁引入任何 GPL / AGPL 协议代码或依赖 |

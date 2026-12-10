@@ -597,4 +597,3 @@ func (s *SyncService) syncDeviceConfigsAsync(nodes []assembler.Node, snapshotNam
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 }
-

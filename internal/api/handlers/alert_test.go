@@ -36,7 +36,6 @@ func setupAlertRouter() (*gin.Engine, *service.AlertService) {
 	return r, alertSvc
 }
 
-
 func TestAlertHandler_IngestAndQuery(t *testing.T) {
 	r, _ := setupAlertRouter()
 

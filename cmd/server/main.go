@@ -58,7 +58,6 @@ func main() {
 		os.Exit(1)
 	}
 
-
 	// 1.1 初始化 OpenTelemetry TracerProvider（V2-16）
 	tp, err := observability.InitTracer(context.Background(), cfg.Observability.ServiceName, cfg.Observability.OTelEndpoint)
 	if err != nil {
@@ -106,7 +105,7 @@ func main() {
 	factory.RegisterBuilder("netbox", netbox.Builder())
 	factory.RegisterBuilder("controller", controller.Builder())
 
-		// 6.0.5 Graceful shutdown context（提前初始化，供全服务生命周期使用）
+	// 6.0.5 Graceful shutdown context（提前初始化，供全服务生命周期使用）
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -237,13 +236,11 @@ func main() {
 		slog.Info("memory config repository enabled (fallback)")
 	}
 
-
 	configMgr = service.NewConfigManager(configRepo, nil, snapMgr, "configs/config.yaml", *cfg)
 	if err := configMgr.LoadAndApply(ctx); err != nil {
 		slog.Warn("load dynamic configurations failed, using defaults", "error", err)
 	}
 
-	
 	// ── 从数据库动态配置覆盖 EventBus 参数 ─────────────────
 	// 用 UI 保存到 PostgreSQL 的动态配置覆盖 config.yaml 默认值
 	{
@@ -262,7 +259,7 @@ func main() {
 			cfg.Channel.BufferSize = dynCfg.ChannelBuffer
 		}
 	}
-// 6. 初始化事件总线层（EventBus Layer）
+	// 6. 初始化事件总线层（EventBus Layer）
 	// EventBus 是数据源和图数据库写入之间的中间管道层。
 	// cfg.EventBus.Mode 决定使用哪种实现：
 	//   - "channel": 内存 Channel（默认，V1 兼容）
@@ -376,7 +373,6 @@ func main() {
 		}
 	}
 
-	
 	scheduler := service.NewSyncScheduler(syncSvc)
 	defer scheduler.Stop()
 	configMgr.SetScheduler(scheduler)
@@ -410,8 +406,6 @@ func main() {
 		service.WithAnalysisSnapshotManager(snapMgr),
 		service.WithAnalysisAlertService(alertSvc),
 	)
-
-
 
 	// 10.3 初始化 ProviderRepository 与 ProviderManager (多源数据中台，动态管理所有数据源)
 	var providerRepo repository.ProviderRepository

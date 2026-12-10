@@ -267,4 +267,3 @@ func (s *AlertService) BatchRestoreAlerts(ctx context.Context, identifiers []str
 	}
 	return count, nil
 }
-

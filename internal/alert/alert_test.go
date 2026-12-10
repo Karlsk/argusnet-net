@@ -208,7 +208,6 @@ func loadTestRegistry(t *testing.T) *schemaRegistryForTest {
 	return reg
 }
 
-
 func TestAlertAggregator_DeduplicationAndGrouping(t *testing.T) {
 	cfg := alert.AggregatorConfig{}
 	agg := alert.NewAlertAggregator(cfg)
@@ -720,8 +719,8 @@ func TestAlertAggregator_TemplatePipelineGrouping(t *testing.T) {
 		StartedAt:  now,
 		EntityName: "pe-01",
 		Labels: map[string]string{
-			"env":       "PROD",
-			"uri":       "interface:pe-01:ge-0-0-1",
+			"env": "PROD",
+			"uri": "interface:pe-01:ge-0-0-1",
 		},
 	}
 
@@ -733,8 +732,8 @@ func TestAlertAggregator_TemplatePipelineGrouping(t *testing.T) {
 		StartedAt:  now.Add(30 * time.Second),
 		EntityName: "pe-01",
 		Labels: map[string]string{
-			"env":       "prod",
-			"uri":       "isis:pe-01",
+			"env": "prod",
+			"uri": "isis:pe-01",
 		},
 	}
 
@@ -746,8 +745,8 @@ func TestAlertAggregator_TemplatePipelineGrouping(t *testing.T) {
 		StartedAt:  now.Add(40 * time.Second),
 		EntityName: "pe-02",
 		Labels: map[string]string{
-			"env":       "prod",
-			"uri":       "interface:pe-02:ge-0-0-1",
+			"env": "prod",
+			"uri": "interface:pe-02:ge-0-0-1",
 		},
 	}
 
@@ -933,6 +932,3 @@ func TestAlertAggregator_UnmatchedAlertGhostIncidentPrevention(t *testing.T) {
 	require.NotNil(t, targetAlert)
 	assert.Empty(t, targetAlert.IncidentID, "场景驱动模式下被忽略的告警，其 IncidentID 应保持为空，不能被幽灵关联历史事件 %s", historyIncID)
 }
-
-
-

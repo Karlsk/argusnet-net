@@ -215,4 +215,3 @@ func (h *RCAHandler) GetRCAStats(c *gin.Context) {
 		"data":    stats,
 	})
 }
-

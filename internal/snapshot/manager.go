@@ -72,18 +72,18 @@ type RelChange struct {
 // SnapshotManager 管理快照的创建、存储、恢复和清理。
 // 通过 YAML 多文档文件实现快照归档，通过 Neo4j 逻辑 DB 实现活跃快照。
 type SnapshotManager struct {
-	graph         graph.GraphDB
-	lock          *GraphLock
-	snapDir       string
-	maxActive     int
-	lastAccess    map[string]time.Time
-	mu            sync.Mutex                    // 保护 lastAccess
-	metaCache     map[string]SnapshotMeta       // 新增: name → meta 缓存
-	cacheMu       sync.RWMutex                  // 新增: 缓存读写锁
-	cacheReady    bool                          // 新增: 缓存是否已预热
-	auditLog      *AuditLog                     // V1-18: 审计日志
-	retentionDays int                           // V1-20: TTL 保留天数，0 = 不自动清理
-	repo          repository.SnapshotRepository // V2-06: 元数据持久化（nil 时走 metaCache）
+	graph          graph.GraphDB
+	lock           *GraphLock
+	snapDir        string
+	maxActive      int
+	lastAccess     map[string]time.Time
+	mu             sync.Mutex                    // 保护 lastAccess
+	metaCache      map[string]SnapshotMeta       // 新增: name → meta 缓存
+	cacheMu        sync.RWMutex                  // 新增: 缓存读写锁
+	cacheReady     bool                          // 新增: 缓存是否已预热
+	auditLog       *AuditLog                     // V1-18: 审计日志
+	retentionDays  int                           // V1-20: TTL 保留天数，0 = 不自动清理
+	repo           repository.SnapshotRepository // V2-06: 元数据持久化（nil 时走 metaCache）
 	activeSnapshot string                        // 当前恢复应用中的快照名称
 	activeMu       sync.RWMutex                  // 保护 activeSnapshot 读写
 }

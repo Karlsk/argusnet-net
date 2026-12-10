@@ -70,10 +70,10 @@ type ServiceImpact struct {
 
 // AffectedNode 受影响节点。
 type AffectedNode struct {
-	URI      string         `json:"uri"`                // 节点 URI
-	Label    string         `json:"label"`              // 节点标签
-	Distance int            `json:"distance"`           // 距源节点距离 (0 = 根节点, 1 = 直连, 2 = 间接)
-	Details  map[string]any `json:"details,omitempty"`  // 额外属性快照
+	URI      string         `json:"uri"`               // 节点 URI
+	Label    string         `json:"label"`             // 节点标签
+	Distance int            `json:"distance"`          // 距源节点距离 (0 = 根节点, 1 = 直连, 2 = 间接)
+	Details  map[string]any `json:"details,omitempty"` // 额外属性快照
 }
 
 // AffectedRel 受影响关系。

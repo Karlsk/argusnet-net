@@ -96,4 +96,3 @@ func (r *ConnectorRegistry) Unregister(name string) {
 	defer r.mu.Unlock()
 	delete(r.connectors, name)
 }
-

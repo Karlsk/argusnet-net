@@ -22,12 +22,12 @@ import (
 // ── mock analysisService ──
 
 type mockAnalysisService struct {
-	result       *service.TopologyResult
-	err          error
-	timelineRes  *service.TopologyTimelineResult
-	timelineErr  error
-	blastResult  *engine.ImpactResult
-	blastErr     error
+	result      *service.TopologyResult
+	err         error
+	timelineRes *service.TopologyTimelineResult
+	timelineErr error
+	blastResult *engine.ImpactResult
+	blastErr    error
 	// 捕获调用参数
 	lastLabel         string
 	lastLimit         int
@@ -461,4 +461,3 @@ func TestEvaluateBlastRadius_InternalError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, response.CodeTopologyQueryFailed, body.Code)
 }
-

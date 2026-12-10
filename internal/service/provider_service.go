@@ -312,4 +312,3 @@ func splitBrokers(s string) []string {
 	}
 	return result
 }
-

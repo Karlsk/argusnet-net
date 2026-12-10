@@ -187,4 +187,3 @@ func (h *ConnectorHandler) ToggleStatus(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"message": "connector status updated successfully", "status": statusStr})
 }
-

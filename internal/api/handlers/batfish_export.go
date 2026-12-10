@@ -56,10 +56,10 @@ func NewBatfishExportHandler(
 
 // nodeJSON 对应 node.json 中每个设备条目。
 type nodeJSON struct {
-	SchemaVersion int           `json:"schema_version"`
-	Scope         string        `json:"scope"`
-	Mode          string        `json:"mode"`
-	Devices       []nodeDevice  `json:"devices"`
+	SchemaVersion int          `json:"schema_version"`
+	Scope         string       `json:"scope"`
+	Mode          string       `json:"mode"`
+	Devices       []nodeDevice `json:"devices"`
 }
 
 type nodeDevice struct {
@@ -319,4 +319,3 @@ func sha256Hex(content string) string {
 	h := sha256.Sum256([]byte(content))
 	return fmt.Sprintf("%x", h)
 }
-

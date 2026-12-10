@@ -14,15 +14,15 @@ const (
 
 // User 平台用户模型
 type User struct {
-	ID          int64      `json:"id"`
-	Username    string     `json:"username"`
-	Name        string     `json:"name"`
-	Email       string     `json:"email"`
-	Avatar      string     `json:"avatar"`
-	Role        Role       `json:"role"`
-	AuthSource  string     `json:"auth_source"` // oauth2 / local / mock
-	OAuthSub    string     `json:"oauth_sub,omitempty"`
-	PasswordHash string     `json:"-"`          // 本地认证密码 bcrypt 哈希，禁止序列化泄露
+	ID           int64      `json:"id"`
+	Username     string     `json:"username"`
+	Name         string     `json:"name"`
+	Email        string     `json:"email"`
+	Avatar       string     `json:"avatar"`
+	Role         Role       `json:"role"`
+	AuthSource   string     `json:"auth_source"` // oauth2 / local / mock
+	OAuthSub     string     `json:"oauth_sub,omitempty"`
+	PasswordHash string     `json:"-"` // 本地认证密码 bcrypt 哈希，禁止序列化泄露
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`

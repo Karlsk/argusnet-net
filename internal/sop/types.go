@@ -22,22 +22,22 @@ const (
 type RCANodeStatus string
 
 const (
-	NodeStatusWaiting  RCANodeStatus = "waiting"
-	NodeStatusRunning  RCANodeStatus = "running"
-	NodeStatusSuccess  RCANodeStatus = "success" // deprecated, use NodeStatusCompleted
+	NodeStatusWaiting   RCANodeStatus = "waiting"
+	NodeStatusRunning   RCANodeStatus = "running"
+	NodeStatusSuccess   RCANodeStatus = "success" // deprecated, use NodeStatusCompleted
 	NodeStatusCompleted RCANodeStatus = "completed"
-	NodeStatusFailed   RCANodeStatus = "failed"
+	NodeStatusFailed    RCANodeStatus = "failed"
 )
 
 // RCASOPNode 单个 SOP 节点的执行结果定义
 type RCASOPNode struct {
 	ID            string         `json:"id"`
 	Name          string         `json:"name"`
-	Category      string         `json:"category"`                   // topology | telemetry | protocol | change | ai_decision
-	NodeType      string         `json:"node_type,omitempty"`        // llm | mcp | system | plan | python | workflow | cancel
-	ExecType      string         `json:"exec_type,omitempty"`        // cli | llm | system ...
-	MCPTool       string         `json:"mcp_tool,omitempty"`         // sdn_run_command 等
-	LLMModel      string         `json:"llm_model,omitempty"`        // MiniMax-M2.5 等
+	Category      string         `json:"category"`            // topology | telemetry | protocol | change | ai_decision
+	NodeType      string         `json:"node_type,omitempty"` // llm | mcp | system | plan | python | workflow | cancel
+	ExecType      string         `json:"exec_type,omitempty"` // cli | llm | system ...
+	MCPTool       string         `json:"mcp_tool,omitempty"`  // sdn_run_command 等
+	LLMModel      string         `json:"llm_model,omitempty"` // MiniMax-M2.5 等
 	Status        RCANodeStatus  `json:"status"`
 	DurationMs    int64          `json:"duration_ms,omitempty"`
 	Summary       string         `json:"summary"`
@@ -67,14 +67,14 @@ type RCAResult struct {
 
 // SOPAnalyzeRequest 平台内部组装的分析请求体
 type SOPAnalyzeRequest struct {
-	IncidentID   string                    `json:"incident_id"`
-	Title        string                    `json:"title"`
-	Severity     string                    `json:"severity"`
-	PrimaryURI   string                    `json:"primary_uri"`
-	AffectedURIs []string                  `json:"affected_uris"`
+	IncidentID   string                   `json:"incident_id"`
+	Title        string                   `json:"title"`
+	Severity     string                   `json:"severity"`
+	PrimaryURI   string                   `json:"primary_uri"`
+	AffectedURIs []string                 `json:"affected_uris"`
 	Alerts       []*alert.NormalizedAlert `json:"alerts"`
-	WindowStart  time.Time                 `json:"window_start"`
-	WindowEnd    time.Time                 `json:"window_end"`
+	WindowStart  time.Time                `json:"window_start"`
+	WindowEnd    time.Time                `json:"window_end"`
 }
 
 // SOPStreamEvent 向前端 SSE 推送的增量事件消息
@@ -113,21 +113,21 @@ type XWRCASubmitResponse struct {
 
 // XWRCAStepPayload SSE event: step 载荷
 type XWRCAStepPayload struct {
-	StepID        string         `json:"step_id"`
-	NodeName      string         `json:"node_name"`
-	NodeType      string         `json:"node_type"`
-	ExecType      string         `json:"exec_type"`
-	MCPTool       string         `json:"mcp_tool"`
-	LLMModel      string         `json:"llm_model"`
-	ElapsedMs     int64          `json:"elapsed_ms"`
-	StepResult    string         `json:"step_result"`
-	NextStep      string         `json:"next_step"`
-	Error         any            `json:"error"`
-	Status        string         `json:"status"` // running | completed | failed | canceled
-	Stage         string         `json:"stage"`  // triage | diagnosis | summary
-	SubWorkflowID string         `json:"sub_workflow_id"`
-	Title         string         `json:"title"`
-	IsInternal    bool           `json:"is_internal"`
+	StepID           string         `json:"step_id"`
+	NodeName         string         `json:"node_name"`
+	NodeType         string         `json:"node_type"`
+	ExecType         string         `json:"exec_type"`
+	MCPTool          string         `json:"mcp_tool"`
+	LLMModel         string         `json:"llm_model"`
+	ElapsedMs        int64          `json:"elapsed_ms"`
+	StepResult       string         `json:"step_result"`
+	NextStep         string         `json:"next_step"`
+	Error            any            `json:"error"`
+	Status           string         `json:"status"` // running | completed | failed | canceled
+	Stage            string         `json:"stage"`  // triage | diagnosis | summary
+	SubWorkflowID    string         `json:"sub_workflow_id"`
+	Title            string         `json:"title"`
+	IsInternal       bool           `json:"is_internal"`
 	InputData        map[string]any `json:"input_data"`
 	OutputData       map[string]any `json:"output_data"`
 	ExecutionDetails map[string]any `json:"execution_details,omitempty"`

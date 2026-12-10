@@ -10,12 +10,12 @@ import (
 	"net/http"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/oauth2"
 	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/user"
 	"gitlab.com/pml/network-digital-twin/pkg/auth"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 )
 
 var (
@@ -401,4 +401,3 @@ func (s *AuthService) DeleteUser(ctx context.Context, currentUserID, targetUserI
 	}
 	return s.userRepo.DeleteUser(ctx, targetUserID)
 }
-

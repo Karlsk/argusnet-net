@@ -101,26 +101,26 @@ func TestMemAlertRepository_HasRCAFilter(t *testing.T) {
 	repo := repository.NewMemAlertRepository()
 
 	inc1 := &alert.Incident{
-		ID:           "inc-has-rca",
-		Title:        "故障1 (已分析)",
-		Severity:     alert.SeverityCritical,
-		PrimaryURI:   "device:core-01",
-		Status:       alert.IncidentStatusOpen,
-		HasRCAReport: true,
+		ID:             "inc-has-rca",
+		Title:          "故障1 (已分析)",
+		Severity:       alert.SeverityCritical,
+		PrimaryURI:     "device:core-01",
+		Status:         alert.IncidentStatusOpen,
+		HasRCAReport:   true,
 		RCAReportCount: 2,
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 	inc2 := &alert.Incident{
-		ID:           "inc-no-rca",
-		Title:        "故障2 (未分析)",
-		Severity:     alert.SeverityWarning,
-		PrimaryURI:   "device:agg-01",
-		Status:       alert.IncidentStatusOpen,
-		HasRCAReport: false,
+		ID:             "inc-no-rca",
+		Title:          "故障2 (未分析)",
+		Severity:       alert.SeverityWarning,
+		PrimaryURI:     "device:agg-01",
+		Status:         alert.IncidentStatusOpen,
+		HasRCAReport:   false,
 		RCAReportCount: 0,
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 
 	require.NoError(t, repo.SaveIncident(ctx, inc1))
@@ -214,4 +214,3 @@ func TestMemAlertRepository_SaveAlertsBatchAndListAlertsPaged(t *testing.T) {
 	assert.Equal(t, 1, kwRes.Total)
 	assert.Equal(t, "Telemetry连接失败", kwRes.Items[0].Name)
 }
-

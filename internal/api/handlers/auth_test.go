@@ -274,4 +274,3 @@ func TestAuth_ChangePasswordAndUserManagement(t *testing.T) {
 	router.ServeHTTP(wDel, reqDel)
 	assert.Equal(t, http.StatusOK, wDel.Code)
 }
-

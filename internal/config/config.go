@@ -169,7 +169,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("postgres.enabled", false)
 	v.SetDefault("postgres.max_conns", 10)
 	v.SetDefault("postgres.min_conns", 2)
-	v.SetDefault("observability.otel_endpoint", "")                  // 默认 Noop
+	v.SetDefault("observability.otel_endpoint", "") // 默认 Noop
 	v.SetDefault("observability.service_name", "network-digital-twin")
 	v.SetDefault("sop.enabled", true)
 	v.SetDefault("sop.base_url", "http://127.0.0.1:7801")

@@ -44,9 +44,9 @@ func (m *mockEngineGraphDB) Query(ctx context.Context, db string, cypher string,
 	}
 	return nil, nil
 }
-func (m *mockEngineGraphDB) ClearDB(_ context.Context, _ string) error          { return nil }
-func (m *mockEngineGraphDB) CloneDB(_ context.Context, _, _ string) error       { return nil }
-func (m *mockEngineGraphDB) ListDBs(_ context.Context) ([]string, error)        { return nil, nil }
+func (m *mockEngineGraphDB) ClearDB(_ context.Context, _ string) error         { return nil }
+func (m *mockEngineGraphDB) CloneDB(_ context.Context, _, _ string) error      { return nil }
+func (m *mockEngineGraphDB) ListDBs(_ context.Context) ([]string, error)       { return nil, nil }
 func (m *mockEngineGraphDB) HasDB(_ context.Context, _ string) (bool, error)   { return false, nil }
 func (m *mockEngineGraphDB) EnsureIndexes(_ context.Context, _ []string) error { return nil }
 

@@ -289,4 +289,3 @@ func (h *AuthHandler) DeleteUser(c *gin.Context) {
 
 	response.OK(c, gin.H{"message": "用户已成功删除"})
 }
-

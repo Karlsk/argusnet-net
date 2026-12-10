@@ -186,4 +186,3 @@ func (s *ConnectorService) ToggleStatus(ctx context.Context, name string, enable
 	slog.Info("connector enabled and registered", "name", name)
 	return nil
 }
-

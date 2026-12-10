@@ -32,7 +32,6 @@ type AlertRepository interface {
 	SaveAlertsBatch(ctx context.Context, alerts []*alert.NormalizedAlert) error
 	ListAlertsPaged(ctx context.Context, query alert.AlertQueryParams) (*alert.AlertPageResult, error)
 
-
 	// 规则专表接口
 	ListFilterRules(ctx context.Context) ([]*alert.FilterRule, error)
 	SaveFilterRulesBatch(ctx context.Context, rules []alert.FilterRule) error

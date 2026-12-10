@@ -112,8 +112,8 @@ func TestSnapshotManager_Delete_HasDBError(t *testing.T) {
 
 func TestSnapshotManager_Delete_ClearDBError(t *testing.T) {
 	gdb := &mockGraphDB{
-		hasDBResult:  map[string]bool{"snap-x": true},
-		clearDBErr:   fmt.Errorf("clear failed"),
+		hasDBResult: map[string]bool{"snap-x": true},
+		clearDBErr:  fmt.Errorf("clear failed"),
 	}
 	lock := NewGraphLock()
 	snapDir := t.TempDir()
@@ -389,9 +389,9 @@ func writeTestSnapshotYAML(t *testing.T, dir, name string, nodeCount, relCount i
 		Props  map[string]any `yaml:"props"`
 	}
 	type yamlRel struct {
-		Type  string `yaml:"type"`
-		From  string `yaml:"from"`
-		To    string `yaml:"to"`
+		Type  string         `yaml:"type"`
+		From  string         `yaml:"from"`
+		To    string         `yaml:"to"`
 		Props map[string]any `yaml:"props,omitempty"`
 	}
 

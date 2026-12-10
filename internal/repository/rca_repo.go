@@ -149,7 +149,6 @@ func (r *PGRCARepository) CreateReport(ctx context.Context, report *RCAReportRec
 	return report, nil
 }
 
-
 func (r *PGRCARepository) UpdateReport(ctx context.Context, report *RCAReportRecord) error {
 	if r.pool == nil {
 		return errors.New("pg pool is nil")
@@ -863,4 +862,3 @@ func (m *MemRCARepository) GetStats(_ context.Context) (*RCAStats, error) {
 
 	return stats, nil
 }
-

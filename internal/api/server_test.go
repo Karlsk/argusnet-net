@@ -464,4 +464,3 @@ func TestServer_EmbeddedWebUI(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, wAPI.Code)
 	assert.Contains(t, wAPI.Body.String(), "endpoint not found")
 }
-

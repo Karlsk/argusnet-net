@@ -30,11 +30,11 @@ type ControllerAPIPaths struct {
 	LoginLogs     string // GET 用户登录日志
 
 	// ── 拓扑综合查询 ──
-	Topology      string // GET 完整拓扑（节点+链路）
-	TopologyNodes string // GET 拓扑节点列表
-	TopologyLinks string // GET 拓扑链路列表
-	LinkMetrics   string // GET 链路指标
-	L2Links       string // GET 二层链路拓扑（路径前缀，追加 /{name}/l2link）
+	Topology       string // GET 完整拓扑（节点+链路）
+	TopologyNodes  string // GET 拓扑节点列表
+	TopologyLinks  string // GET 拓扑链路列表
+	LinkMetrics    string // GET 链路指标
+	L2Links        string // GET 二层链路拓扑（路径前缀，追加 /{name}/l2link）
 	SRTEPathDetail string // GET SR-TE 隧道策略详情（路径前缀，追加 /{id}）
 }
 

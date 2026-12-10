@@ -160,4 +160,3 @@ func TestRCAHandler_SubmitFeedback(t *testing.T) {
 	r.ServeHTTP(w2, req2)
 	assert.Equal(t, http.StatusBadRequest, w2.Code)
 }
-
