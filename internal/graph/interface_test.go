@@ -36,6 +36,21 @@ func (s *stubGraphDB) CloneDB(_ context.Context, _, _ string) error      { retur
 func (s *stubGraphDB) ListDBs(_ context.Context) ([]string, error)       { return nil, nil }
 func (s *stubGraphDB) HasDB(_ context.Context, _ string) (bool, error)   { return false, nil }
 func (s *stubGraphDB) EnsureIndexes(_ context.Context, _ []string) error { return nil }
+func (s *stubGraphDB) GetNodeByURI(_ context.Context, _ string, _ string) (*assembler.Node, error) {
+	return nil, nil
+}
+func (s *stubGraphDB) ListNodes(_ context.Context, _ string, _ string, _, _ int) ([]assembler.Node, int, error) {
+	return nil, 0, nil
+}
+func (s *stubGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []string, _ string) ([]NeighborEdge, error) {
+	return nil, nil
+}
+func (s *stubGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+	return &assembler.GraphModel{}, nil
+}
+func (s *stubGraphDB) DiffDBs(_ context.Context, _, _ string) (*GraphDiff, error) {
+	return &GraphDiff{}, nil
+}
 
 // Compile-time check: stubGraphDB must satisfy GraphDB interface.
 var _ GraphDB = (*stubGraphDB)(nil)
@@ -43,7 +58,7 @@ var _ GraphDB = (*stubGraphDB)(nil)
 // --- Interface method count and db parameter verification ---
 
 func TestGraphDBMethodCount(t *testing.T) {
-	// This test documents the expected 13 methods of GraphDB.
+	// This test documents the expected 18 methods of GraphDB.
 	// If a method is added or removed, the stubGraphDB above will fail
 	// to compile, and this test serves as documentation.
 	var db GraphDB = &stubGraphDB{}
@@ -65,6 +80,13 @@ func TestGraphDBMethodCount(t *testing.T) {
 	_, _ = db.Query(ctx, "default", "MATCH (n) RETURN n", nil)
 	_, _ = db.BuildCypher("create", "default", nil, nil, nil)
 
+	// Category: 强类型语义查询 (5 methods)
+	_, _ = db.GetNodeByURI(ctx, "default", "device:SN001")
+	_, _, _ = db.ListNodes(ctx, "default", "Device", 0, 10)
+	_, _ = db.GetNeighbors(ctx, "default", "device:SN001", []string{"HAS_INTERFACE"}, DirectionBoth)
+	_, _ = db.GetFullGraph(ctx, "default")
+	_, _ = db.DiffDBs(ctx, "default", "snap-1")
+
 	// Category: 逻辑 DB 管理 (4 methods)
 	_ = db.ClearDB(ctx, "default")
 	_ = db.CloneDB(ctx, "source", "target")
@@ -73,6 +95,50 @@ func TestGraphDBMethodCount(t *testing.T) {
 
 	// Category: 索引管理 (1 method)
 	_ = db.EnsureIndexes(ctx, []string{"Device"})
+}
+
+func TestGraphDBFrozenTypesAndConstants(t *testing.T) {
+	if DirectionOut != "OUT" || DirectionIn != "IN" || DirectionBoth != "BOTH" {
+		t.Fatalf("unexpected direction constants: OUT=%q IN=%q BOTH=%q", DirectionOut, DirectionIn, DirectionBoth)
+	}
+	if ErrCypherUnsupportedInPGMemory == nil {
+		t.Fatal("ErrCypherUnsupportedInPGMemory must not be nil")
+	}
+
+	edge := NeighborEdge{
+		Direction: DirectionOut,
+		RelType:   "HAS_INTERFACE",
+		RelProps:  map[string]any{"weight": 1},
+		Peer:      assembler.Node{Labels: []string{"Resource", "Interface"}, URI: "iface:1"},
+	}
+	if edge.Direction != "OUT" || edge.RelType != "HAS_INTERFACE" || edge.Peer.URI != "iface:1" {
+		t.Fatalf("unexpected NeighborEdge: %+v", edge)
+	}
+
+	diff := GraphDiff{
+		AddedNodes:   []assembler.Node{{URI: "device:2"}},
+		RemovedNodes: []assembler.Node{{URI: "device:0"}},
+		ChangedNodes: []NodeDiff{{
+			URI:            "device:1",
+			Label:          "Device",
+			AddedFields:    map[string]any{"k1": "v1"},
+			RemovedFields:  map[string]any{"k2": "v2"},
+			ModifiedFields: map[string]FieldDiff{"k3": {Old: "a", New: "b"}},
+		}},
+		AddedRels:   []assembler.Relation{{Type: "CONNECTED_TO", From: "a", To: "b"}},
+		RemovedRels: []assembler.Relation{{Type: "CONNECTED_TO", From: "c", To: "d"}},
+		ChangedRels: []RelDiff{{
+			Type:           "CONNECTED_TO",
+			From:           "a",
+			To:             "b",
+			AddedFields:    map[string]any{"r1": 1},
+			RemovedFields:  map[string]any{"r2": 2},
+			ModifiedFields: map[string]FieldDiff{"r3": {Old: 1, New: 2}},
+		}},
+	}
+	if len(diff.ChangedNodes) != 1 || len(diff.ChangedRels) != 1 {
+		t.Fatalf("unexpected GraphDiff: %+v", diff)
+	}
 }
 
 // --- db parameter presence verification ---

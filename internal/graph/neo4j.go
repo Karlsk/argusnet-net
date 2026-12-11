@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
@@ -794,4 +795,219 @@ func (c *neo4jClient) EnsureIndexes(ctx context.Context, labels []string) error 
 
 	slog.Info("ensure indexes completed", "count", len(labels))
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// P2_spec_05: Neo4jClient 5 个强类型语义查询方法（保持双驱动兼容）
+// ---------------------------------------------------------------------------
+
+var validCypherLabelRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func extractLabelsSlice(val any) []string {
+	switch v := val.(type) {
+	case []string:
+		out := make([]string, len(v))
+		copy(out, v)
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func extractNodeProps(val any) map[string]any {
+	m, _ := val.(map[string]any)
+	return cloneProps(m)
+}
+
+// GetNodeByURI 按 URI 精确查询单个节点；未找到返回 (nil, nil)，返回属性剥离内部 _db 并深拷贝。
+func (c *neo4jClient) GetNodeByURI(ctx context.Context, db string, uri string) (*assembler.Node, error) {
+	rows, err := c.Query(ctx, db,
+		"MATCH (n {_db: $_db, uri: $uri}) RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props LIMIT 1",
+		map[string]any{"uri": uri},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get node by uri %q: %w", uri, err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	row := rows[0]
+	gotURI, _ := row["uri"].(string)
+	return &assembler.Node{
+		Labels: extractLabelsSlice(row["labels"]),
+		URI:    gotURI,
+		Props:  extractNodeProps(row["props"]),
+	}, nil
+}
+
+// ListNodes 按标签查询节点并按 URI 升序排序；limit <= 0 返回 offset 后的全量不截断。
+func (c *neo4jClient) ListNodes(ctx context.Context, db string, label string, offset, limit int) ([]assembler.Node, int, error) {
+	matchPattern := "(n {_db: $_db})"
+	if label != "" {
+		if !validCypherLabelRe.MatchString(label) {
+			return nil, 0, fmt.Errorf("invalid label identifier %q", label)
+		}
+		matchPattern = fmt.Sprintf("(n:%s {_db: $_db})", label)
+	}
+
+	countRows, err := c.Query(ctx, db,
+		fmt.Sprintf("MATCH %s RETURN count(n) AS total", matchPattern),
+		nil,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list nodes count: %w", err)
+	}
+	total := 0
+	if len(countRows) > 0 {
+		if f, ok := toFloat64(countRows[0]["total"]); ok {
+			total = int(f)
+		}
+	}
+
+	if offset < 0 {
+		offset = 0
+	}
+	params := map[string]any{"offset": offset}
+	cypher := fmt.Sprintf("MATCH %s RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props ORDER BY n.uri ASC SKIP $offset", matchPattern)
+	if limit > 0 {
+		params["limit"] = limit
+		cypher += " LIMIT $limit"
+	}
+
+	rows, err := c.Query(ctx, db, cypher, params)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list nodes query: %w", err)
+	}
+	nodes := make([]assembler.Node, 0, len(rows))
+	for _, row := range rows {
+		uri, _ := row["uri"].(string)
+		nodes = append(nodes, assembler.Node{
+			Labels: extractLabelsSlice(row["labels"]),
+			URI:    uri,
+			Props:  extractNodeProps(row["props"]),
+		})
+	}
+	return nodes, total, nil
+}
+
+// GetNeighbors 查询节点的一跳相邻边与对端节点；direction 取值 OUT/IN/BOTH（默认 BOTH）。
+func (c *neo4jClient) GetNeighbors(ctx context.Context, db string, uri string, relTypes []string, direction string) ([]NeighborEdge, error) {
+	if direction == "" {
+		direction = DirectionBoth
+	}
+	rtParam := relTypes
+	if rtParam == nil {
+		rtParam = []string{}
+	}
+
+	var edges []NeighborEdge
+	queryDir := func(dir string, cypher string) error {
+		rows, err := c.Query(ctx, db, cypher, map[string]any{
+			"uri":      uri,
+			"relTypes": rtParam,
+		})
+		if err != nil {
+			return fmt.Errorf("get neighbors (%s) %q: %w", dir, uri, err)
+		}
+		for _, row := range rows {
+			relType, _ := row["rel_type"].(string)
+			peerURI, _ := row["peer_uri"].(string)
+			edges = append(edges, NeighborEdge{
+				Direction: dir,
+				RelType:   relType,
+				RelProps:  extractNodeProps(row["rel_props"]),
+				Peer: assembler.Node{
+					Labels: extractLabelsSlice(row["peer_labels"]),
+					URI:    peerURI,
+					Props:  extractNodeProps(row["peer_props"]),
+				},
+			})
+		}
+		return nil
+	}
+
+	if direction == DirectionOut || direction == DirectionBoth {
+		if err := queryDir(DirectionOut,
+			"MATCH (n {_db: $_db, uri: $uri})-[r]->(peer {_db: $_db}) "+
+				"WHERE size($relTypes) = 0 OR type(r) IN $relTypes "+
+				"RETURN type(r) AS rel_type, properties(r) AS rel_props, labels(peer) AS peer_labels, peer.uri AS peer_uri, properties(peer) AS peer_props",
+		); err != nil {
+			return nil, err
+		}
+	}
+	if direction == DirectionIn || direction == DirectionBoth {
+		if err := queryDir(DirectionIn,
+			"MATCH (peer {_db: $_db})-[r]->(n {_db: $_db, uri: $uri}) "+
+				"WHERE size($relTypes) = 0 OR type(r) IN $relTypes "+
+				"RETURN type(r) AS rel_type, properties(r) AS rel_props, labels(peer) AS peer_labels, peer.uri AS peer_uri, properties(peer) AS peer_props",
+		); err != nil {
+			return nil, err
+		}
+	}
+	if edges == nil {
+		return []NeighborEdge{}, nil
+	}
+	return edges, nil
+}
+
+// GetFullGraph 读取逻辑 DB 全部节点与关系，剥离内部 _db 属性。
+func (c *neo4jClient) GetFullGraph(ctx context.Context, db string) (*assembler.GraphModel, error) {
+	nodeRows, err := c.Query(ctx, db,
+		"MATCH (n {_db: $_db}) RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props ORDER BY n.uri ASC",
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get full graph nodes %q: %w", db, err)
+	}
+	relRows, err := c.Query(ctx, db,
+		"MATCH (a {_db: $_db})-[r]->(b {_db: $_db}) RETURN type(r) AS type, a.uri AS from, b.uri AS to, properties(r) AS props",
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get full graph rels %q: %w", db, err)
+	}
+
+	nodes := make([]assembler.Node, 0, len(nodeRows))
+	for _, row := range nodeRows {
+		uri, _ := row["uri"].(string)
+		nodes = append(nodes, assembler.Node{
+			Labels: extractLabelsSlice(row["labels"]),
+			URI:    uri,
+			Props:  extractNodeProps(row["props"]),
+		})
+	}
+	rels := make([]assembler.Relation, 0, len(relRows))
+	for _, row := range relRows {
+		typ, _ := row["type"].(string)
+		from, _ := row["from"].(string)
+		to, _ := row["to"].(string)
+		rels = append(rels, assembler.Relation{
+			Type:  typ,
+			From:  from,
+			To:    to,
+			Props: extractNodeProps(row["props"]),
+		})
+	}
+	return &assembler.GraphModel{Nodes: nodes, Relations: rels}, nil
+}
+
+// DiffDBs 对比两个逻辑 DB，复用公共 diffGraphModels 确保与 PGMemoryGraph 行为 100% 等价。
+func (c *neo4jClient) DiffDBs(ctx context.Context, dbA, dbB string) (*GraphDiff, error) {
+	graphA, err := c.GetFullGraph(ctx, dbA)
+	if err != nil {
+		return nil, fmt.Errorf("diff dbs load %q: %w", dbA, err)
+	}
+	graphB, err := c.GetFullGraph(ctx, dbB)
+	if err != nil {
+		return nil, fmt.Errorf("diff dbs load %q: %w", dbB, err)
+	}
+	return diffGraphModels(graphA, graphB), nil
 }

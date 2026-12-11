@@ -102,6 +102,26 @@ func (m *mockGraphDB) HasDB(_ context.Context, db string) (bool, error) {
 
 func (m *mockGraphDB) EnsureIndexes(_ context.Context, _ []string) error { return nil }
 
+func (m *mockGraphDB) GetNodeByURI(_ context.Context, _ string, _ string) (*assembler.Node, error) {
+	return nil, nil
+}
+
+func (m *mockGraphDB) ListNodes(_ context.Context, _ string, _ string, _, _ int) ([]assembler.Node, int, error) {
+	return nil, 0, nil
+}
+
+func (m *mockGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []string, _ string) ([]graph.NeighborEdge, error) {
+	return nil, nil
+}
+
+func (m *mockGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+	return &assembler.GraphModel{}, nil
+}
+
+func (m *mockGraphDB) DiffDBs(_ context.Context, _, _ string) (*graph.GraphDiff, error) {
+	return &graph.GraphDiff{}, nil
+}
+
 // ---------------------------------------------------------------------------
 // mockConnector — 可注入错误的 Connector mock
 // ---------------------------------------------------------------------------

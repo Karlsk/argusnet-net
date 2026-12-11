@@ -73,20 +73,73 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 3. 初始化 Neo4j 客户端
-	gdb, err := graph.NewNeo4jClient(cfg.Neo4J)
-	if err != nil {
-		slog.Error("failed to connect neo4j", "error", err)
+	// 2.5 Graceful shutdown context（提前初始化，供 PG17、GraphDB 及全服务生命周期使用）
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// 3. 初始化 PostgreSQL 连接池并执行迁移（前置至 GraphDB 之前，确保 000021 迁移完成）
+	graphDriver := cfg.Graph.Driver
+	if graphDriver == "" {
+		graphDriver = "pg_memory"
+	}
+
+	var pgPool *pgxpool.Pool
+	if cfg.Postgres.Enabled {
+		pool, pgErr := repository.NewPGPool(ctx, repository.PGConfig{
+			URL:      cfg.Postgres.URL,
+			MaxConns: cfg.Postgres.MaxConns,
+			MinConns: cfg.Postgres.MinConns,
+		})
+		if pgErr != nil {
+			if graphDriver == "pg_memory" {
+				slog.Error("pg_memory driver requires postgresql: connection failed", "error", pgErr)
+				os.Exit(1)
+			}
+			slog.Warn("postgresql disabled: connection failed, falling back to memory", "error", pgErr)
+		} else {
+			pgPool = pool
+			defer pool.Close()
+			if migErr := repository.RunMigrations(pool); migErr != nil {
+				if graphDriver == "pg_memory" {
+					slog.Error("pg_memory driver requires postgresql migrations to succeed", "error", migErr)
+					os.Exit(1)
+				}
+				slog.Warn("database migrations failed", "error", migErr)
+			}
+			slog.Info("postgresql connected")
+		}
+	} else if graphDriver == "pg_memory" {
+		slog.Error("pg_memory driver requires postgres.enabled=true")
+		os.Exit(1)
+	}
+
+	// 3.5 初始化图数据库驱动（支持 pg_memory / neo4j 一键切换，默认 pg_memory）
+	var gdb graph.GraphDB
+	switch graphDriver {
+	case "pg_memory":
+		gdb, err = graph.NewPGMemoryGraph(ctx, pgPool, cfg.Snapshot.MaxActive)
+		if err != nil {
+			slog.Error("failed to init pg_memory graph driver", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("graph driver initialized", "driver", "pg_memory", "max_active_dbs", cfg.Snapshot.MaxActive)
+	case "neo4j":
+		gdb, err = graph.NewNeo4jClient(cfg.Neo4J)
+		if err != nil {
+			slog.Error("failed to connect neo4j", "error", err)
+			os.Exit(1)
+		}
+		allLabels := collectAllLabels(reg)
+		if err := gdb.EnsureIndexes(ctx, allLabels); err != nil {
+			slog.Error("failed to ensure indexes", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("graph driver initialized", "driver", "neo4j", "uri", cfg.Neo4J.URI)
+	default:
+		slog.Error("unsupported graph driver", "driver", graphDriver)
 		os.Exit(1)
 	}
 	defer gdb.Close()
-
-	// 3.1 收集所有 Label（含基类），创建 Neo4j 索引
-	allLabels := collectAllLabels(reg)
-	if err := gdb.EnsureIndexes(context.Background(), allLabels); err != nil {
-		slog.Error("failed to ensure indexes", "error", err)
-		os.Exit(1)
-	}
 
 	// 4. 初始化 GraphLock、Normalizer、GraphAssembler
 	lock := snapshot.NewGraphLock()
@@ -104,31 +157,6 @@ func main() {
 	})
 	factory.RegisterBuilder("netbox", netbox.Builder())
 	factory.RegisterBuilder("controller", controller.Builder())
-
-	// 6.0.5 Graceful shutdown context（提前初始化，供全服务生命周期使用）
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	// 7. 初始化 PostgreSQL 连接池（V2-05）
-	// pool 共享给 SnapshotRepository (V2-06) 和 SyncLogRepository (V2-07)
-	var pgPool *pgxpool.Pool
-	if cfg.Postgres.Enabled {
-		pool, pgErr := repository.NewPGPool(ctx, repository.PGConfig{
-			URL:      cfg.Postgres.URL,
-			MaxConns: cfg.Postgres.MaxConns,
-			MinConns: cfg.Postgres.MinConns,
-		})
-		if pgErr != nil {
-			slog.Warn("postgresql disabled: connection failed, falling back to memory", "error", pgErr)
-		} else {
-			pgPool = pool
-			defer pool.Close()
-			if migErr := repository.RunMigrations(pool); migErr != nil {
-				slog.Warn("database migrations failed", "error", migErr)
-			}
-			slog.Info("postgresql connected")
-		}
-	}
 
 	// 7.0 初始化 SnapshotManager（先于 SyncService，用于 FullSync 后自动导出快照）
 	var snapOpts []snapshot.Option
