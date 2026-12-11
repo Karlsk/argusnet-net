@@ -14,6 +14,7 @@ import (
 //   - EventBus 层（Channel/Kafka）：内部事件管道，cfg.EventBus.Mode 控制实现模式
 type Config struct {
 	Neo4J         Neo4JConfig         `mapstructure:"neo4j"`
+	Graph         GraphConfig         `mapstructure:"graph"` // 图数据库驱动配置 ("pg_memory" | "neo4j")
 	Server        ServerConfig        `mapstructure:"server"`
 	Snapshot      SnapshotConfig      `mapstructure:"snapshot"`
 	Schema        SchemaConfig        `mapstructure:"schema"`
@@ -70,6 +71,11 @@ type Neo4JConfig struct {
 	User      string `mapstructure:"user"`
 	Password  string `mapstructure:"password"`
 	DefaultDB string `mapstructure:"default_db"`
+}
+
+// GraphConfig 是图数据库引擎驱动配置（v5 起默认 pg_memory，可选 neo4j 兼容）
+type GraphConfig struct {
+	Driver string `mapstructure:"driver"` // "pg_memory" | "neo4j"
 }
 
 // ServerConfig 是 HTTP 服务配置
@@ -153,6 +159,7 @@ func Load(path string) (*Config, error) {
 	v.AutomaticEnv() // 支持环境变量覆盖
 
 	// 设置默认值
+	v.SetDefault("graph.driver", "pg_memory")
 	v.SetDefault("neo4j.default_db", "default")
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("snapshot.dir", "snapshots")
@@ -198,6 +205,9 @@ func Load(path string) (*Config, error) {
 
 // applyEnvOverrides 从环境变量覆盖配置值
 func applyEnvOverrides(cfg *Config) {
+	if v := envStr("GRAPH_DRIVER"); v != "" {
+		cfg.Graph.Driver = v
+	}
 	if v := envStr("NEO4J_URI"); v != "" {
 		cfg.Neo4J.URI = v
 	}

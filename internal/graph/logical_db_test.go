@@ -64,6 +64,21 @@ func (m *mockLogicalDB) HasDB(_ context.Context, _ string) (bool, error) {
 func (m *mockLogicalDB) EnsureIndexes(_ context.Context, _ []string) error {
 	panic("not needed")
 }
+func (m *mockLogicalDB) GetNodeByURI(_ context.Context, _ string, _ string) (*assembler.Node, error) {
+	panic("not needed")
+}
+func (m *mockLogicalDB) ListNodes(_ context.Context, _ string, _ string, _, _ int) ([]assembler.Node, int, error) {
+	panic("not needed")
+}
+func (m *mockLogicalDB) GetNeighbors(_ context.Context, _ string, _ string, _ []string, _ string) ([]NeighborEdge, error) {
+	panic("not needed")
+}
+func (m *mockLogicalDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+	panic("not needed")
+}
+func (m *mockLogicalDB) DiffDBs(_ context.Context, _, _ string) (*GraphDiff, error) {
+	panic("not needed")
+}
 
 // 编译时检查
 var _ GraphDB = (*mockLogicalDB)(nil)

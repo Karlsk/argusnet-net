@@ -27,8 +27,8 @@
 | HTTP API | Gin v1.12 (`internal/api/`) | REST API + 中间件链（CORS/RequestID/Logger/Tracing/Metrics/RateLimit/CircuitBreaker/Auth）+ Swagger (`swaggo`) |
 | 前端 UI | React 19 + TypeScript 6 + Vite 8 + Ant Design 6 + Cytoscape + Three.js + Zustand (`web/`) | `oxlint` 校验，生产构建产物由 `internal/webfs/` (`//go:embed all:dist`) 嵌入 Go 二进制 |
 | 本体定义 | YAML Schema Registry (`ontology/`, `gopkg.in/yaml.v3`) | K8s CRD 风格单一数据源，支持 `Extends` 继承，新增实体/关系零代码 |
-| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000020`+） |
-| 图数据库引擎 | `GraphDB` 接口双驱动：`PGMemoryGraph`（v5 默认，PG17 + Go `RWMutex` 内存邻接图）/ Neo4j CE（可选兼容） | 逻辑多 DB 隔离（`db_name` / `_db`），业务层统一走强类型 `GraphDB` 方法（v5 起业务代码零原始 Cypher） |
+| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000021`+） |
+| 图数据库引擎 | `GraphDB` 接口双驱动：`PGMemoryGraph`（默认 `graph.driver: pg_memory`，PG17 + Go `RWMutex` 内存邻接图）/ Neo4j CE（可选 `graph.driver: neo4j`，支持 `GRAPH_DRIVER` 覆盖） | 逻辑多 DB 隔离（`db_name` / `_db`），强类型 `GraphDB` 查询（`GetNodeByURI`/`ListNodes`/`GetNeighbors`/`GetFullGraph`/`DiffDBs`），v5 起业务代码零原始 Cypher |
 | 事件总线 | 两层架构：DataSource (Webhook/Kafka) + EventBus (`channel` / `IBM/sarama` Kafka) | 支持 Kafka 不可用自动降级内存 Channel |
 | 时序监控 | InfluxDB Provider (`internal/provider/`) | 动态数据接入与骨干语义模板查询 |
 | 分析与仿真 | 纯算法引擎 (`internal/engine/`) + 外部 SOP/AIOps (`internal/sop/`) + Batfish ZIP 导出 | 爆炸半径（Impact/SPOF）、流式 RCA、Batfish 仿真快照导出 |
@@ -50,7 +50,7 @@
 | 4 | 图数据库驱动 | `internal/graph/` | `GraphDB` 强类型接口 + 双驱动（v5 默认 `PGMemoryGraph` + `Neo4jClient` 兼容）、逻辑多 DB 隔离与属性级 Diff |
 | 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
 | 6 | 事件总线 | `internal/events/` | 两层事件架构：Webhook/Kafka DataSource 与 Channel/Kafka EventBus（含自动降级） |
-| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000020`+）及各领域 PG/内存仓储实现 |
+| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000021`+）及各领域 PG/内存仓储实现 |
 | 8 | 分析与仿真引擎 | `internal/engine/` | 只读图分析：爆炸半径（`ImpactEngine`）、SPOF 与主备冗余评估、RCA/Simulation 扩展 |
 | 9 | 告警与根因排障 | `internal/alert/`, `internal/sop/` | 告警归一化/去重/聚合/关联/静默防抖、事件收敛（Incident）、外部 SOP 流式 RCA 与 v5 `IncidentHandler`/Outbox |
 | 10 | 数据源与遥测 | `internal/provider/` | 外部数据源管理与 InfluxDB 时序指标查询 |
@@ -241,14 +241,14 @@ type Response struct {
 ### PostgreSQL 17 规范（主持久化库）
 
 - 驱动与迁移：`jackc/pgx/v5`（`pgxpool`）+ `golang-migrate/migrate/v4`
-- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000020`），**必须成对编写且可逆执行**
+- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000021`），**必须成对编写且可逆执行**
 - 字段约定：时间列统一 `TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`；JSON 结构使用 `JSONB NOT NULL DEFAULT '{}'::jsonb` 或 `'[]'::jsonb`（API 出口严禁 `null`）
 - 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`
 - 装配顺序红线（v5 `spec_05` 起）：`pgPool` 初始化与 `RunMigrations` 须前置至 `GraphDB` 初始化之前，确保 `PGMemoryGraph` 启动即可预热 `default` 逻辑库
 
 ### 图数据库驱动规范（双驱动兼容）
 
-- **逻辑 DB 隔离**：所有 `GraphDB` 方法显式携带 `db` 参数（默认 `"default"`，快照名为对应逻辑 DB）。`PGMemoryGraph` 按 `db_name` 隔离并先提交 PG 事务再更新内存图；`Neo4jClient` 由驱动层强制注入 `$_db`，所有内部 Cypher 必须带 `WHERE n._db = $_db` 且维护 `(_db, uri)` 复合索引。
+- **逻辑 DB 隔离**：所有 `GraphDB` 方法显式携带 `db` 参数（默认 `"default"`，快照名为对应逻辑 DB）。通过配置 `graph.driver`（默认 `"pg_memory"`，可选 `"neo4j"`，支持 `GRAPH_DRIVER` 环境变量覆盖）一键切换。`PGMemoryGraph` 按 `db_name` 隔离并先提交 PG 事务再更新内存图；`Neo4jClient` 由驱动层强制注入 `$_db`，所有内部 Cypher 必须带 `WHERE n._db = $_db` 且维护 `(_db, uri)` 复合索引。
 - **强类型演进**：v5 起业务层（`SnapshotManager`、`BatfishExportHandler`、`AnalysisService`、`ImpactEngine`）统一调用 `GetNodeByURI` / `ListNodes` / `GetNeighbors` / `GetFullGraph` / `DiffDBs`，`PGMemoryGraph.Query` 返回 `ErrCypherUnsupportedInPGMemory` 防止 Cypher 耦合回流。
 - **多标签索引**：节点 `Labels` 含完整继承链（如 `["Resource", "Device"]`），驱动层须为所有标签建索引以保证按基类查询语义一致。
 

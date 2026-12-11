@@ -50,6 +50,9 @@ postgres:
   url: "postgres://twin:twin@localhost:5432/twin?sslmode=disable"
   max_conns: 20
   min_conns: 5
+
+graph:
+  driver: "neo4j"
 `
 
 // writeTempConfig 将内容写入临时目录并返回文件路径
@@ -152,6 +155,11 @@ func TestLoad_ValidConfig(t *testing.T) {
 	if cfg.Postgres.MinConns != 5 {
 		t.Errorf("Postgres.MinConns = %d, want 5", cfg.Postgres.MinConns)
 	}
+
+	// Graph
+	if cfg.Graph.Driver != "neo4j" {
+		t.Errorf("Graph.Driver = %q, want %q", cfg.Graph.Driver, "neo4j")
+	}
 }
 
 func TestLoad_Defaults(t *testing.T) {
@@ -214,6 +222,10 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.Postgres.MinConns != 2 {
 		t.Errorf("Postgres.MinConns default = %d, want 2", cfg.Postgres.MinConns)
 	}
+	// Graph defaults
+	if cfg.Graph.Driver != "pg_memory" {
+		t.Errorf("Graph.Driver default = %q, want %q", cfg.Graph.Driver, "pg_memory")
+	}
 }
 
 func TestLoad_EnvOverride(t *testing.T) {
@@ -252,6 +264,21 @@ func TestLoad_PostgresEnvOverride(t *testing.T) {
 	}
 	if !cfg.Postgres.Enabled {
 		t.Errorf("Postgres.Enabled after env override = %v, want true", cfg.Postgres.Enabled)
+	}
+}
+
+func TestLoad_GraphDriverEnvOverride(t *testing.T) {
+	path := writeTempConfig(t, fullYAML)
+
+	t.Setenv("GRAPH_DRIVER", "pg_memory")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	if cfg.Graph.Driver != "pg_memory" {
+		t.Errorf("Graph.Driver after env override = %q, want %q", cfg.Graph.Driver, "pg_memory")
 	}
 }
 

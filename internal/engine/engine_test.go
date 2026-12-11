@@ -49,6 +49,21 @@ func (m *mockEngineGraphDB) CloneDB(_ context.Context, _, _ string) error      {
 func (m *mockEngineGraphDB) ListDBs(_ context.Context) ([]string, error)       { return nil, nil }
 func (m *mockEngineGraphDB) HasDB(_ context.Context, _ string) (bool, error)   { return false, nil }
 func (m *mockEngineGraphDB) EnsureIndexes(_ context.Context, _ []string) error { return nil }
+func (m *mockEngineGraphDB) GetNodeByURI(_ context.Context, _ string, _ string) (*assembler.Node, error) {
+	return nil, nil
+}
+func (m *mockEngineGraphDB) ListNodes(_ context.Context, _ string, _ string, _, _ int) ([]assembler.Node, int, error) {
+	return nil, 0, nil
+}
+func (m *mockEngineGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []string, _ string) ([]graph.NeighborEdge, error) {
+	return nil, nil
+}
+func (m *mockEngineGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+	return &assembler.GraphModel{}, nil
+}
+func (m *mockEngineGraphDB) DiffDBs(_ context.Context, _, _ string) (*graph.GraphDiff, error) {
+	return &graph.GraphDiff{}, nil
+}
 
 // ---------------------------------------------------------------------------
 // ImpactEngine

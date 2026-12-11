@@ -2638,3 +2638,182 @@ func TestGroupCloneNodesByLabels(t *testing.T) {
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// P2_spec_05: Neo4jClient 5 个强类型语义查询方法测试
+// ---------------------------------------------------------------------------
+
+func TestNeo4jClient_GetNodeByURI(t *testing.T) {
+	t.Run("found_strips_db_and_clones", func(t *testing.T) {
+		rawProps := map[string]any{"_db": "default", "uri": "device:R1", "hostname": "R1"}
+		withMockSessionFactory(t, &mockSession{
+			runFn: func(_ context.Context, cypher string, params map[string]any, _ ...func(*neo4j.TransactionConfig)) (result, error) {
+				if params["_db"] != "default" || params["uri"] != "device:R1" {
+					t.Errorf("unexpected params: %+v", params)
+				}
+				return &mockResult{records: []*neo4j.Record{
+					{
+						Keys:   []string{"labels", "uri", "props"},
+						Values: []any{[]any{"Resource", "Device"}, "device:R1", rawProps},
+					},
+				}}, nil
+			},
+		})
+		client := newTestClient(t)
+		node, err := client.GetNodeByURI(context.Background(), "default", "device:R1")
+		if err != nil || node == nil {
+			t.Fatalf("GetNodeByURI() = (%v, %v), want non-nil", node, err)
+		}
+		if _, hasDB := node.Props["_db"]; hasDB {
+			t.Error("GetNodeByURI() must strip _db from returned Props")
+		}
+		if node.Props["hostname"] != "R1" || len(node.Labels) != 2 {
+			t.Errorf("unexpected node: %+v", node)
+		}
+	})
+
+	t.Run("not_found_returns_nil_nil", func(t *testing.T) {
+		withMockSessionFactory(t, &mockSession{
+			runFn: func(_ context.Context, _ string, _ map[string]any, _ ...func(*neo4j.TransactionConfig)) (result, error) {
+				return &mockResult{}, nil
+			},
+		})
+		client := newTestClient(t)
+		node, err := client.GetNodeByURI(context.Background(), "default", "device:missing")
+		if err != nil || node != nil {
+			t.Fatalf("GetNodeByURI(missing) = (%v, %v), want (nil, nil)", node, err)
+		}
+	})
+}
+
+func TestNeo4jClient_ListNodes(t *testing.T) {
+	t.Run("label_and_unbounded_limit", func(t *testing.T) {
+		callIdx := 0
+		withMockSessionFactory(t, &mockSession{
+			runFn: func(_ context.Context, cypher string, params map[string]any, _ ...func(*neo4j.TransactionConfig)) (result, error) {
+				callIdx++
+				if callIdx == 1 {
+					return &mockResult{records: []*neo4j.Record{
+						{Keys: []string{"total"}, Values: []any{int64(2)}},
+					}}, nil
+				}
+				if strings.Contains(cypher, "LIMIT") {
+					t.Errorf("limit <= 0 must not emit LIMIT clause, got: %s", cypher)
+				}
+				return &mockResult{records: []*neo4j.Record{
+					{
+						Keys:   []string{"labels", "uri", "props"},
+						Values: []any{[]any{"Resource", "Device"}, "device:1", map[string]any{"_db": "default", "hostname": "R1"}},
+					},
+					{
+						Keys:   []string{"labels", "uri", "props"},
+						Values: []any{[]any{"Resource", "Device"}, "device:2", map[string]any{"_db": "default", "hostname": "R2"}},
+					},
+				}}, nil
+			},
+		})
+		client := newTestClient(t)
+		nodes, total, err := client.ListNodes(context.Background(), "default", "Device", 0, 0)
+		if err != nil || total != 2 || len(nodes) != 2 {
+			t.Fatalf("ListNodes() = (%d, %d, %v), want (2, 2, nil)", len(nodes), total, err)
+		}
+		if _, hasDB := nodes[0].Props["_db"]; hasDB {
+			t.Error("ListNodes() must strip _db")
+		}
+	})
+
+	t.Run("invalid_label_rejected", func(t *testing.T) {
+		client := newTestClient(t)
+		if _, _, err := client.ListNodes(context.Background(), "default", "Device}) DETACH DELETE n //", 0, 10); err == nil {
+			t.Fatal("ListNodes() should reject invalid Cypher label identifier")
+		}
+	})
+}
+
+func TestNeo4jClient_GetNeighbors(t *testing.T) {
+	callIdx := 0
+	withMockSessionFactory(t, &mockSession{
+		runFn: func(_ context.Context, _ string, _ map[string]any, _ ...func(*neo4j.TransactionConfig)) (result, error) {
+			callIdx++
+			if callIdx == 1 {
+				return &mockResult{records: []*neo4j.Record{
+					{
+						Keys: []string{"rel_type", "rel_props", "peer_labels", "peer_uri", "peer_props"},
+						Values: []any{
+							"HAS_INTERFACE",
+							map[string]any{"_db": "default", "slot": int64(0)},
+							[]any{"Resource", "Interface"},
+							"iface:1",
+							map[string]any{"_db": "default", "status": "Up"},
+						},
+					},
+				}}, nil
+			}
+			return &mockResult{records: []*neo4j.Record{
+				{
+					Keys: []string{"rel_type", "rel_props", "peer_labels", "peer_uri", "peer_props"},
+					Values: []any{
+						"CONTAINS",
+						map[string]any{"rank": int64(1)},
+						[]any{"Site"},
+						"site:BJ",
+						map[string]any{"_db": "default", "name": "Beijing"},
+					},
+				},
+			}}, nil
+		},
+	})
+
+	client := newTestClient(t)
+	edges, err := client.GetNeighbors(context.Background(), "default", "device:R1", []string{"HAS_INTERFACE", "CONTAINS"}, "")
+	if err != nil || len(edges) != 2 {
+		t.Fatalf("GetNeighbors(BOTH) = (%+v, %v), want 2 edges", edges, err)
+	}
+	if edges[0].Direction != DirectionOut || edges[1].Direction != DirectionIn {
+		t.Errorf("unexpected directions: %+v", edges)
+	}
+	if _, hasDB := edges[0].RelProps["_db"]; hasDB {
+		t.Error("RelProps must strip _db")
+	}
+	if _, hasDB := edges[0].Peer.Props["_db"]; hasDB {
+		t.Error("Peer.Props must strip _db")
+	}
+}
+
+func TestNeo4jClient_GetFullGraphAndDiffDBs(t *testing.T) {
+	callIdx := 0
+	withMockSessionFactory(t, &mockSession{
+		runFn: func(_ context.Context, _ string, params map[string]any, _ ...func(*neo4j.TransactionConfig)) (result, error) {
+			callIdx++
+			dbName, _ := params["_db"].(string)
+			switch callIdx {
+			case 1: // dbA nodes
+				return &mockResult{records: []*neo4j.Record{
+					{Keys: []string{"labels", "uri", "props"}, Values: []any{[]any{"Resource", "Device"}, "device:1", map[string]any{"_db": dbName, "ports": int64(48), "hostname": "R1"}}},
+				}}, nil
+			case 2: // dbA rels
+				return &mockResult{}, nil
+			case 3: // dbB nodes
+				return &mockResult{records: []*neo4j.Record{
+					{Keys: []string{"labels", "uri", "props"}, Values: []any{[]any{"Resource", "Device"}, "device:1", map[string]any{"_db": dbName, "ports": float64(48.0), "hostname": "R1-new"}}},
+				}}, nil
+			case 4: // dbB rels
+				return &mockResult{}, nil
+			default:
+				return &mockResult{}, nil
+			}
+		},
+	})
+
+	client := newTestClient(t)
+	diff, err := client.DiffDBs(context.Background(), "dbA", "dbB")
+	if err != nil {
+		t.Fatalf("DiffDBs() error: %v", err)
+	}
+	if len(diff.ChangedNodes) != 1 || len(diff.ChangedNodes[0].ModifiedFields) != 1 {
+		t.Fatalf("unexpected DiffDBs result: %+v", diff)
+	}
+	if diff.ChangedNodes[0].ModifiedFields["hostname"].New != "R1-new" {
+		t.Errorf("unexpected modified hostname: %+v", diff.ChangedNodes[0].ModifiedFields)
+	}
+}

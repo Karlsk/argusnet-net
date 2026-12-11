@@ -1,4 +1,7 @@
 # 服务全局配置
+graph:
+  driver: "pg_memory" # 图数据库驱动: "pg_memory" (默认, PG17+Go内存图) | "neo4j" (可选兼容)
+
 neo4j:
   uri: "bolt://localhost:7687"
   user: "neo4j"
