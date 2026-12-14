@@ -72,7 +72,7 @@ flowchart LR
 | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
 | `[x]` | W1-1 | 05 | `V1-2A` | `000021` | [P2_spec_05_graphdb_typed_interface_and_pg_store.md](./v1/P2_spec_05_graphdb_typed_interface_and_pg_store.md) | 1.5 人天 | 无（全平台图引擎底座首篇） |
 | `[x]` | W1-2 | 06 | `V1-2B` | — | [P2_spec_06_migrate_snapshot_and_batfish_from_cypher.md](./v1/P2_spec_06_migrate_snapshot_and_batfish_from_cypher.md) | 1.0 人天 | `spec_05` |
-| `[ ]` | W1-3 | 07 | `V1-2C` | — | [P2_spec_07_migrate_analysis_and_impact_engine.md](./v1/P2_spec_07_migrate_analysis_and_impact_engine.md) | 1.0 人天 | `spec_05`（建议在 `spec_06` 后完成彻底去 Neo4j） |
+| `[x]` | W1-3 | 07 | `V1-2C` | — | [P2_spec_07_migrate_analysis_and_impact_engine.md](./v1/P2_spec_07_migrate_analysis_and_impact_engine.md) | 1.0 人天 | `spec_05`（建议在 `spec_06` 后完成彻底去 Neo4j） |
 | `[ ]` | W2-1 | 01 | `V1-1A` | `000022` | [P2_spec_01_device_ext_and_ssh_credentials.md](./v1/P2_spec_01_device_ext_and_ssh_credentials.md) | 1.0 人天 | `spec_07`（共享 `QueryTopologyPaged` 且迁移号承接 `000021`） |
 | `[ ]` | W2-2 | 02 | `V1-1B` | `000023` | [P2_spec_02_ssh_pool_whitelist_and_readonly_cli.md](./v1/P2_spec_02_ssh_pool_whitelist_and_readonly_cli.md) | 1.5 人天 | `spec_01`, `spec_05` |
 | `[ ]` | W2-3 | 03 | `V1-1C` | — | [P2_spec_03_huawei_vrpv8_cli_json_parser.md](./v1/P2_spec_03_huawei_vrpv8_cli_json_parser.md) | 1.0 人天 | `spec_02` |

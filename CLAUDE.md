@@ -263,7 +263,7 @@ type Response struct {
   - 集成测试与 E2E：`make test-integration`（`-tags=integration`，需 Docker）、`make test-e2e`（`-tags=e2e`）
   - Swagger 文档更新：`make swagger`（`swag init -g cmd/server/main.go -o docs/swagger`）
   - 前端检查与构建：`cd web && npm run lint && npm run build`
-- **部署架构**：`deploy/docker-compose.yml` 编排 Go 单二进制（内嵌前端）+ PostgreSQL 17 + Kafka + Neo4j（v5 `spec_07` 后 Neo4j 迁入 `profiles: ["neo4j"]` 可选组，默认仅依赖 PG17 即可运行）。
+- **部署架构**：`deploy/docker-compose.yml` 默认以 `GRAPH_DRIVER=pg_memory` 运行（Go 单二进制内嵌前端 + PostgreSQL 17 + Kafka），**本地开发与默认部署仅依赖 PostgreSQL 17，无需启动 Neo4j**；Neo4j 已迁入 `profiles: ["neo4j"]` 可选组，仅在需要回退 Neo4j 驱动时通过 `--profile neo4j` 按需启用。
 
 ---
 

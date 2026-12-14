@@ -23,10 +23,14 @@ type mockGraphDB struct {
 	deleteByURIsErr    error
 	deleteRelationsErr error
 	queryErr           error
+	listNodesErr       error
+	getNeighborsErr    error
 
 	// 可配置返回数据
-	queryResults []map[string]any
-	hasDBResult  map[string]bool // db name → 是否存在
+	queryResults       []map[string]any
+	listNodesResult    []assembler.Node
+	getNeighborsResult []graph.NeighborEdge
+	hasDBResult        map[string]bool // db name → 是否存在
 
 	// 记录调用参数
 	clearDBCalls         []string
@@ -107,11 +111,20 @@ func (m *mockGraphDB) GetNodeByURI(_ context.Context, _ string, _ string) (*asse
 }
 
 func (m *mockGraphDB) ListNodes(_ context.Context, _ string, _ string, _, _ int) ([]assembler.Node, int, error) {
-	return nil, 0, nil
+	if m.listNodesErr != nil {
+		return nil, 0, m.listNodesErr
+	}
+	if m.queryErr != nil {
+		return nil, 0, m.queryErr
+	}
+	return m.listNodesResult, len(m.listNodesResult), nil
 }
 
 func (m *mockGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []string, _ string) ([]graph.NeighborEdge, error) {
-	return nil, nil
+	if m.getNeighborsErr != nil {
+		return nil, m.getNeighborsErr
+	}
+	return m.getNeighborsResult, nil
 }
 
 func (m *mockGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
