@@ -115,10 +115,16 @@ func (m *mockGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []st
 }
 
 func (m *mockGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+	if m.queryErr != nil {
+		return nil, m.queryErr
+	}
 	return &assembler.GraphModel{}, nil
 }
 
 func (m *mockGraphDB) DiffDBs(_ context.Context, _, _ string) (*graph.GraphDiff, error) {
+	if m.queryErr != nil {
+		return nil, m.queryErr
+	}
 	return &graph.GraphDiff{}, nil
 }
 

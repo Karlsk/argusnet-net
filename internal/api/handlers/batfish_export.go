@@ -14,14 +14,16 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
-// batfishGraphQuerier 供 BatfishExportHandler 使用的图查询接口。
+// batfishGraphQuerier 供 BatfishExportHandler 使用的强类型图查询窄接口。
 type batfishGraphQuerier interface {
-	Query(ctx context.Context, db string, cypher string, params map[string]any) ([]map[string]any, error)
+	ListNodes(ctx context.Context, db string, label string, offset, limit int) ([]assembler.Node, int, error)
+	GetFullGraph(ctx context.Context, db string) (*assembler.GraphModel, error)
 }
 
 // batfishSnapshotLoader 供 BatfishExportHandler 加载快照用。
@@ -152,22 +154,21 @@ type deviceInfo struct {
 }
 
 func (h *BatfishExportHandler) queryDevices(ctx context.Context, dbName string) ([]deviceInfo, error) {
-	cypher := `MATCH (d:Device) WHERE d._db = $_db RETURN d.uri AS uri, d.hostname AS hostname, d.serial_number AS serial_number`
-	rows, err := h.gdb.Query(ctx, dbName, cypher, map[string]any{"_db": dbName})
+	nodes, _, err := h.gdb.ListNodes(ctx, dbName, "Device", 0, 0)
 	if err != nil {
 		return nil, err
 	}
 
 	var result []deviceInfo
-	seen := make(map[string]bool)
-	for _, row := range rows {
-		uri, _ := row["uri"].(string)
-		hostname, _ := row["hostname"].(string)
-		serial, _ := row["serial_number"].(string)
+	seen := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		uri := n.URI
 		if uri == "" || seen[uri] {
 			continue
 		}
 		seen[uri] = true
+		hostname, _ := n.Props["hostname"].(string)
+		serial, _ := n.Props["serial_number"].(string)
 		if hostname == "" {
 			hostname = serial
 		}

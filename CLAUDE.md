@@ -48,7 +48,7 @@
 | 2 | Connector 框架 | `internal/connector/` | 插件式数据源接口 + Registry + `ConnectorFactory` + 公共 `httpclient`（Auth/Retry/RateLimit/Pagination）+ `mock`/`netbox`/`cmdb`/`controller` |
 | 3 | 归一化与组装 IR | `internal/normalizer/`, `internal/assembler/` | 字段标准化与不可变 URI 生成；节点转换、关系推导、多 Label 组装与孤儿边校验 |
 | 4 | 图数据库驱动 | `internal/graph/` | `GraphDB` 强类型接口 + 双驱动（v5 默认 `PGMemoryGraph` + `Neo4jClient` 兼容）、逻辑多 DB 隔离与属性级 Diff |
-| 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
+| 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比（基于强类型 `GetFullGraph`/`DiffDBs`）、PG17 Gzip Blob + `graph_hash` 与 YAML 双源归档、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
 | 6 | 事件总线 | `internal/events/` | 两层事件架构：Webhook/Kafka DataSource 与 Channel/Kafka EventBus（含自动降级） |
 | 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000021`+）及各领域 PG/内存仓储实现 |
 | 8 | 分析与仿真引擎 | `internal/engine/` | 只读图分析：爆炸半径（`ImpactEngine`）、SPOF 与主备冗余评估、RCA/Simulation 扩展 |
@@ -243,7 +243,7 @@ type Response struct {
 - 驱动与迁移：`jackc/pgx/v5`（`pgxpool`）+ `golang-migrate/migrate/v4`
 - 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000021`），**必须成对编写且可逆执行**
 - 字段约定：时间列统一 `TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`；JSON 结构使用 `JSONB NOT NULL DEFAULT '{}'::jsonb` 或 `'[]'::jsonb`（API 出口严禁 `null`）
-- 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`
+- 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`；快照归档在 `snapshots.{graph_hash,compressed_graph_blob}` 持久化 Gzip 压缩 JSON（`pgSnapshotRepo.List()` 严禁 `SELECT compressed_graph_blob`，仅 `GetByName` 读取；`EnsureLoaded` 优先从 PG Blob 解压恢复，空时回退本地 YAML）
 - 装配顺序红线（v5 `spec_05` 起）：`pgPool` 初始化与 `RunMigrations` 须前置至 `GraphDB` 初始化之前，确保 `PGMemoryGraph` 启动即可预热 `default` 逻辑库
 
 ### 图数据库驱动规范（双驱动兼容）

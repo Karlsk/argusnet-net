@@ -240,3 +240,52 @@ func TestMemSnapshotAutoID(t *testing.T) {
 		t.Errorf("ID not auto-incrementing: r1.ID=%d, r2.ID=%d", r1.ID, r2.ID)
 	}
 }
+
+// TestMemSnapshotBlobAndListNoBlob 验证 Gzip Blob 仅在 GetByName 返回副本，List 不返回二进制列。
+func TestMemSnapshotBlobAndListNoBlob(t *testing.T) {
+	repo := NewMemSnapshotRepository()
+	ctx := context.Background()
+
+	origBlob := []byte{0x1f, 0x8b, 0x08, 0x01}
+	rec := &SnapshotRecord{
+		Name:                "snap-blob",
+		CreatedAt:           time.Now(),
+		NodeCount:           2,
+		RelCount:            1,
+		FilePath:            "",
+		Status:              "active",
+		GraphHash:           "deadbeef",
+		CompressedGraphBlob: origBlob,
+	}
+	if err := repo.Create(ctx, rec); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	// 修改入参切片不应污染仓库
+	origBlob[0] = 0x00
+
+	got, err := repo.GetByName(ctx, "snap-blob")
+	if err != nil {
+		t.Fatalf("GetByName() error: %v", err)
+	}
+	if got.GraphHash != "deadbeef" {
+		t.Errorf("GraphHash = %q, want deadbeef", got.GraphHash)
+	}
+	if len(got.CompressedGraphBlob) != 4 || got.CompressedGraphBlob[0] != 0x1f {
+		t.Errorf("CompressedGraphBlob corrupted: %v", got.CompressedGraphBlob)
+	}
+	// 修改返回值切片不应污染仓库
+	got.CompressedGraphBlob[0] = 0xff
+	gotAgain, _ := repo.GetByName(ctx, "snap-blob")
+	if gotAgain.CompressedGraphBlob[0] != 0x1f {
+		t.Error("GetByName() must return defensive copy of CompressedGraphBlob")
+	}
+
+	// List 严禁返回 CompressedGraphBlob
+	list, err := repo.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error: %v", err)
+	}
+	if len(list) != 1 || len(list[0].CompressedGraphBlob) != 0 {
+		t.Errorf("List() must omit CompressedGraphBlob, got len=%d", len(list[0].CompressedGraphBlob))
+	}
+}

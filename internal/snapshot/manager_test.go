@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gopkg.in/yaml.v3"
 )
@@ -116,12 +117,13 @@ func TestNewSnapshotManager(t *testing.T) {
 	}
 }
 
-// TestSnapshotManager_Create 验证 Create 导出快照为 YAML 文件。
+// TestSnapshotManager_Create 验证 Create 通过 GetFullGraph 导出快照为 YAML 文件。
 func TestSnapshotManager_Create(t *testing.T) {
-	// mock Query 返回节点和关系数据
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:SN001", "props": map[string]any{"hostname": "router-01"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:SN001", Props: map[string]any{"hostname": "router-01"}},
+			},
 		},
 	}
 	lock := NewGraphLock()
@@ -157,10 +159,10 @@ func TestSnapshotManager_Create(t *testing.T) {
 	}
 }
 
-// TestSnapshotManager_Create_QueryError 验证 Query 失败时 Create 返回错误。
+// TestSnapshotManager_Create_QueryError 验证 GetFullGraph 失败时 Create 返回错误。
 func TestSnapshotManager_Create_QueryError(t *testing.T) {
-	wantErr := errors.New("neo4j connection refused")
-	gdb := &mockGraphDB{queryErr: wantErr}
+	wantErr := errors.New("graphdb connection refused")
+	gdb := &mockGraphDB{getFullGraphErr: wantErr}
 	lock := NewGraphLock()
 	snapDir := t.TempDir()
 
@@ -178,8 +180,10 @@ func TestSnapshotManager_Create_QueryError(t *testing.T) {
 // TestSnapshotManager_List 验证列出所有 YAML 归档。
 func TestSnapshotManager_List(t *testing.T) {
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:SN001", "props": map[string]any{"hostname": "r1"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:SN001", Props: map[string]any{"hostname": "r1"}},
+			},
 		},
 	}
 	lock := NewGraphLock()
@@ -244,11 +248,13 @@ func TestSnapshotManager_Delete_ClearsNeo4j(t *testing.T) {
 	}
 }
 
-// TestSnapshotManager_Delete_PreservesYAML 验证 Delete 保留 YAML 文件。
+// TestSnapshotManager_Delete_PreservesYAML 验证 Delete 同步清理 YAML 文件。
 func TestSnapshotManager_Delete_PreservesYAML(t *testing.T) {
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:SN001", "props": map[string]any{"hostname": "r1"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:SN001", Props: map[string]any{"hostname": "r1"}},
+			},
 		},
 		hasDBResult: map[string]bool{"snap-keep": true},
 	}
@@ -558,9 +564,12 @@ func TestSnapshotManager_Diff(t *testing.T) {
 		t.Errorf("BulkCreate calls = %d, want 2", len(gdb.bulkCreateCalls))
 	}
 
-	// Query 被调用 6 次（added nodes, removed nodes, added rels, removed rels, changed nodes, changed rels）
-	if len(gdb.queryCalls) != 6 {
-		t.Errorf("Query calls = %d, want 6", len(gdb.queryCalls))
+	// 改用强类型 DiffDBs 调用 1 次，零原始 Cypher Query 调用
+	if len(gdb.diffDBsCalls) != 1 || gdb.diffDBsCalls[0] != [2]string{"snap-a", "snap-b"} {
+		t.Errorf("DiffDBs calls = %v, want [[snap-a snap-b]]", gdb.diffDBsCalls)
+	}
+	if len(gdb.queryCalls) != 0 {
+		t.Errorf("Query calls = %d, want 0 (zero Cypher)", len(gdb.queryCalls))
 	}
 }
 
@@ -1429,30 +1438,17 @@ func TestDiff_ChangedNodes(t *testing.T) {
 		nil,
 	)
 
-	// 配置 6 次 Query 的返回结果
-	// Query 1: added nodes (db=b) → 空
-	// Query 2: removed nodes (db=a) → 空
-	// Query 3: added rels (db=b) → 空
-	// Query 4: removed rels (db=a) → 空
-	// Query 5: changed nodes (db=b) → 1 条属性变更记录
-	// Query 6: changed rels (db=b) → 空
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-a": false, "snap-b": false},
-		queryResultsSeq: [][]map[string]any{
-			nil, // Query 1: added nodes
-			nil, // Query 2: removed nodes
-			nil, // Query 3: added rels
-			nil, // Query 4: removed rels
-			// Query 5: changed nodes
-			{
+		diffDBsResult: &graph.GraphDiff{
+			ChangedNodes: []graph.NodeDiff{
 				{
-					"uri":    "device:001",
-					"labels": []any{"Resource", "Device"},
-					"aProps": map[string]any{"hostname": "r1", "status": "up"},
-					"bProps": map[string]any{"hostname": "r1", "status": "down", "mtu": 9000},
+					URI:            "device:001",
+					Label:          "Device",
+					AddedFields:    map[string]any{"mtu": 9000},
+					ModifiedFields: map[string]graph.FieldDiff{"status": {Old: "up", New: "down"}},
 				},
 			},
-			nil, // Query 6: changed rels
 		},
 	}
 	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5)
@@ -1508,20 +1504,13 @@ func TestDiff_ChangedRels(t *testing.T) {
 
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-a": false, "snap-b": false},
-		queryResultsSeq: [][]map[string]any{
-			nil, // Query 1: added nodes
-			nil, // Query 2: removed nodes
-			nil, // Query 3: added rels
-			nil, // Query 4: removed rels
-			nil, // Query 5: changed nodes
-			// Query 6: changed rels
-			{
+		diffDBsResult: &graph.GraphDiff{
+			ChangedRels: []graph.RelDiff{
 				{
-					"type":   "CONNECTS",
-					"from":   "device:001",
-					"to":     "device:002",
-					"aProps": map[string]any{"bandwidth": 100},
-					"bProps": map[string]any{"bandwidth": 200},
+					Type:           "CONNECTS",
+					From:           "device:001",
+					To:             "device:002",
+					ModifiedFields: map[string]graph.FieldDiff{"bandwidth": {Old: 100, New: 200}},
 				},
 			},
 		},
@@ -1572,15 +1561,8 @@ func TestDiff_NoPropertyChange(t *testing.T) {
 	)
 
 	gdb := &mockGraphDB{
-		hasDBResult: map[string]bool{"snap-a": false, "snap-b": false},
-		queryResultsSeq: [][]map[string]any{
-			nil, // Query 1: added nodes
-			nil, // Query 2: removed nodes
-			nil, // Query 3: added rels
-			nil, // Query 4: removed rels
-			nil, // Query 5: changed nodes → 空
-			nil, // Query 6: changed rels → 空
-		},
+		hasDBResult:   map[string]bool{"snap-a": false, "snap-b": false},
+		diffDBsResult: &graph.GraphDiff{},
 	}
 	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5)
 
@@ -1597,7 +1579,7 @@ func TestDiff_NoPropertyChange(t *testing.T) {
 	}
 }
 
-// TestDiff_QueryCount 验证 Diff 方法调用 Query 6 次（原 4 + 新增 2）。
+// TestDiff_QueryCount 验证 Diff 方法走强类型 DiffDBs 且零原始 Cypher Query 调用。
 func TestDiff_QueryCount(t *testing.T) {
 	snapDir := t.TempDir()
 	writeTestSnapshot(t, snapDir, "snap-a",
@@ -1610,10 +1592,8 @@ func TestDiff_QueryCount(t *testing.T) {
 	)
 
 	gdb := &mockGraphDB{
-		hasDBResult: map[string]bool{"snap-a": false, "snap-b": false},
-		queryResultsSeq: [][]map[string]any{
-			nil, nil, nil, nil, nil, nil,
-		},
+		hasDBResult:   map[string]bool{"snap-a": false, "snap-b": false},
+		diffDBsResult: &graph.GraphDiff{},
 	}
 	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5)
 
@@ -1622,8 +1602,11 @@ func TestDiff_QueryCount(t *testing.T) {
 		t.Fatalf("Diff() error = %v", err)
 	}
 
-	if len(gdb.queryCalls) != 6 {
-		t.Errorf("Query calls = %d, want 6", len(gdb.queryCalls))
+	if len(gdb.diffDBsCalls) != 1 {
+		t.Errorf("DiffDBs calls = %d, want 1", len(gdb.diffDBsCalls))
+	}
+	if len(gdb.queryCalls) != 0 {
+		t.Errorf("Query calls = %d, want 0", len(gdb.queryCalls))
 	}
 }
 
@@ -1736,35 +1719,10 @@ func TestDiff_LocalDiffConsistency(t *testing.T) {
 		t.Fatalf("LocalDiff() error = %v", err)
 	}
 
-	// === 2. Cypher Diff (mock) ===
-	// 配置 6 次 Query 返回，模拟与 YAML 数据一致的结果
-	gdbCypher := &mockGraphDB{
-		hasDBResult: map[string]bool{"snap-a": false, "snap-b": false},
-		queryResultsSeq: [][]map[string]any{
-			nil, // Query 1: added nodes → 空
-			nil, // Query 2: removed nodes → 空
-			nil, // Query 3: added rels → 空
-			nil, // Query 4: removed rels → 空
-			// Query 5: changed nodes → device:001 status 从 up 变为 down
-			{
-				{
-					"uri":    "device:001",
-					"labels": []any{"Resource", "Device"},
-					"aProps": map[string]any{"hostname": "r1", "status": "up"},
-					"bProps": map[string]any{"hostname": "r1", "status": "down"},
-				},
-			},
-			// Query 6: changed rels → CONNECTS bandwidth 从 100 变为 200
-			{
-				{
-					"type":   "CONNECTS",
-					"from":   "device:001",
-					"to":     "device:002",
-					"aProps": map[string]any{"bandwidth": 100},
-					"bProps": map[string]any{"bandwidth": 200},
-				},
-			},
-		},
+	// === 2. Typed GraphDB Diff (PGMemoryGraph) ===
+	gdbCypher, err := graph.NewPGMemoryGraph(context.Background(), nil, 5)
+	if err != nil {
+		t.Fatalf("NewPGMemoryGraph() error = %v", err)
 	}
 	mgrCypher := NewSnapshotManager(gdbCypher, NewGraphLock(), snapDir, 5)
 	cypherDiff, err := mgrCypher.Diff(context.Background(), "snap-a", "snap-b")
@@ -1960,8 +1918,10 @@ func TestList_EmptyDir_NoCache(t *testing.T) {
 // TestCreate_ListImmediatelyVisible Create 后 List 立即可见新快照。
 func TestCreate_ListImmediatelyVisible(t *testing.T) {
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:SN001", "props": map[string]any{"hostname": "r1"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:SN001", Props: map[string]any{"hostname": "r1"}},
+			},
 		},
 	}
 	lock := NewGraphLock()
@@ -1997,8 +1957,10 @@ func TestCreate_ListImmediatelyVisible(t *testing.T) {
 // TestDelete_ListImmediatelyInvisible Delete 后 List 立即不可见该快照。
 func TestDelete_ListImmediatelyInvisible(t *testing.T) {
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:SN001", "props": map[string]any{"hostname": "r1"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:SN001", Props: map[string]any{"hostname": "r1"}},
+			},
 		},
 		hasDBResult: map[string]bool{"snap-del": true},
 	}
@@ -2517,57 +2479,164 @@ func BenchmarkList_100Snapshots(b *testing.B) {
 	}
 }
 
-// TestAnyToStringSlice 验证 anyToStringSlice 各分支。
-func TestAnyToStringSlice(t *testing.T) {
-	t.Run("nil", func(t *testing.T) {
-		if got := anyToStringSlice(nil); got != nil {
-			t.Errorf("anyToStringSlice(nil) = %v, want nil", got)
-		}
-	})
-	t.Run("string_slice", func(t *testing.T) {
-		got := anyToStringSlice([]string{"a", "b"})
-		if len(got) != 2 || got[0] != "a" || got[1] != "b" {
-			t.Errorf("anyToStringSlice([]string) = %v", got)
-		}
-	})
-	t.Run("any_slice", func(t *testing.T) {
-		got := anyToStringSlice([]any{"x", "y"})
-		if len(got) != 2 || got[0] != "x" {
-			t.Errorf("anyToStringSlice([]any) = %v", got)
-		}
-	})
-	t.Run("any_slice_mixed", func(t *testing.T) {
-		got := anyToStringSlice([]any{"x", 42, "y"})
-		if len(got) != 2 {
-			t.Errorf("anyToStringSlice(mixed) = %v, want 2 items", got)
-		}
-	})
-	t.Run("unsupported_type", func(t *testing.T) {
-		if got := anyToStringSlice(42); got != nil {
-			t.Errorf("anyToStringSlice(int) = %v, want nil", got)
-		}
-	})
+// TestSnapshotManager_PGMemoryGraph_FullLifecycle 验证 P2_spec_06 §8 #1:
+// 在纯 PGMemoryGraph 下完成 Create → Upsert → Diff → ClearDB → EnsureLoaded(PG Gzip Blob) → UpdateDescription(无 YAML) → Restore 全生命周期。
+func TestSnapshotManager_PGMemoryGraph_FullLifecycle(t *testing.T) {
+	ctx := context.Background()
+	gdb, err := graph.NewPGMemoryGraph(ctx, nil, 5)
+	if err != nil {
+		t.Fatalf("NewPGMemoryGraph() error = %v", err)
+	}
+	repo := repository.NewMemSnapshotRepository()
+	snapDir := t.TempDir()
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5, WithSnapshotRepository(repo))
+
+	// 1. 填充 default 图并创建 snap-v1
+	err = gdb.BulkCreate(ctx, "default",
+		[]assembler.Node{
+			{Labels: []string{"Resource", "Device"}, URI: "device:PE1", Props: map[string]any{"hostname": "PE-1", "ports": 48}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:PE2", Props: map[string]any{"hostname": "PE-2"}},
+		},
+		[]assembler.Relation{
+			{Type: "CONNECTS_TO", From: "device:PE1", To: "device:PE2", Props: map[string]any{"bw": 1000}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("BulkCreate() error = %v", err)
+	}
+
+	meta1, err := mgr.Create(ctx, "snap-v1", "initial baseline")
+	if err != nil {
+		t.Fatalf("Create(snap-v1) error = %v", err)
+	}
+	if meta1.NodeCount != 2 || meta1.RelCount != 1 {
+		t.Fatalf("meta1 counts = (%d, %d), want (2, 1)", meta1.NodeCount, meta1.RelCount)
+	}
+	rec1, err := repo.GetByName(ctx, "snap-v1")
+	if err != nil || rec1.GraphHash == "" || len(rec1.CompressedGraphBlob) == 0 {
+		t.Fatalf("repo.GetByName(snap-v1) missing hash/blob: rec=%+v err=%v", rec1, err)
+	}
+
+	// 2. 变更图状态（改属性 + 增节点 + 删节点）并创建 snap-v2
+	if err := gdb.Upsert(ctx, "default",
+		[]assembler.Node{
+			{Labels: []string{"Resource", "Device"}, URI: "device:PE1", Props: map[string]any{"hostname": "PE-1-NEW", "location": "BJ"}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:PE3", Props: map[string]any{"hostname": "PE-3"}},
+		},
+		[]assembler.Relation{
+			{Type: "CONNECTS_TO", From: "device:PE1", To: "device:PE2", Props: map[string]any{"bw": 2000}},
+			{Type: "CONNECTS_TO", From: "device:PE1", To: "device:PE3", Props: map[string]any{"bw": 500}},
+		},
+	); err != nil {
+		t.Fatalf("Upsert() error = %v", err)
+	}
+	if _, err := mgr.Create(ctx, "snap-v2", "after change"); err != nil {
+		t.Fatalf("Create(snap-v2) error = %v", err)
+	}
+
+	// 3. 删除本地 snap-v1.yaml 并清空逻辑 DB，验证 EnsureLoaded 优先从 PG Gzip Blob 恢复
+	_ = os.Remove(filepath.Join(snapDir, "snap-v1.yaml"))
+	_ = gdb.ClearDB(ctx, "snap-v1")
+
+	diff, err := mgr.Diff(ctx, "snap-v1", "snap-v2")
+	if err != nil {
+		t.Fatalf("Diff(snap-v1, snap-v2) error = %v", err)
+	}
+	if len(diff.AddedNodes) != 1 || diff.AddedNodes[0].URI != "device:PE3" {
+		t.Errorf("AddedNodes = %+v, want [device:PE3]", diff.AddedNodes)
+	}
+	if len(diff.ChangedNodes) != 1 || diff.ChangedNodes[0].URI != "device:PE1" {
+		t.Errorf("ChangedNodes = %+v, want [device:PE1]", diff.ChangedNodes)
+	}
+	if len(diff.AddedRels) != 1 || diff.AddedRels[0].To != "device:PE3" {
+		t.Errorf("AddedRels = %+v, want [PE1->PE3]", diff.AddedRels)
+	}
+	if len(diff.ChangedRels) != 1 || diff.ChangedRels[0].ModifiedFields["bw"].NewValue != float64(2000) {
+		t.Errorf("ChangedRels = %+v, want bw=2000", diff.ChangedRels)
+	}
+
+	// 4. UpdateDescription 在本地 YAML 不存在时不报错，正确更新 PG 元数据与内存缓存
+	if err := mgr.UpdateDescription(ctx, "snap-v1", "updated without yaml"); err != nil {
+		t.Fatalf("UpdateDescription(no yaml) error = %v", err)
+	}
+	rec1Updated, err := repo.GetByName(ctx, "snap-v1")
+	if err != nil || rec1Updated.Description != "updated without yaml" {
+		t.Errorf("repo description = %q (err=%v), want 'updated without yaml'", rec1Updated.Description, err)
+	}
+
+	// 5. Restore snap-v1 后 default 逻辑 DB 完全回滚至初始态
+	if err := mgr.Restore(ctx, "snap-v1"); err != nil {
+		t.Fatalf("Restore(snap-v1) error = %v", err)
+	}
+	fg, err := gdb.GetFullGraph(ctx, "default")
+	if err != nil {
+		t.Fatalf("GetFullGraph(default) error = %v", err)
+	}
+	if len(fg.Nodes) != 2 || len(fg.Relations) != 1 {
+		t.Fatalf("restored default counts = (%d, %d), want (2, 1)", len(fg.Nodes), len(fg.Relations))
+	}
+	pe1, _ := gdb.GetNodeByURI(ctx, "default", "device:PE1")
+	if pe1 == nil || pe1.Props["hostname"] != "PE-1" {
+		t.Errorf("restored PE1 = %+v, want hostname=PE-1", pe1)
+	}
 }
 
-// TestExtractProps 验证 extractProps 各分支。
-func TestExtractProps(t *testing.T) {
-	t.Run("nil", func(t *testing.T) {
-		if got := extractProps(nil); got != nil {
-			t.Errorf("extractProps(nil) = %v, want nil", got)
-		}
+// TestSnapshotManager_CreateFromData_NoYAMLDir 验证未配置本地 YAML 目录时 file_path 写入空串，Blob 独立完成懒加载与描述更新。
+func TestSnapshotManager_CreateFromData_NoYAMLDir(t *testing.T) {
+	ctx := context.Background()
+	gdb, err := graph.NewPGMemoryGraph(ctx, nil, 5)
+	if err != nil {
+		t.Fatalf("NewPGMemoryGraph() error = %v", err)
+	}
+	repo := repository.NewMemSnapshotRepository()
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), "", 5, WithSnapshotRepository(repo))
+
+	nodes := []assembler.Node{{Labels: []string{"Device"}, URI: "device:D1", Props: map[string]any{"hostname": "D1"}}}
+	rels := []assembler.Relation{}
+	meta, err := mgr.CreateFromData(ctx, "snap-blob-only", nodes, rels, "blob only")
+	if err != nil {
+		t.Fatalf("CreateFromData() error = %v", err)
+	}
+	if meta.FilePath != "" {
+		t.Errorf("meta.FilePath = %q, want empty string", meta.FilePath)
+	}
+
+	rec, err := repo.GetByName(ctx, "snap-blob-only")
+	if err != nil || rec.FilePath != "" || rec.GraphHash == "" || len(rec.CompressedGraphBlob) == 0 {
+		t.Fatalf("unexpected repo record: %+v, err=%v", rec, err)
+	}
+
+	if err := mgr.EnsureLoaded(ctx, "snap-blob-only"); err != nil {
+		t.Fatalf("EnsureLoaded(blob-only) error = %v", err)
+	}
+	got, _ := gdb.GetNodeByURI(ctx, "snap-blob-only", "device:D1")
+	if got == nil || got.Props["hostname"] != "D1" {
+		t.Fatalf("loaded node = %+v, want D1", got)
+	}
+
+	if err := mgr.UpdateDescription(ctx, "snap-blob-only", "new desc"); err != nil {
+		t.Fatalf("UpdateDescription() error = %v", err)
+	}
+	if err := mgr.UpdateDescription(ctx, "nonexistent-snap", "x"); err == nil {
+		t.Fatal("UpdateDescription(nonexistent) should return error")
+	}
+}
+
+// TestSnapshotManager_EnsureLoaded_CorruptBlob 验证损坏的 Gzip Blob 返回错误而非静默吞错。
+func TestSnapshotManager_EnsureLoaded_CorruptBlob(t *testing.T) {
+	ctx := context.Background()
+	gdb, _ := graph.NewPGMemoryGraph(ctx, nil, 5)
+	repo := repository.NewMemSnapshotRepository()
+	_ = repo.Create(ctx, &repository.SnapshotRecord{
+		Name:                "snap-corrupt",
+		CreatedAt:           time.Now(),
+		Status:              "active",
+		CompressedGraphBlob: []byte("not-valid-gzip"),
 	})
-	t.Run("map", func(t *testing.T) {
-		input := map[string]any{"key": "val"}
-		got := extractProps(input)
-		if got == nil || got["key"] != "val" {
-			t.Errorf("extractProps(map) = %v", got)
-		}
-	})
-	t.Run("unsupported", func(t *testing.T) {
-		if got := extractProps("not-a-map"); got != nil {
-			t.Errorf("extractProps(string) = %v, want nil", got)
-		}
-	})
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), t.TempDir(), 5, WithSnapshotRepository(repo))
+	if err := mgr.EnsureLoaded(ctx, "snap-corrupt"); err == nil {
+		t.Fatal("EnsureLoaded() should fail on corrupt gzip blob")
+	}
 }
 
 // TestWithSnapshotRepositoryOption 验证 WithSnapshotRepository Option 注入。

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gopkg.in/yaml.v3"
 )
@@ -158,30 +159,28 @@ func TestSnapshotManager_Delete_WithRepo(t *testing.T) {
 // ──────────────────────────────
 
 func TestSnapshotManager_Diff_WithResults(t *testing.T) {
-	// 模拟 Diff 查询返回数据
+	// 模拟强类型 DiffDBs 返回数据
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-a": true, "snap-b": true},
-		queryResultsSeq: [][]map[string]any{
-			// 1. added nodes (b has, a doesn't)
-			{
-				{"labels": []any{"Device"}, "uri": "device:NEW01", "props": map[string]any{"hostname": "new-r1"}},
+		diffDBsResult: &graph.GraphDiff{
+			AddedNodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:NEW01", Props: map[string]any{"hostname": "new-r1"}},
 			},
-			// 2. removed nodes (a has, b doesn't)
-			{
-				{"labels": []any{"Device"}, "uri": "device:OLD01", "props": map[string]any{"hostname": "old-r1"}},
+			RemovedNodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:OLD01", Props: map[string]any{"hostname": "old-r1"}},
 			},
-			// 3. added rels
-			{
-				{"type": "HAS_INTERFACE", "from": "device:NEW01", "to": "iface:ETH0", "props": map[string]any{}},
+			AddedRels: []assembler.Relation{
+				{Type: "HAS_INTERFACE", From: "device:NEW01", To: "iface:ETH0", Props: map[string]any{}},
 			},
-			// 4. removed rels
-			{
-				{"type": "CONNECTS_TO", "from": "device:OLD01", "to": "device:OLD02", "props": map[string]any{}},
+			RemovedRels: []assembler.Relation{
+				{Type: "CONNECTS_TO", From: "device:OLD01", To: "device:OLD02", Props: map[string]any{}},
 			},
-			// 5. changed nodes
-			{
-				{"uri": "device:CHANGED01", "labels": []any{"Device"},
-					"aProps": map[string]any{"hostname": "old-name"}, "bProps": map[string]any{"hostname": "new-name"}},
+			ChangedNodes: []graph.NodeDiff{
+				{
+					URI:            "device:CHANGED01",
+					Label:          "Device",
+					ModifiedFields: map[string]graph.FieldDiff{"hostname": {Old: "old-name", New: "new-name"}},
+				},
 			},
 		},
 	}
@@ -217,7 +216,7 @@ func TestSnapshotManager_Diff_WithResults(t *testing.T) {
 func TestSnapshotManager_Diff_QueryError(t *testing.T) {
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-a": true, "snap-b": true},
-		queryErr:    fmt.Errorf("cypher execution failed"),
+		diffDBsErr:  fmt.Errorf("diff dbs failed"),
 	}
 	lock := NewGraphLock()
 	snapDir := t.TempDir()
@@ -348,8 +347,10 @@ func TestSnapshotManager_WarmCache_SkipsInvalidYAML(t *testing.T) {
 
 func TestSnapshotManager_Create_WithRepo(t *testing.T) {
 	gdb := &mockGraphDB{
-		queryResults: []map[string]any{
-			{"labels": []any{"Device"}, "uri": "device:C01", "props": map[string]any{"hostname": "r1"}},
+		getFullGraphResult: &assembler.GraphModel{
+			Nodes: []assembler.Node{
+				{Labels: []string{"Device"}, URI: "device:C01", Props: map[string]any{"hostname": "r1"}},
+			},
 		},
 	}
 	lock := NewGraphLock()
@@ -366,13 +367,16 @@ func TestSnapshotManager_Create_WithRepo(t *testing.T) {
 		t.Errorf("name = %q", meta.Name)
 	}
 
-	// 验证 repo 中有记录
+	// 验证 repo 中有记录且写入了 GraphHash 和 CompressedGraphBlob
 	rec, getErr := repo.GetByName(context.Background(), "snap-with-repo")
 	if getErr != nil {
 		t.Fatalf("repo GetByName failed: %v", getErr)
 	}
 	if rec.Name != "snap-with-repo" {
 		t.Errorf("repo record name = %q", rec.Name)
+	}
+	if rec.GraphHash == "" || len(rec.CompressedGraphBlob) == 0 {
+		t.Errorf("expected non-empty GraphHash and CompressedGraphBlob, got hash=%q blobLen=%d", rec.GraphHash, len(rec.CompressedGraphBlob))
 	}
 }
 
