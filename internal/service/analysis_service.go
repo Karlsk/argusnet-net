@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -75,13 +77,6 @@ type TopologyTimelineResult struct {
 	Events   []TimelineEvent `json:"events"`
 }
 
-// topologyNodeCollector 用于内部聚合拓扑节点信息与出向关系。
-type topologyNodeCollector struct {
-	props  map[string]any
-	labels any
-	rels   map[string][]string
-}
-
 // AnalysisService 分析服务编排层。
 // 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力与爆炸半径分析。
 type AnalysisService struct {
@@ -131,8 +126,8 @@ func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapsho
 }
 
 // QueryTopologyPaged 支持指定快照、Label 以及 offset + limit 分页查询网络拓扑数据。
-// 解决分页漏洞：通过 WITH n ORDER BY n.uri SKIP $offset LIMIT $limit 精确限制节点数量，
-// 避免因 OPTIONAL MATCH 展开关系导致结果行数提前达到 LIMIT 而把其它节点截断的问题。
+// 使用 GraphDB 强类型 ListNodes（按 URI 升序节点级精确分页）+ GetNeighbors(DirectionOut) 聚合出向关系，
+// 避免边展开截断节点，同时对节点属性做浅拷贝防止污染内存图内部状态。
 func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*TopologyResult, error) {
 	dbName := "default"
 	if snapshotName != "" {
@@ -163,97 +158,48 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 		offset = 0
 	}
 
-	params := map[string]any{
-		"_db":    dbName,
-		"limit":  limit,
-		"offset": offset,
-	}
-
-	// 核心修复：
-	// 先在节点级进行精确截断与排序（Node-level Pagination），确保返回完整的 $limit 个节点，
-	// 再展开关系（OPTIONAL MATCH），防止行级 LIMIT 截断同节点的边或截断其它节点。
-	var cypher string
-	if offset > 0 {
-		cypher = fmt.Sprintf(
-			"MATCH (n:%s) WHERE n._db = $_db "+
-				"WITH n ORDER BY n.uri SKIP $offset LIMIT $limit "+
-				"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
-				"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri",
-			label,
-		)
-	} else {
-		cypher = fmt.Sprintf(
-			"MATCH (n:%s) WHERE n._db = $_db "+
-				"WITH n ORDER BY n.uri LIMIT $limit "+
-				"OPTIONAL MATCH (n)-[r]->(m) WHERE m._db = $_db "+
-				"RETURN properties(n) AS props, labels(n) AS labels, type(r) AS rel_type, m.uri AS target_uri",
-			label,
-		)
-	}
-
-	rows, err := s.graph.Query(ctx, dbName, cypher, params)
+	nodes, _, err := s.graph.ListNodes(ctx, dbName, label, offset, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query topology: %w", err)
 	}
 
-	nodeMap := make(map[string]*topologyNodeCollector)
-	var orderedURIs []string
-
-	for _, row := range rows {
-		props, _ := row["props"].(map[string]any)
+	results := make([]map[string]any, 0, len(nodes))
+	for _, node := range nodes {
+		props := maps.Clone(node.Props)
 		if props == nil {
-			continue
+			props = make(map[string]any)
 		}
-		uri, _ := props["uri"].(string)
-		if uri == "" {
-			continue
+		// PGMemoryGraph 的 Node.Props 不自带 uri，显式注入以保持前后端契约一致
+		props["uri"] = node.URI
+		if len(node.Labels) > 0 {
+			props["_labels"] = slices.Clone(node.Labels)
 		}
 
-		labels := row["labels"]
-		relType, _ := row["rel_type"].(string)
-		targetURI, _ := row["target_uri"].(string)
+		edges, err := s.graph.GetNeighbors(ctx, dbName, node.URI, nil, graph.DirectionOut)
+		if err != nil {
+			return nil, fmt.Errorf("query topology neighbors for %s: %w", node.URI, err)
+		}
 
-		item, exists := nodeMap[uri]
-		if !exists {
-			item = &topologyNodeCollector{
-				props:  props,
-				labels: labels,
-				rels:   make(map[string][]string),
+		rels := make(map[string][]string)
+		for _, edge := range edges {
+			if edge.RelType == "" || edge.Peer.URI == "" {
+				continue
 			}
-			nodeMap[uri] = item
-			orderedURIs = append(orderedURIs, uri)
-		}
-
-		if relType != "" && targetURI != "" {
-			// 去重记录关系对端
-			existsTarget := false
-			for _, t := range item.rels[relType] {
-				if t == targetURI {
-					existsTarget = true
-					break
-				}
-			}
-			if !existsTarget {
-				item.rels[relType] = append(item.rels[relType], targetURI)
+			if !slices.Contains(rels[edge.RelType], edge.Peer.URI) {
+				rels[edge.RelType] = append(rels[edge.RelType], edge.Peer.URI)
 			}
 		}
-	}
 
-	results := make([]map[string]any, 0, len(nodeMap))
-	for _, uri := range orderedURIs {
-		item := nodeMap[uri]
-		if item.labels != nil {
-			item.props["_labels"] = item.labels
-		}
-		// 将物理关系重新注入为属性，兼容前端推导连线的机制
-		for relType, targets := range item.rels {
+		// 将物理出向关系注入为属性，兼容前端推导连线的机制
+		for relType, targets := range rels {
 			if len(targets) == 1 {
-				item.props[relType] = targets[0]
+				props[relType] = targets[0]
 			} else {
-				item.props[relType] = targets
+				props[relType] = targets
 			}
 		}
-		results = append(results, item.props)
+
+		results = append(results, props)
 	}
 
 	slog.Info("query_topology completed", "db", dbName, "label", label, "count", len(results))

@@ -20,6 +20,15 @@ func cloneProps(src map[string]any) map[string]any {
 	return cp
 }
 
+func cloneOptionalProps(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	cp := maps.Clone(src)
+	delete(cp, "_db")
+	return cp
+}
+
 func cloneNode(n assembler.Node) assembler.Node {
 	return assembler.Node{
 		Labels: slices.Clone(n.Labels),
@@ -35,7 +44,7 @@ func cloneRelation(r assembler.Relation) assembler.Relation {
 		To:        r.To,
 		FromLabel: r.FromLabel,
 		ToLabel:   r.ToLabel,
-		Props:     cloneProps(r.Props),
+		Props:     cloneOptionalProps(r.Props),
 	}
 }
 

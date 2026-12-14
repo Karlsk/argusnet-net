@@ -3,9 +3,11 @@
 package graph
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -519,13 +521,21 @@ func (g *pgMemoryGraph) GetFullGraph(ctx context.Context, db string) (*assembler
 	for _, n := range mdb.nodes {
 		nodes = append(nodes, cloneNode(*n))
 	}
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].URI < nodes[j].URI })
+	slices.SortFunc(nodes, func(a, b assembler.Node) int { return cmp.Compare(a.URI, b.URI) })
 
 	rels := make([]assembler.Relation, 0, len(mdb.rels))
 	for _, r := range mdb.rels {
 		rels = append(rels, cloneRelation(*r))
 	}
-	sort.Slice(rels, func(i, j int) bool { return compareRelOrder(rels[i], rels[j]) })
+	slices.SortFunc(rels, func(a, b assembler.Relation) int {
+		if c := cmp.Compare(a.Type, b.Type); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.From, b.From); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.To, b.To)
+	})
 
 	return &assembler.GraphModel{
 		Nodes:     nodes,

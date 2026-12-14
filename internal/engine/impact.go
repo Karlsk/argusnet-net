@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 )
 
@@ -125,8 +126,15 @@ func (e *ImpactEngine) AnalyzeWithDB(ctx context.Context, dbName string, nodeURI
 		depth = 5
 	}
 
-	// 1. 查询源节点基本信息与标签
-	sourceLabel, sourceProps, err := e.queryNodeInfo(ctx, dbName, nodeURI)
+	// 单次全图拉取并在 Go 内存中建索引，彻底避免 N+1 查询与 Cypher 依赖
+	fullGraph, err := e.gdb.GetFullGraph(ctx, dbName)
+	if err != nil {
+		return nil, fmt.Errorf("load full graph %q: %w", dbName, err)
+	}
+	idx := buildImpactIndex(fullGraph)
+
+	// 1. 查找源节点基本信息与标签
+	sourceLabel, sourceProps, err := idx.lookupNodeInfo(dbName, nodeURI)
 	if err != nil {
 		return nil, err
 	}
@@ -160,36 +168,31 @@ func (e *ImpactEngine) AnalyzeWithDB(ctx context.Context, dbName string, nodeURI
 	relMap := make(map[string]AffectedRel)
 
 	// 将源节点自身记录为 0 度影响
-	sourceNodeItem := &AffectedNode{
+	nodeMap[nodeURI] = &AffectedNode{
 		URI:      nodeURI,
 		Label:    sourceLabel,
 		Distance: 0,
 		Details:  sourceProps,
 	}
-	nodeMap[nodeURI] = sourceNodeItem
 
 	// 2. BFS 拓扑图关联遍历 (1 ~ depth 度)
-	if err := e.traverseTopologyBFS(ctx, dbName, nodeURI, depth, nodeMap, relMap); err != nil {
-		slog.Warn("engine: traverse topology BFS failed", "uri", nodeURI, "error", err)
-	}
+	e.traverseTopologyBFS(idx, nodeURI, depth, nodeMap, relMap)
 
 	// 3. 跨层穿透分析：检索途径该节点的 Tunnel、SegmentList 与关联 VPN
-	if err := e.traverseTransportAndServices(ctx, dbName, nodeURI, nodeMap, relMap); err != nil {
-		slog.Warn("engine: traverse transport and services failed", "uri", nodeURI, "error", err)
-	}
+	e.traverseTransportAndServices(idx, nodeURI, nodeMap, relMap)
 
 	// 4. 将发现的受影响节点归类到物理层、协议层与业务层
 	e.classifyAffectedNodes(res, nodeMap)
 
 	// 5. 对业务切片进行主备冗余分析与断流判定（Interrupted vs Degraded）
-	e.evaluateSliceRedundancy(ctx, dbName, nodeURI, res)
+	e.evaluateSliceRedundancy(idx, res)
 
 	// 6. 检测单点故障（SPOF）风险
-	e.evaluateSPOFRisks(ctx, dbName, nodeURI, res)
+	e.evaluateSPOFRisks(idx, nodeURI, res)
 
 	// 7. 将关系列表与节点列表扁平化（保持兼容）
 	for _, n := range nodeMap {
-		if n.URI != nodeURI { // 排除源节点自身
+		if n.URI != nodeURI {
 			res.AffectedNodes = append(res.AffectedNodes, *n)
 		}
 	}
@@ -224,340 +227,258 @@ func (e *ImpactEngine) AnalyzeWithDB(ctx context.Context, dbName string, nodeURI
 	return res, nil
 }
 
-// queryNodeInfo 查询指定 URI 节点的标签与属性。
-func (e *ImpactEngine) queryNodeInfo(ctx context.Context, dbName, uri string) (string, map[string]any, error) {
-	cypher := "MATCH (n {_db: $_db, uri: $uri}) RETURN labels(n) AS labels, properties(n) AS props LIMIT 1"
-	rows, err := e.gdb.Query(ctx, dbName, cypher, map[string]any{
-		"_db": dbName,
-		"uri": uri,
-	})
-	if err != nil {
-		return "", nil, fmt.Errorf("query source node: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil, fmt.Errorf("%w: %q in db %q", ErrNodeNotFound, uri, dbName)
-	}
-
-	var label string
-	if l, ok := rows[0]["label"].(string); ok && l != "" {
-		label = l
-	} else if rawLabels, ok := rows[0]["labels"].([]any); ok && len(rawLabels) > 0 {
-		label = fmt.Sprintf("%v", rawLabels[len(rawLabels)-1])
-	} else if strLabels, ok := rows[0]["labels"].([]string); ok && len(strLabels) > 0 {
-		label = strLabels[len(strLabels)-1]
-	}
-	if label == "" {
-		label = "Node"
-	}
-
-	props, _ := rows[0]["props"].(map[string]any)
-	return label, props, nil
-}
-
-// cleanEntityID 剥离 URI 前缀，获取实体原始主键/名称。
-func cleanEntityID(uri string) string {
-	raw := uri
-	for _, prefix := range []string{"device:", "link:", "iface:", "tunnel:", "vpn:", "slice:", "segment_list:"} {
-		raw = strings.TrimPrefix(raw, prefix)
-	}
-	return raw
-}
-
-// traverseTopologyBFS 执行通用 1~depth 度拓扑 BFS 关联路径查找。
-// 既兼容标准图边遍历（MATCH [*1..n]），又兼容网络数字孪生体基于 Link/Interface 的拓扑桥接模型。
+// traverseTopologyBFS 执行通用 1~depth 度无向图边 BFS 与基于 Link/Interface 属性的拓扑桥接 BFS。
 func (e *ImpactEngine) traverseTopologyBFS(
-	ctx context.Context, dbName, uri string, depth int,
+	idx *impactGraphIndex, uri string, depth int,
 	nodeMap map[string]*AffectedNode, relMap map[string]AffectedRel,
-) error {
+) {
 	rawID := cleanEntityID(uri)
 
-	// 1. 标准 Cypher 图边多跳查询（若图中存在直接 Relationship）
-	cypher := fmt.Sprintf(
-		"MATCH path = (src {_db: $_db, uri: $uri})-[*1..%d]-(dest {_db: $_db}) "+
-			"RETURN dest.uri AS uri, labels(dest) AS labels, length(path) AS distance, properties(dest) AS props, "+
-			"[r IN relationships(path) | {type: type(r), from: startNode(r).uri, to: endNode(r).uri}] AS rels",
-		depth,
-	)
+	// 1. 无向图边多跳 BFS（同时沿 outRels 与 inRels 遍历，等价于旧版 -[*1..depth]-）
+	type edgeHop struct {
+		uri  string
+		dist int
+	}
+	edgeQueue := []edgeHop{{uri: uri, dist: 0}}
+	visitedDist := map[string]int{uri: 0}
 
-	rows, err := e.gdb.Query(ctx, dbName, cypher, map[string]any{
-		"_db": dbName,
-		"uri": uri,
-	})
-	if err == nil {
-		for _, row := range rows {
-			destURI, _ := row["uri"].(string)
-			if destURI == "" || destURI == uri {
-				continue
+	visitEdge := func(currDist int, r *assembler.Relation, peerURI string) {
+		if peerURI == "" || peerURI == uri {
+			return
+		}
+		peerNode, ok := idx.nodeByURI[peerURI]
+		if !ok {
+			return
+		}
+		key := r.Type + ":" + r.From + "->" + r.To
+		relMap[key] = AffectedRel{
+			Type: r.Type,
+			From: r.From,
+			To:   r.To,
+		}
+		nextDist := currDist + 1
+		if existing, exists := nodeMap[peerURI]; !exists || nextDist < existing.Distance {
+			nodeMap[peerURI] = &AffectedNode{
+				URI:      peerURI,
+				Label:    nodeLabel(peerNode),
+				Distance: nextDist,
+				Details:  peerNode.Props,
 			}
-
-			dist := 1
-			if d, ok := row["distance"].(int64); ok {
-				dist = int(d)
-			} else if d, ok := row["distance"].(int); ok {
-				dist = d
-			}
-
-			var label string
-			if rawLabels, ok := row["labels"].([]any); ok && len(rawLabels) > 0 {
-				label = fmt.Sprintf("%v", rawLabels[len(rawLabels)-1])
-			} else if strLabels, ok := row["labels"].([]string); ok && len(strLabels) > 0 {
-				label = strLabels[len(strLabels)-1]
-			}
-			props, _ := row["props"].(map[string]any)
-
-			existing, exists := nodeMap[destURI]
-			if !exists || dist < existing.Distance {
-				nodeMap[destURI] = &AffectedNode{
-					URI:      destURI,
-					Label:    label,
-					Distance: dist,
-					Details:  props,
-				}
-			}
-
-			if rawRels, ok := row["rels"].([]any); ok {
-				for _, item := range rawRels {
-					if rMap, ok := item.(map[string]any); ok {
-						rType, _ := rMap["type"].(string)
-						rFrom, _ := rMap["from"].(string)
-						rTo, _ := rMap["to"].(string)
-						if rType != "" && rFrom != "" && rTo != "" {
-							key := fmt.Sprintf("%s:%s->%s", rType, rFrom, rTo)
-							relMap[key] = AffectedRel{
-								Type: rType,
-								From: rFrom,
-								To:   rTo,
-							}
-						}
-					}
-				}
+		}
+		if prev, seen := visitedDist[peerURI]; !seen || nextDist < prev {
+			visitedDist[peerURI] = nextDist
+			if nextDist < depth {
+				edgeQueue = append(edgeQueue, edgeHop{uri: peerURI, dist: nextDist})
 			}
 		}
 	}
 
-	// 2. 增强：基于 Link 与 Interface 桥接关系的真实网络拓扑 BFS
-	visitedDevices := make(map[string]bool)
-	visitedLinks := make(map[string]bool)
-	visitedDevices[rawID] = true
-	visitedDevices[uri] = true
+	for head := 0; head < len(edgeQueue); head++ {
+		curr := edgeQueue[head]
+		if curr.dist >= depth {
+			continue
+		}
+		for _, r := range idx.outRels[curr.uri] {
+			visitEdge(curr.dist, r, r.To)
+		}
+		for _, r := range idx.inRels[curr.uri] {
+			visitEdge(curr.dist, r, r.From)
+		}
+	}
 
-	type queueItem struct {
+	// 2. 基于 Link 与 Interface 桥接关系的网络拓扑 BFS
+	visitedDevices := map[string]bool{
+		rawID: true,
+		uri:   true,
+	}
+	visitedLinks := make(map[string]bool)
+
+	type deviceHop struct {
 		id  string
 		uri string
 		hop int
 	}
-	queue := []queueItem{{id: rawID, uri: uri, hop: 0}}
+	devQueue := []deviceHop{{id: rawID, uri: uri, hop: 0}}
 
-	for len(queue) > 0 {
-		curr := queue[0]
-		queue = queue[1:]
+	for head := 0; head < len(devQueue); head++ {
+		curr := devQueue[head]
 		if curr.hop >= depth {
 			continue
 		}
 
-		// A. 查询当前设备关联的所有接口 Interface
-		ifaceCypher := "MATCH (i:Interface {_db: $_db}) " +
-			"WHERE i.device_serial = $dev_id OR i.device_serial = $dev_uri OR i.uri STARTS WITH ('iface:' + $dev_id) " +
-			"RETURN i.uri AS uri, properties(i) AS props"
-		ifRows, _ := e.gdb.Query(ctx, dbName, ifaceCypher, map[string]any{
-			"_db":     dbName,
-			"dev_id":  curr.id,
-			"dev_uri": curr.uri,
-		})
-		for _, r := range ifRows {
-			ifURI, _ := r["uri"].(string)
-			if ifURI != "" && ifURI != uri {
-				if _, exists := nodeMap[ifURI]; !exists {
-					props, _ := r["props"].(map[string]any)
-					nodeMap[ifURI] = &AffectedNode{
-						URI:      ifURI,
-						Label:    "Interface",
-						Distance: curr.hop + 1,
-						Details:  props,
-					}
+		// A. 关联接口：优先通过 device_serial 索引命中，再对无匹配前缀的兜底切片执行前缀扫描
+		addInterface := func(iface *assembler.Node) {
+			if iface.URI == "" || iface.URI == uri {
+				return
+			}
+			if _, exists := nodeMap[iface.URI]; !exists {
+				nodeMap[iface.URI] = &AffectedNode{
+					URI:      iface.URI,
+					Label:    "Interface",
+					Distance: curr.hop + 1,
+					Details:  iface.Props,
+				}
+			}
+		}
+		for _, iface := range idx.ifacesBySerial[curr.id] {
+			addInterface(iface)
+		}
+		if curr.uri != curr.id {
+			for _, iface := range idx.ifacesBySerial[curr.uri] {
+				addInterface(iface)
+			}
+		}
+		if curr.id != "" && len(idx.ifacesPrefixFallback) > 0 {
+			prefix := "iface:" + curr.id
+			for _, iface := range idx.ifacesPrefixFallback {
+				if strings.HasPrefix(iface.URI, prefix) {
+					addInterface(iface)
 				}
 			}
 		}
 
-		// B. 查询与当前设备相连的所有 Link 及对端设备
-		linkCypher := "MATCH (l:Link {_db: $_db}) " +
-			"WHERE l.source_node = $dev_id OR l.dest_node = $dev_id " +
-			"   OR l.source_node = $dev_uri OR l.dest_node = $dev_uri " +
-			"RETURN l.uri AS uri, properties(l) AS props, l.source_node AS src_node, l.dest_node AS dst_node"
-		linkRows, _ := e.gdb.Query(ctx, dbName, linkCypher, map[string]any{
-			"_db":     dbName,
-			"dev_id":  curr.id,
-			"dev_uri": curr.uri,
-		})
-
-		for _, r := range linkRows {
-			lURI, _ := r["uri"].(string)
-			if lURI == "" {
-				continue
-			}
-			if !visitedLinks[lURI] {
-				visitedLinks[lURI] = true
-				if _, exists := nodeMap[lURI]; !exists && lURI != uri {
-					props, _ := r["props"].(map[string]any)
-					nodeMap[lURI] = &AffectedNode{
-						URI:      lURI,
-						Label:    "Link",
-						Distance: curr.hop + 1,
-						Details:  props,
+		// B. 关联 Link 及对端设备
+		processLinks := func(links []*assembler.Node) {
+			for _, linkNode := range links {
+				lURI := linkNode.URI
+				if lURI == "" {
+					continue
+				}
+				if !visitedLinks[lURI] {
+					visitedLinks[lURI] = true
+					if _, exists := nodeMap[lURI]; !exists && lURI != uri {
+						nodeMap[lURI] = &AffectedNode{
+							URI:      lURI,
+							Label:    "Link",
+							Distance: curr.hop + 1,
+							Details:  linkNode.Props,
+						}
 					}
 				}
-			}
 
-			srcNode, _ := r["src_node"].(string)
-			dstNode, _ := r["dst_node"].(string)
-			var peerID string
-			if srcNode == curr.id || srcNode == curr.uri {
-				peerID = dstNode
-			} else {
-				peerID = srcNode
-			}
-			peerID = cleanEntityID(peerID)
-			if peerID == "" || visitedDevices[peerID] {
-				continue
-			}
-			visitedDevices[peerID] = true
-			peerURI := "device:" + peerID
-
-			// 查询对端设备的详细属性
-			devCypher := "MATCH (d:Device {_db: $_db}) " +
-				"WHERE d.serial_number = $peer_id OR d.hostname = $peer_id OR d.uri = $peer_uri OR d.name = $peer_id " +
-				"RETURN d.uri AS uri, properties(d) AS props LIMIT 1"
-			dRows, _ := e.gdb.Query(ctx, dbName, devCypher, map[string]any{
-				"_db":      dbName,
-				"peer_id":  peerID,
-				"peer_uri": peerURI,
-			})
-			var devProps map[string]any
-			if len(dRows) > 0 {
-				devProps, _ = dRows[0]["props"].(map[string]any)
-				if realURI, ok := dRows[0]["uri"].(string); ok && realURI != "" {
-					peerURI = realURI
+				srcNode := propString(linkNode.Props, "source_node")
+				dstNode := propString(linkNode.Props, "dest_node")
+				var peerID string
+				if srcNode == curr.id || srcNode == curr.uri {
+					peerID = dstNode
+				} else {
+					peerID = srcNode
 				}
-			}
-			if _, exists := nodeMap[peerURI]; !exists && peerURI != uri {
-				nodeMap[peerURI] = &AffectedNode{
-					URI:      peerURI,
-					Label:    "Device",
-					Distance: curr.hop + 1,
-					Details:  devProps,
+				peerID = cleanEntityID(peerID)
+				if peerID == "" || visitedDevices[peerID] {
+					continue
 				}
-			}
+				visitedDevices[peerID] = true
 
-			// 下一层拓扑扩散
-			queue = append(queue, queueItem{id: peerID, uri: peerURI, hop: curr.hop + 1})
+				peerURI := "device:" + peerID
+				var devProps map[string]any
+				if devNode, found := idx.findDevice(peerID, peerURI); found {
+					peerURI = devNode.URI
+					devProps = devNode.Props
+				}
+				visitedDevices[peerURI] = true
+
+				if _, exists := nodeMap[peerURI]; !exists && peerURI != uri {
+					nodeMap[peerURI] = &AffectedNode{
+						URI:      peerURI,
+						Label:    "Device",
+						Distance: curr.hop + 1,
+						Details:  devProps,
+					}
+				}
+
+				devQueue = append(devQueue, deviceHop{id: peerID, uri: peerURI, hop: curr.hop + 1})
+			}
+		}
+		processLinks(idx.linksByEndpoint[curr.id])
+		if curr.uri != curr.id {
+			processLinks(idx.linksByEndpoint[curr.uri])
 		}
 	}
-
-	return nil
 }
 
-// traverseTransportAndServices 穿透检索基于属性或路径跳转关联的 Tunnel 与 VPN。
+// traverseTransportAndServices 穿透检索基于属性或 SegmentList.hops 关联的 Tunnel 与 VPN。
 func (e *ImpactEngine) traverseTransportAndServices(
-	ctx context.Context, dbName, uri string,
+	idx *impactGraphIndex, uri string,
 	nodeMap map[string]*AffectedNode, relMap map[string]AffectedRel,
-) error {
+) {
 	rawID := cleanEntityID(uri)
 
-	// 查询以该节点为端点的 Tunnel（支持原始 ID 与带前缀 URI）
-	tunnelCypher := "MATCH (t:Tunnel {_db: $_db}) " +
-		"WHERE t.src_device = $uri OR t.dst_device = $uri OR t.src_device = $raw_id OR t.dst_device = $raw_id " +
-		"   OR (t.tunnel_id IS NOT NULL AND t.tunnel_id CONTAINS $raw_id) " +
-		"   OR (t.name IS NOT NULL AND t.name CONTAINS $raw_id) " +
-		"OPTIONAL MATCH (t)-[r:TUNNEL_FOR]->(v:VPN {_db: $_db}) " +
-		"RETURN t.uri AS tunnel_uri, properties(t) AS tunnel_props, v.uri AS vpn_uri, properties(v) AS vpn_props"
-
-	rows, err := e.gdb.Query(ctx, dbName, tunnelCypher, map[string]any{
-		"_db":    dbName,
-		"uri":    uri,
-		"raw_id": rawID,
-	})
-	if err == nil {
-		for _, row := range rows {
-			tURI, _ := row["tunnel_uri"].(string)
-			if tURI != "" {
-				if _, ok := nodeMap[tURI]; !ok {
-					tProps, _ := row["tunnel_props"].(map[string]any)
-					nodeMap[tURI] = &AffectedNode{
-						URI:      tURI,
-						Label:    "Tunnel",
-						Distance: 2,
-						Details:  tProps,
-					}
+	recordTunnelAndVPNs := func(t *assembler.Node) {
+		if t.URI == "" {
+			return
+		}
+		if _, ok := nodeMap[t.URI]; !ok {
+			nodeMap[t.URI] = &AffectedNode{
+				URI:      t.URI,
+				Label:    "Tunnel",
+				Distance: 2,
+				Details:  t.Props,
+			}
+		}
+		for _, r := range idx.outRels[t.URI] {
+			if r.Type != "TUNNEL_FOR" {
+				continue
+			}
+			v, ok := idx.nodeByURI[r.To]
+			if !ok || !hasLabel(v, "VPN") {
+				continue
+			}
+			if _, exists := nodeMap[v.URI]; !exists {
+				nodeMap[v.URI] = &AffectedNode{
+					URI:      v.URI,
+					Label:    "VPN",
+					Distance: 3,
+					Details:  v.Props,
 				}
-				vURI, _ := row["vpn_uri"].(string)
-				if vURI != "" {
-					if _, ok := nodeMap[vURI]; !ok {
-						vProps, _ := row["vpn_props"].(map[string]any)
-						nodeMap[vURI] = &AffectedNode{
-							URI:      vURI,
-							Label:    "VPN",
-							Distance: 3,
-							Details:  vProps,
-						}
-					}
-					key := fmt.Sprintf("TUNNEL_FOR:%s->%s", tURI, vURI)
-					relMap[key] = AffectedRel{
-						Type: "TUNNEL_FOR",
-						From: tURI,
-						To:   vURI,
-					}
-				}
+			}
+			key := "TUNNEL_FOR:" + t.URI + "->" + v.URI
+			relMap[key] = AffectedRel{
+				Type: "TUNNEL_FOR",
+				From: t.URI,
+				To:   v.URI,
 			}
 		}
 	}
 
-	// 查询 SegmentList 途径包含此节点的 Tunnel
-	segCypher := "MATCH (s:SegmentList {_db: $_db})-[r1:SEGMENT_LIST_OF]->(t:Tunnel {_db: $_db}) " +
-		"WHERE any(hop IN s.hops WHERE hop = $uri OR hop = $raw_id OR toString(hop) CONTAINS $raw_id OR toString(hop) CONTAINS $uri) " +
-		"OPTIONAL MATCH (t)-[r2:TUNNEL_FOR]->(v:VPN {_db: $_db}) " +
-		"RETURN t.uri AS tunnel_uri, properties(t) AS tunnel_props, v.uri AS vpn_uri, properties(v) AS vpn_props, s.uri AS seg_uri"
+	// 1. 端点或名称/ID 匹配目标节点的 Tunnel
+	for _, t := range idx.tunnels {
+		src := propString(t.Props, "src_device")
+		dst := propString(t.Props, "dst_device")
+		tunID := propString(t.Props, "tunnel_id")
+		name := propString(t.Props, "name")
 
-	segRows, err := e.gdb.Query(ctx, dbName, segCypher, map[string]any{
-		"_db":    dbName,
-		"uri":    uri,
-		"raw_id": rawID,
-	})
-	if err == nil {
-		for _, row := range segRows {
-			tURI, _ := row["tunnel_uri"].(string)
-			if tURI != "" {
-				if _, ok := nodeMap[tURI]; !ok {
-					tProps, _ := row["tunnel_props"].(map[string]any)
-					nodeMap[tURI] = &AffectedNode{
-						URI:      tURI,
-						Label:    "Tunnel",
-						Distance: 2,
-						Details:  tProps,
-					}
-				}
-				vURI, _ := row["vpn_uri"].(string)
-				if vURI != "" {
-					if _, ok := nodeMap[vURI]; !ok {
-						vProps, _ := row["vpn_props"].(map[string]any)
-						nodeMap[vURI] = &AffectedNode{
-							URI:      vURI,
-							Label:    "VPN",
-							Distance: 3,
-							Details:  vProps,
-						}
-					}
-					key := fmt.Sprintf("TUNNEL_FOR:%s->%s", tURI, vURI)
-					relMap[key] = AffectedRel{
-						Type: "TUNNEL_FOR",
-						From: tURI,
-						To:   vURI,
-					}
-				}
-			}
+		matched := src == uri || dst == uri || src == rawID || dst == rawID ||
+			(rawID != "" && (strings.Contains(tunID, rawID) || strings.Contains(name, rawID)))
+		if matched {
+			recordTunnelAndVPNs(t)
 		}
 	}
 
-	return nil
+	// 2. SegmentList.hops（兼容 []string 与 JSONB []any）穿透至 Tunnel 与 VPN
+	for _, seg := range idx.segLists {
+		hops := propStringSlice(seg.Props, "hops")
+		hit := false
+		for _, hop := range hops {
+			if hop == uri || hop == rawID ||
+				(rawID != "" && strings.Contains(hop, rawID)) ||
+				strings.Contains(hop, uri) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		for _, r := range idx.outRels[seg.URI] {
+			if r.Type != "SEGMENT_LIST_OF" {
+				continue
+			}
+			if t, ok := idx.nodeByURI[r.To]; ok && hasLabel(t, "Tunnel") {
+				recordTunnelAndVPNs(t)
+			}
+		}
+	}
 }
 
 // classifyAffectedNodes 将节点按层级细分归类。
@@ -586,48 +507,39 @@ func (e *ImpactEngine) classifyAffectedNodes(res *ImpactResult, nodeMap map[stri
 }
 
 // evaluateSliceRedundancy 评估网络切片与业务的主备冗余情况，区分完全中断与降级倒换。
-func (e *ImpactEngine) evaluateSliceRedundancy(
-	ctx context.Context, dbName, sourceURI string, res *ImpactResult,
-) {
-	affectedVPNMap := make(map[string]bool)
+func (e *ImpactEngine) evaluateSliceRedundancy(idx *impactGraphIndex, res *ImpactResult) {
+	affectedVPNMap := make(map[string]bool, len(res.ServiceImpact.AffectedVPNs)*2)
 	for _, v := range res.ServiceImpact.AffectedVPNs {
 		affectedVPNMap[v.URI] = true
 		affectedVPNMap[cleanEntityID(v.URI)] = true
 	}
 
 	// 1. 若图中定义了 Network_Slice 实体，优先评估切片
-	sliceCypher := "MATCH (s:Network_Slice {_db: $_db}) RETURN s.uri AS uri, properties(s) AS props"
-	rows, err := e.gdb.Query(ctx, dbName, sliceCypher, map[string]any{"_db": dbName})
-	if err == nil && len(rows) > 0 {
-		for _, row := range rows {
-			sliceURI, _ := row["uri"].(string)
-			props, _ := row["props"].(map[string]any)
+	for _, s := range idx.slices {
+		vpnID := propString(s.Props, "vpn_id")
+		isRelated := affectedVPNMap[s.URI] ||
+			(vpnID != "" && (affectedVPNMap[vpnID] || affectedVPNMap["vpn:"+vpnID]))
+		if !isRelated {
+			continue
+		}
 
-			vpnID, _ := props["vpn_id"].(string)
-			isRelated := affectedVPNMap[sliceURI] || (vpnID != "" && (affectedVPNMap[vpnID] || affectedVPNMap["vpn:"+vpnID]))
-
-			if isRelated {
-				hasProtection := false
-				if prot, ok := props["has_protection"].(bool); ok && prot {
-					hasProtection = true
-				} else if pt, ok := props["path_count"].(int64); ok && pt > 1 {
-					hasProtection = true
-				} else if pt, ok := props["path_count"].(int); ok && pt > 1 {
-					hasProtection = true
-				}
-
-				item := AffectedNode{
-					URI:      sliceURI,
-					Label:    "Network_Slice",
-					Distance: 3,
-					Details:  props,
-				}
-				if hasProtection {
-					res.ServiceImpact.DegradedSlices = append(res.ServiceImpact.DegradedSlices, item)
-				} else {
-					res.ServiceImpact.InterruptedSlices = append(res.ServiceImpact.InterruptedSlices, item)
-				}
+		hasProtection := propBool(s.Props, "has_protection")
+		if !hasProtection {
+			if pt, ok := propInt(s.Props, "path_count"); ok && pt > 1 {
+				hasProtection = true
 			}
+		}
+
+		item := AffectedNode{
+			URI:      s.URI,
+			Label:    "Network_Slice",
+			Distance: 3,
+			Details:  s.Props,
+		}
+		if hasProtection {
+			res.ServiceImpact.DegradedSlices = append(res.ServiceImpact.DegradedSlices, item)
+		} else {
+			res.ServiceImpact.InterruptedSlices = append(res.ServiceImpact.InterruptedSlices, item)
 		}
 	}
 
@@ -636,11 +548,9 @@ func (e *ImpactEngine) evaluateSliceRedundancy(
 		for _, tun := range res.ServiceImpact.AffectedTunnels {
 			props := tun.Details
 			hasProtection := false
-			if pt, ok := props["path_count"].(int64); ok && pt > 1 {
+			if pt, ok := propInt(props, "path_count"); ok && pt > 1 {
 				hasProtection = true
-			} else if pt, ok := props["path_count"].(int); ok && pt > 1 {
-				hasProtection = true
-			} else if name, ok := props["name"].(string); ok && (strings.Contains(name, "path1") || strings.Contains(name, "backup")) {
+			} else if name := propString(props, "name"); strings.Contains(name, "path1") || strings.Contains(name, "backup") {
 				hasProtection = true
 			}
 
@@ -660,82 +570,64 @@ func (e *ImpactEngine) evaluateSliceRedundancy(
 }
 
 // evaluateSPOFRisks 检测失去冗余退化为单挂（Single Point of Failure）的邻居节点。
-func (e *ImpactEngine) evaluateSPOFRisks(
-	ctx context.Context, dbName, sourceURI string, res *ImpactResult,
-) {
+func (e *ImpactEngine) evaluateSPOFRisks(idx *impactGraphIndex, sourceURI string, res *ImpactResult) {
 	rawSourceID := cleanEntityID(sourceURI)
 
-	// 针对每个受波及的 Device，检查其剩余有效互联链路
 	for _, dev := range res.PhysicalImpact.Devices {
 		peerRawID := cleanEntityID(dev.URI)
 
-		// 1. 尝试直接图边统计
-		cypher := "MATCH (d:Device {_db: $_db, uri: $dev_uri})-[r:CONNECTS_TO]-(other:Device {_db: $_db}) " +
-			"WHERE other.uri <> $source_uri " +
-			"RETURN count(r) AS remaining_links"
+		// 1. 直接图边统计（无向 CONNECTS_TO，同时遍历 outRels 与 inRels）
+		var remainingConnectsTo int
+		for _, r := range idx.outRels[dev.URI] {
+			if r.Type != "CONNECTS_TO" || r.To == sourceURI {
+				continue
+			}
+			if other, ok := idx.nodeByURI[r.To]; ok && hasLabel(other, "Device") {
+				remainingConnectsTo++
+			}
+		}
+		for _, r := range idx.inRels[dev.URI] {
+			if r.Type != "CONNECTS_TO" || r.From == sourceURI {
+				continue
+			}
+			if other, ok := idx.nodeByURI[r.From]; ok && hasLabel(other, "Device") {
+				remainingConnectsTo++
+			}
+		}
+		if remainingConnectsTo > 0 {
+			if remainingConnectsTo <= 1 {
+				res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(
+					"设备 %s 失去主上行，当前剩余上行数仅为 %d 条，存在单点故障 (SPOF) 风险",
+					dev.URI, remainingConnectsTo,
+				))
+				continue
+			}
+		}
 
-		rows, err := e.gdb.Query(ctx, dbName, cypher, map[string]any{
-			"_db":        dbName,
-			"dev_uri":    dev.URI,
-			"source_uri": sourceURI,
-		})
-		if err == nil && len(rows) > 0 {
-			var remaining int64
-			if cnt, ok := rows[0]["remaining_links"].(int64); ok && cnt > 0 {
-				remaining = cnt
-				if remaining <= 1 {
-					res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(
-						"设备 %s 失去主上行，当前剩余上行数仅为 %d 条，存在单点故障 (SPOF) 风险",
-						dev.URI, remaining,
-					))
+		// 2. 现实 Link 桥接统计（去重统计总链路数与连接源节点的故障链路数）
+		seenLinks := make(map[string]struct{})
+		var total, failed int
+		countLinks := func(links []*assembler.Node) {
+			for _, l := range links {
+				if _, dup := seenLinks[l.URI]; dup {
 					continue
+				}
+				seenLinks[l.URI] = struct{}{}
+				total++
+				src := propString(l.Props, "source_node")
+				dst := propString(l.Props, "dest_node")
+				matchesPeerSrc := src == peerRawID || src == dev.URI
+				matchesPeerDst := dst == peerRawID || dst == dev.URI
+				matchesSrcEnd := src == rawSourceID || src == sourceURI
+				matchesDstEnd := dst == rawSourceID || dst == sourceURI
+				if (matchesPeerSrc && matchesDstEnd) || (matchesSrcEnd && matchesPeerDst) {
+					failed++
 				}
 			}
 		}
-
-		// 2. 现实 Link 桥接统计
-		linkCypher := "MATCH (l:Link {_db: $_db}) " +
-			"WHERE l.source_node = $peer_id OR l.dest_node = $peer_id " +
-			"   OR l.source_node = $peer_uri OR l.dest_node = $peer_uri " +
-			"RETURN count(l) AS total_links"
-		lRows, err := e.gdb.Query(ctx, dbName, linkCypher, map[string]any{
-			"_db":      dbName,
-			"peer_id":  peerRawID,
-			"peer_uri": dev.URI,
-		})
-		if err != nil || len(lRows) == 0 {
-			continue
-		}
-
-		var total int64
-		if cnt, ok := lRows[0]["total_links"].(int64); ok {
-			total = cnt
-		} else if cnt, ok := lRows[0]["total_links"].(int); ok {
-			total = int64(cnt)
-		}
-
-		// 统计该邻居与故障设备直连的链路数
-		failedCypher := "MATCH (l:Link {_db: $_db}) " +
-			"WHERE ((l.source_node = $peer_id AND l.dest_node = $src_id) " +
-			"    OR (l.source_node = $src_id AND l.dest_node = $peer_id) " +
-			"    OR (l.source_node = $peer_uri AND l.dest_node = $src_uri) " +
-			"    OR (l.source_node = $src_uri AND l.dest_node = $peer_uri)) " +
-			"RETURN count(l) AS failed_links"
-		fRows, _ := e.gdb.Query(ctx, dbName, failedCypher, map[string]any{
-			"_db":      dbName,
-			"peer_id":  peerRawID,
-			"src_id":   rawSourceID,
-			"peer_uri": dev.URI,
-			"src_uri":  sourceURI,
-		})
-
-		var failed int64
-		if len(fRows) > 0 {
-			if cnt, ok := fRows[0]["failed_links"].(int64); ok {
-				failed = cnt
-			} else if cnt, ok := fRows[0]["failed_links"].(int); ok {
-				failed = int64(cnt)
-			}
+		countLinks(idx.linksByEndpoint[peerRawID])
+		if dev.URI != peerRawID {
+			countLinks(idx.linksByEndpoint[dev.URI])
 		}
 
 		remaining := total - failed
