@@ -3,23 +3,35 @@ package handlers
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
 )
 
-// stubGraphQuerier 按 Cypher 内容返回预置结果，用于离线验证 layer1 拓扑推导。
-type stubGraphQuerier struct {
-	respond func(cypher string) ([]map[string]any, error)
+// stubBatfishGraphQuerier 实现强类型 batfishGraphQuerier，用于离线验证 layer1 拓扑推导与设备查询。
+type stubBatfishGraphQuerier struct {
+	listNodesFn    func(ctx context.Context, db string, label string, offset, limit int) ([]assembler.Node, int, error)
+	getFullGraphFn func(ctx context.Context, db string) (*assembler.GraphModel, error)
 }
 
-func (s *stubGraphQuerier) Query(_ context.Context, _ string, cypher string, _ map[string]any) ([]map[string]any, error) {
-	return s.respond(cypher)
+func (s *stubBatfishGraphQuerier) ListNodes(ctx context.Context, db string, label string, offset, limit int) ([]assembler.Node, int, error) {
+	if s.listNodesFn != nil {
+		return s.listNodesFn(ctx, db, label, offset, limit)
+	}
+	return nil, 0, nil
 }
 
-// newTestHandler 构造仅注入 GraphDB 的导出 handler。
+func (s *stubBatfishGraphQuerier) GetFullGraph(ctx context.Context, db string) (*assembler.GraphModel, error) {
+	if s.getFullGraphFn != nil {
+		return s.getFullGraphFn(ctx, db)
+	}
+	return &assembler.GraphModel{}, nil
+}
+
+// newTestHandler 构造仅注入强类型图查询接口的导出 handler。
 func newTestHandler(q batfishGraphQuerier) *BatfishExportHandler {
 	return &BatfishExportHandler{gdb: q}
 }
@@ -33,15 +45,24 @@ func sampleDevices() []deviceInfo {
 }
 
 func TestLayer1Topology_FromLinkProps_DedupesBothDirections(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(cypher string) ([]map[string]any, error) {
-		if !strings.Contains(cypher, "lk.source_node") {
-			return nil, nil
-		}
-		return []map[string]any{
-			{"source_node": "SN1", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": "GE0/2"},
-			{"source_node": "SN2", "source_tp": "GE0/2", "dest_node": "SN1", "dest_tp": "GE0/1"},
-		}, nil
-	}}
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return &assembler.GraphModel{
+				Nodes: []assembler.Node{
+					{
+						Labels: []string{"Resource", "Link"},
+						URI:    "link:L1",
+						Props:  map[string]any{"source_node": "SN1", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": "GE0/2"},
+					},
+					{
+						Labels: []string{"Resource", "Link"},
+						URI:    "link:L2",
+						Props:  map[string]any{"src_device": "SN2", "src_port": "GE0/2", "dst_device": "SN1", "dst_port": "GE0/1"},
+					},
+				},
+			}, nil
+		},
+	}
 
 	h := newTestHandler(q)
 	topo, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
@@ -54,17 +75,24 @@ func TestLayer1Topology_FromLinkProps_DedupesBothDirections(t *testing.T) {
 }
 
 func TestLayer1Topology_FallsBackToEndpointRels(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(cypher string) ([]map[string]any, error) {
-		if strings.Contains(cypher, "lk.source_node") {
-			return nil, nil // Link 节点未携带端点属性
-		}
-		if strings.Contains(cypher, "ENDPOINT") {
-			return []map[string]any{
-				{"host1": "SN1", "iface1": "GE0/1", "host2": "SN2", "iface2": "GE0/2"},
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return &assembler.GraphModel{
+				Nodes: []assembler.Node{
+					{Labels: []string{"Resource", "Link"}, URI: "link:L1"}, // Link 无自身端点属性
+					{Labels: []string{"Resource", "Link"}, URI: "link:L_SINGLE"},
+					{Labels: []string{"Resource", "Interface"}, URI: "iface:SN1_GE0_1", Props: map[string]any{"device_serial": "SN1", "if_name": "GE0/1"}},
+					{Labels: []string{"Resource", "Interface"}, URI: "iface:SN2_GE0_2", Props: map[string]any{"device_serial": "SN2", "if_name": "GE0/2"}},
+				},
+				Relations: []assembler.Relation{
+					{Type: "ENDPOINT", From: "link:L1", To: "iface:SN1_GE0_1"},
+					{Type: "ENDPOINT", From: "link:L1", To: "iface:SN2_GE0_2"},
+					// 只有 1 个端点的 Link 必须被忽略
+					{Type: "ENDPOINT", From: "link:L_SINGLE", To: "iface:SN1_GE0_1"},
+				},
 			}, nil
-		}
-		return nil, nil
-	}}
+		},
+	}
 
 	h := newTestHandler(q)
 	topo, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
@@ -75,32 +103,44 @@ func TestLayer1Topology_FallsBackToEndpointRels(t *testing.T) {
 }
 
 func TestLayer1Topology_FallsBackToConnectsTo(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(cypher string) ([]map[string]any, error) {
-		if strings.Contains(cypher, "CONNECTS_TO") {
-			return []map[string]any{
-				{"host1": "Router1", "iface1": "GE0/1", "host2": "Router2", "iface2": "GE0/2"},
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return &assembler.GraphModel{
+				Nodes: []assembler.Node{
+					{Labels: []string{"Resource", "Device"}, URI: "device:SN1", Props: map[string]any{"hostname": "Router1"}},
+					{Labels: []string{"Resource", "Device"}, URI: "device:SN2", Props: map[string]any{"hostname": "Router2"}},
+				},
+				Relations: []assembler.Relation{
+					{
+						Type:  "CONNECTS_TO",
+						From:  "device:SN1",
+						To:    "device:SN2",
+						Props: map[string]any{"local_interface": "GE0/1", "remote_interface": "GE0/2"},
+					},
+				},
 			}, nil
-		}
-		return nil, nil
-	}}
+		},
+	}
 
 	h := newTestHandler(q)
 	topo, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
 	require.NoError(t, err)
 	require.Len(t, topo.Edges, 1)
 	assert.Equal(t, "GE0/1", topo.Edges[0].Node1.InterfaceName)
+	assert.Equal(t, "GE0/2", topo.Edges[0].Node2.InterfaceName)
 }
 
 func TestLayer1Topology_SkipsIncompleteEndpoints(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(cypher string) ([]map[string]any, error) {
-		if strings.Contains(cypher, "lk.source_node") {
-			return []map[string]any{
-				{"source_node": "SN1", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": ""},
-				{"source_node": "", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": "GE0/2"},
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return &assembler.GraphModel{
+				Nodes: []assembler.Node{
+					{Labels: []string{"Link"}, URI: "link:1", Props: map[string]any{"source_node": "SN1", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": ""}},
+					{Labels: []string{"Link"}, URI: "link:2", Props: map[string]any{"source_node": "", "source_tp": "GE0/1", "dest_node": "SN2", "dest_tp": "GE0/2"}},
+				},
 			}, nil
-		}
-		return nil, nil
-	}}
+		},
+	}
 
 	h := newTestHandler(q)
 	topo, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
@@ -109,12 +149,19 @@ func TestLayer1Topology_SkipsIncompleteEndpoints(t *testing.T) {
 }
 
 func TestLayer1Topology_ConnectsToWithoutInterfacesIsSkipped(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(cypher string) ([]map[string]any, error) {
-		if strings.Contains(cypher, "CONNECTS_TO") {
-			return []map[string]any{{"host1": "Router1", "host2": "Router2"}}, nil
-		}
-		return nil, nil
-	}}
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return &assembler.GraphModel{
+				Nodes: []assembler.Node{
+					{Labels: []string{"Device"}, URI: "device:SN1", Props: map[string]any{"hostname": "Router1"}},
+					{Labels: []string{"Device"}, URI: "device:SN2", Props: map[string]any{"hostname": "Router2"}},
+				},
+				Relations: []assembler.Relation{
+					{Type: "CONNECTS_TO", From: "device:SN1", To: "device:SN2"},
+				},
+			}, nil
+		},
+	}
 
 	h := newTestHandler(q)
 	topo, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
@@ -123,12 +170,14 @@ func TestLayer1Topology_ConnectsToWithoutInterfacesIsSkipped(t *testing.T) {
 }
 
 func TestLayer1Topology_PropagatesQueryError(t *testing.T) {
-	q := &stubGraphQuerier{respond: func(string) ([]map[string]any, error) {
-		return nil, errors.New("neo4j unavailable")
-	}}
+	q := &stubBatfishGraphQuerier{
+		getFullGraphFn: func(_ context.Context, _ string) (*assembler.GraphModel, error) {
+			return nil, errors.New("graphdb unavailable")
+		},
+	}
 
 	h := newTestHandler(q)
 	_, err := h.queryLayer1Topology(context.Background(), "snap", sampleDevices())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "neo4j unavailable")
+	assert.Contains(t, err.Error(), "graphdb unavailable")
 }

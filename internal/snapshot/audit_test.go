@@ -304,8 +304,8 @@ func TestManager_Delete_RecordsAudit(t *testing.T) {
 
 // TestManager_CreateError_RecordsAuditWithError 验证 Create 失败时 Error 字段非空。
 func TestManager_CreateError_RecordsAuditWithError(t *testing.T) {
-	wantErr := errors.New("neo4j connection refused")
-	gdb := &mockGraphDB{queryErr: wantErr}
+	wantErr := errors.New("graphdb connection refused")
+	gdb := &mockGraphDB{getFullGraphErr: wantErr}
 	mgr := NewSnapshotManager(gdb, NewGraphLock(), t.TempDir(), 5)
 
 	_, err := mgr.Create(context.Background(), "snap-fail")

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,13 +106,19 @@ type mockPG struct {
 	queryErr       error
 	execTag        pgconn.CommandTag
 	execErr        error
+	lastQuerySQL   string
+	lastRowSQL     string
+	lastRowArgs    []any
 }
 
-func (m *mockPG) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+func (m *mockPG) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	m.lastRowSQL = sql
+	m.lastRowArgs = args
 	return m.queryRowResult
 }
 
-func (m *mockPG) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+func (m *mockPG) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	m.lastQuerySQL = sql
 	if m.queryErr != nil {
 		return nil, m.queryErr
 	}
@@ -136,13 +143,26 @@ func TestPGSnapshotRepo_Create(t *testing.T) {
 		queryRowResult: &mockRow{values: []any{int64(42)}},
 	}
 	repo := &pgSnapshotRepo{db: mock}
-	rec := &SnapshotRecord{Name: "snap-1", NodeCount: 10, RelCount: 5, Status: "active"}
+	rec := &SnapshotRecord{
+		Name:                "snap-1",
+		NodeCount:           10,
+		RelCount:            5,
+		Status:              "active",
+		GraphHash:           "abc123",
+		CompressedGraphBlob: []byte{0x1f, 0x8b, 0x08},
+	}
 	err := repo.Create(context.Background(), rec)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.ID != 42 {
 		t.Errorf("expected ID=42, got %d", rec.ID)
+	}
+	if !strings.Contains(mock.lastRowSQL, "graph_hash") || !strings.Contains(mock.lastRowSQL, "compressed_graph_blob") {
+		t.Errorf("Create SQL must persist graph_hash and compressed_graph_blob, got: %s", mock.lastRowSQL)
+	}
+	if len(mock.lastRowArgs) != 9 {
+		t.Errorf("Create SQL args count = %d, want 9", len(mock.lastRowArgs))
 	}
 }
 
@@ -159,8 +179,9 @@ func TestPGSnapshotRepo_CreateError(t *testing.T) {
 
 func TestPGSnapshotRepo_GetByName(t *testing.T) {
 	now := time.Now()
+	blob := []byte{0x1f, 0x8b, 0x08}
 	mock := &mockPG{
-		queryRowResult: &mockRow{values: []any{int64(1), "snap-1", "desc-1", now, 10, 5, "/path", "active"}},
+		queryRowResult: &mockRow{values: []any{int64(1), "snap-1", "desc-1", now, 10, 5, "/path", "active", "hash-1", blob}},
 	}
 	repo := &pgSnapshotRepo{db: mock}
 	rec, err := repo.GetByName(context.Background(), "snap-1")
@@ -169,6 +190,12 @@ func TestPGSnapshotRepo_GetByName(t *testing.T) {
 	}
 	if rec.Name != "snap-1" {
 		t.Errorf("expected name=snap-1, got %s", rec.Name)
+	}
+	if rec.GraphHash != "hash-1" {
+		t.Errorf("expected graph_hash=hash-1, got %q", rec.GraphHash)
+	}
+	if len(rec.CompressedGraphBlob) != 3 {
+		t.Errorf("expected blob len=3, got %d", len(rec.CompressedGraphBlob))
 	}
 }
 
@@ -188,8 +215,8 @@ func TestPGSnapshotRepo_List(t *testing.T) {
 	mock := &mockPG{
 		queryResult: &mockRows{
 			data: [][]any{
-				{int64(1), "snap-1", "desc-1", now, 10, 5, "/p1", "active"},
-				{int64(2), "snap-2", "desc-2", now, 20, 10, "/p2", "active"},
+				{int64(1), "snap-1", "desc-1", now, 10, 5, "/p1", "active", "h1"},
+				{int64(2), "snap-2", "desc-2", now, 20, 10, "/p2", "active", "h2"},
 			},
 		},
 	}
@@ -200,6 +227,12 @@ func TestPGSnapshotRepo_List(t *testing.T) {
 	}
 	if len(records) != 2 {
 		t.Errorf("expected 2 records, got %d", len(records))
+	}
+	if strings.Contains(mock.lastQuerySQL, "compressed_graph_blob") {
+		t.Fatalf("pgSnapshotRepo.List MUST NOT select compressed_graph_blob, got SQL: %s", mock.lastQuerySQL)
+	}
+	if records[0].GraphHash != "h1" {
+		t.Errorf("expected GraphHash=h1, got %q", records[0].GraphHash)
 	}
 }
 

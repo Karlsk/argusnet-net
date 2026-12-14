@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -33,14 +34,16 @@ var ErrSnapshotNotFound = errors.New("snapshot not found")
 
 // SnapshotRecord 快照数据库记录。
 type SnapshotRecord struct {
-	ID          int64
-	Name        string
-	Description string
-	CreatedAt   time.Time
-	NodeCount   int
-	RelCount    int
-	FilePath    string
-	Status      string
+	ID                  int64
+	Name                string
+	Description         string
+	CreatedAt           time.Time
+	NodeCount           int
+	RelCount            int
+	FilePath            string
+	Status              string
+	GraphHash           string
+	CompressedGraphBlob []byte
 }
 
 // SnapshotRepository 快照元数据 CRUD 接口。
@@ -74,10 +77,10 @@ func NewPGSnapshotRepository(pool *pgxpool.Pool) SnapshotRepository {
 
 func (r *pgSnapshotRepo) Create(ctx context.Context, rec *SnapshotRecord) error {
 	err := r.db.QueryRow(ctx,
-		`INSERT INTO snapshots (name, description, created_at, node_count, rel_count, file_path, status)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO snapshots (name, description, created_at, node_count, rel_count, file_path, status, graph_hash, compressed_graph_blob)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 RETURNING id`,
-		rec.Name, rec.Description, rec.CreatedAt, rec.NodeCount, rec.RelCount, rec.FilePath, rec.Status,
+		rec.Name, rec.Description, rec.CreatedAt, rec.NodeCount, rec.RelCount, rec.FilePath, rec.Status, rec.GraphHash, rec.CompressedGraphBlob,
 	).Scan(&rec.ID)
 	if err != nil {
 		return fmt.Errorf("pg snapshot repo: create %q: %w", rec.Name, err)
@@ -88,9 +91,9 @@ func (r *pgSnapshotRepo) Create(ctx context.Context, rec *SnapshotRecord) error 
 func (r *pgSnapshotRepo) GetByName(ctx context.Context, name string) (*SnapshotRecord, error) {
 	rec := &SnapshotRecord{}
 	err := r.db.QueryRow(ctx,
-		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status
+		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status, COALESCE(graph_hash, ''), compressed_graph_blob
 		 FROM snapshots WHERE name = $1`, name,
-	).Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status)
+	).Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status, &rec.GraphHash, &rec.CompressedGraphBlob)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrSnapshotNotFound
@@ -102,7 +105,7 @@ func (r *pgSnapshotRepo) GetByName(ctx context.Context, name string) (*SnapshotR
 
 func (r *pgSnapshotRepo) List(ctx context.Context) ([]SnapshotRecord, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status
+		`SELECT id, name, COALESCE(description, ''), created_at, node_count, rel_count, file_path, status, COALESCE(graph_hash, '')
 		 FROM snapshots ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("pg snapshot repo: list: %w", err)
@@ -112,7 +115,7 @@ func (r *pgSnapshotRepo) List(ctx context.Context) ([]SnapshotRecord, error) {
 	var records []SnapshotRecord
 	for rows.Next() {
 		var rec SnapshotRecord
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Description, &rec.CreatedAt, &rec.NodeCount, &rec.RelCount, &rec.FilePath, &rec.Status, &rec.GraphHash); err != nil {
 			return nil, fmt.Errorf("pg snapshot repo: scan row: %w", err)
 		}
 		records = append(records, rec)
@@ -181,7 +184,9 @@ func (r *memSnapshotRepository) Create(_ context.Context, rec *SnapshotRecord) e
 
 	r.nextID++
 	rec.ID = r.nextID
-	r.records[rec.Name] = *rec
+	stored := *rec
+	stored.CompressedGraphBlob = slices.Clone(rec.CompressedGraphBlob)
+	r.records[rec.Name] = stored
 	return nil
 }
 
@@ -194,6 +199,7 @@ func (r *memSnapshotRepository) GetByName(_ context.Context, name string) (*Snap
 		return nil, ErrSnapshotNotFound
 	}
 	result := rec // 返回副本
+	result.CompressedGraphBlob = slices.Clone(rec.CompressedGraphBlob)
 	return &result, nil
 }
 
@@ -203,6 +209,7 @@ func (r *memSnapshotRepository) List(_ context.Context) ([]SnapshotRecord, error
 
 	result := make([]SnapshotRecord, 0, len(r.records))
 	for _, rec := range r.records {
+		rec.CompressedGraphBlob = nil // List 严禁返回二进制 Blob
 		result = append(result, rec)
 	}
 

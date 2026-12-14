@@ -14,25 +14,31 @@ import (
 // mockGraphDB 实现 GraphDB 接口，支持注入错误和记录调用参数。
 type mockGraphDB struct {
 	// 注入错误
-	clearDBErr    error
-	bulkCreateErr error
-	queryErr      error
-	cloneDBErr    error
-	hasDBErr      error
-	listDBsErr    error
+	clearDBErr      error
+	bulkCreateErr   error
+	queryErr        error
+	cloneDBErr      error
+	hasDBErr        error
+	listDBsErr      error
+	getFullGraphErr error
+	diffDBsErr      error
 
 	// 可配置返回数据
-	queryResults    []map[string]any
-	queryResultsSeq [][]map[string]any // 按序返回不同查询结果
-	querySeqIdx     int                // queryResultsSeq 当前索引
-	hasDBResult     map[string]bool    // db name → 是否存在
-	listDBsResult   []string
+	queryResults       []map[string]any
+	queryResultsSeq    [][]map[string]any // 按序返回不同查询结果
+	querySeqIdx        int                // queryResultsSeq 当前索引
+	hasDBResult        map[string]bool    // db name → 是否存在
+	listDBsResult      []string
+	getFullGraphResult *assembler.GraphModel
+	diffDBsResult      *graph.GraphDiff
 
 	// 调用记录
-	clearDBCalls    []string
-	bulkCreateCalls []bulkCreateCall
-	cloneDBCalls    []cloneCall
-	queryCalls      []queryCall
+	clearDBCalls      []string
+	bulkCreateCalls   []bulkCreateCall
+	cloneDBCalls      []cloneCall
+	queryCalls        []queryCall
+	getFullGraphCalls []string
+	diffDBsCalls      [][2]string
 
 	// BulkCreate 期间回调（用于锁测试）
 	bulkCreateDuring func()
@@ -137,10 +143,24 @@ func (m *mockGraphDB) GetNeighbors(_ context.Context, _ string, _ string, _ []st
 	return nil, nil
 }
 
-func (m *mockGraphDB) GetFullGraph(_ context.Context, _ string) (*assembler.GraphModel, error) {
+func (m *mockGraphDB) GetFullGraph(_ context.Context, db string) (*assembler.GraphModel, error) {
+	m.getFullGraphCalls = append(m.getFullGraphCalls, db)
+	if m.getFullGraphErr != nil {
+		return nil, m.getFullGraphErr
+	}
+	if m.getFullGraphResult != nil {
+		return m.getFullGraphResult, nil
+	}
 	return &assembler.GraphModel{}, nil
 }
 
-func (m *mockGraphDB) DiffDBs(_ context.Context, _, _ string) (*graph.GraphDiff, error) {
+func (m *mockGraphDB) DiffDBs(_ context.Context, dbA, dbB string) (*graph.GraphDiff, error) {
+	m.diffDBsCalls = append(m.diffDBsCalls, [2]string{dbA, dbB})
+	if m.diffDBsErr != nil {
+		return nil, m.diffDBsErr
+	}
+	if m.diffDBsResult != nil {
+		return m.diffDBsResult, nil
+	}
 	return &graph.GraphDiff{}, nil
 }

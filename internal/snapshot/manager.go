@@ -148,6 +148,9 @@ func (sm *SnapshotManager) activeSnapshotFilePath() string {
 }
 
 func (sm *SnapshotManager) saveActiveSnapshot(name string) error {
+	if sm.snapDir == "" {
+		return nil
+	}
 	if err := os.MkdirAll(sm.snapDir, 0755); err != nil {
 		return err
 	}
@@ -155,6 +158,9 @@ func (sm *SnapshotManager) saveActiveSnapshot(name string) error {
 }
 
 func (sm *SnapshotManager) loadActiveSnapshot() {
+	if sm.snapDir == "" {
+		return
+	}
 	data, err := os.ReadFile(sm.activeSnapshotFilePath())
 	if err != nil {
 		return
@@ -203,26 +209,28 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	}
 
 	// 2. 扫描磁盘快照目录，彻底覆盖未录入 Repository 或服务重启后内存缓存未预热的历史磁盘残留文件
-	entries, err := os.ReadDir(sm.snapDir)
-	if err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
-				continue
-			}
-			snapName := strings.TrimSuffix(e.Name(), ".yaml")
-			if snapName == "default" || snapName == "" || expiredMap[snapName] {
-				continue
-			}
-			filePath := filepath.Join(sm.snapDir, e.Name())
-			meta, err := importMetaOnly(filePath)
-			if err == nil {
-				if meta.CreatedAt.Before(cutoff) {
-					expiredMap[snapName] = true
+	if sm.snapDir != "" {
+		entries, err := os.ReadDir(sm.snapDir)
+		if err == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+					continue
 				}
-			} else {
-				// 文件损坏或无标准头时，以文件修改时间兜底
-				if info, statErr := e.Info(); statErr == nil && info.ModTime().Before(cutoff) {
-					expiredMap[snapName] = true
+				snapName := strings.TrimSuffix(e.Name(), ".yaml")
+				if snapName == "default" || snapName == "" || expiredMap[snapName] {
+					continue
+				}
+				filePath := filepath.Join(sm.snapDir, e.Name())
+				meta, err := importMetaOnly(filePath)
+				if err == nil {
+					if meta.CreatedAt.Before(cutoff) {
+						expiredMap[snapName] = true
+					}
+				} else {
+					// 文件损坏或无标准头时，以文件修改时间兜底
+					if info, statErr := e.Info(); statErr == nil && info.ModTime().Before(cutoff) {
+						expiredMap[snapName] = true
+					}
 				}
 			}
 		}
@@ -279,109 +287,28 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string, description 
 		}
 	}()
 
-	// 分页读取 default DB 全部节点（SKIP/LIMIT 防止大数据集 OOM）
-	const pageSize = 500
+	// 通过强类型 GetFullGraph 读取 default DB 全部节点与关系
+	model, queryErr := sm.graph.GetFullGraph(ctx, "default")
+	if queryErr != nil {
+		return SnapshotMeta{}, fmt.Errorf("get full graph: %w", queryErr)
+	}
 	var nodes []assembler.Node
-	for skip := 0; ; skip += pageSize {
-		rows, queryErr := sm.graph.Query(ctx, "default",
-			`MATCH (n) WHERE n._db = $_db `+
-				`RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props `+
-				`ORDER BY n.uri SKIP $skip LIMIT $limit`,
-			map[string]any{"skip": skip, "limit": pageSize})
-		if queryErr != nil {
-			return SnapshotMeta{}, fmt.Errorf("query nodes: %w", queryErr)
-		}
-		for _, row := range rows {
-			labels := anyToStringSlice(row["labels"])
-			uri, _ := row["uri"].(string)
-			if len(labels) == 0 || uri == "" {
-				continue // 跳过不符合节点格式的行
-			}
-			nodes = append(nodes, assembler.Node{
-				Labels: labels,
-				URI:    uri,
-				Props:  extractProps(row["props"]),
-			})
-		}
-		if len(rows) < pageSize {
-			break
-		}
-	}
-
-	// 分页读取 default DB 全部关系（SKIP/LIMIT 防止大数据集 OOM）
 	var rels []assembler.Relation
-	for skip := 0; ; skip += pageSize {
-		rows, queryErr := sm.graph.Query(ctx, "default",
-			`MATCH (src)-[r]->(dst) WHERE src._db = $_db `+
-				`RETURN type(r) AS type, src.uri AS from, dst.uri AS to, properties(r) AS props `+
-				`ORDER BY src.uri SKIP $skip LIMIT $limit`,
-			map[string]any{"skip": skip, "limit": pageSize})
-		if queryErr != nil {
-			return SnapshotMeta{}, fmt.Errorf("query relations: %w", queryErr)
-		}
-		for _, row := range rows {
-			typ, _ := row["type"].(string)
-			from, _ := row["from"].(string)
-			to, _ := row["to"].(string)
-			if typ == "" || from == "" || to == "" {
-				continue // 跳过不符合关系格式的行
-			}
-			rels = append(rels, assembler.Relation{
-				Type:  typ,
-				From:  from,
-				To:    to,
-				Props: extractProps(row["props"]),
-			})
-		}
-		if len(rows) < pageSize {
-			break
-		}
+	if model != nil {
+		nodes = model.Nodes
+		rels = model.Relations
 	}
 
-	filePath := filepath.Join(sm.snapDir, name+".yaml")
-	meta = SnapshotMeta{
-		Name:        name,
-		Description: desc,
-		CreatedAt:   time.Now(),
-		NodeCount:   len(nodes),
-		RelCount:    len(rels),
-		FilePath:    filePath,
+	meta, err = sm.persistSnapshot(ctx, name, desc, nodes, rels)
+	if err != nil {
+		return SnapshotMeta{}, err
 	}
-
-	if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
-		return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
-	}
-
-	// 写入缓存
-	sm.cacheMu.Lock()
-	sm.metaCache[meta.Name] = meta
-	sm.cacheReady = true
-	sm.cacheMu.Unlock()
-
-	// V2-06: 同步写入 Repository
-	if sm.repo != nil {
-		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
-			Name:        meta.Name,
-			Description: meta.Description,
-			CreatedAt:   meta.CreatedAt,
-			NodeCount:   meta.NodeCount,
-			RelCount:    meta.RelCount,
-			FilePath:    meta.FilePath,
-			Status:      "active",
-		}); repoErr != nil {
-			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
-		}
-	}
-
-	// V1-20: Create 后触发 TTL 过期清理
-	sm.cleanupExpired(ctx)
-
 	return meta, nil
 }
 
 // CreateFromData 从内存数据直接创建快照（不查询 GraphDB）。
 // 调用者（如 FullSync）必须已持有 GraphLock，本方法不加锁。
-// 复用 exportToYAML + cache + repo + cleanupExpired 逻辑，与 Create 一致。
+// 复用 persistSnapshot 逻辑（Gzip Blob + graph_hash + 可选 YAML + cache + repo + cleanupExpired），与 Create 一致。
 func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation, description ...string) (meta SnapshotMeta, err error) {
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
@@ -413,8 +340,35 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 		}
 	}()
 
-	filePath := filepath.Join(sm.snapDir, name+".yaml")
-	meta = SnapshotMeta{
+	meta, err = sm.persistSnapshot(ctx, name, desc, nodes, rels)
+	if err != nil {
+		return SnapshotMeta{}, err
+	}
+	return meta, nil
+}
+
+// persistSnapshot 统一处理 Create 与 CreateFromData 的双源归档：
+// 1. 计算规范化 Gzip JSON Blob 与 SHA-256 哈希；
+// 2. 若配置了本地 snapDir，则同步落盘 YAML 归档（未配置时 FilePath 写入空串 ""）；
+// 3. 更新内存 metaCache 与 PG Repository（含 graph_hash 与 compressed_graph_blob）；
+// 4. 触发 TTL 过期清理。
+func (sm *SnapshotManager) persistSnapshot(
+	ctx context.Context,
+	name, desc string,
+	nodes []assembler.Node,
+	rels []assembler.Relation,
+) (SnapshotMeta, error) {
+	graphHash, blob, compressErr := compressGraphModel(nodes, rels)
+	if compressErr != nil {
+		return SnapshotMeta{}, fmt.Errorf("compress snapshot graph: %w", compressErr)
+	}
+
+	filePath := ""
+	if sm.snapDir != "" {
+		filePath = filepath.Join(sm.snapDir, name+".yaml")
+	}
+
+	meta := SnapshotMeta{
 		Name:        name,
 		Description: desc,
 		CreatedAt:   time.Now(),
@@ -423,8 +377,10 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 		FilePath:    filePath,
 	}
 
-	if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
-		return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
+	if filePath != "" {
+		if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
+			return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
+		}
 	}
 
 	// 写入缓存
@@ -433,16 +389,18 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 	sm.cacheReady = true
 	sm.cacheMu.Unlock()
 
-	// V2-06: 同步写入 Repository
+	// 同步写入 Repository（携带 graph_hash 与 compressed_graph_blob）
 	if sm.repo != nil {
 		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
-			Name:        meta.Name,
-			Description: meta.Description,
-			CreatedAt:   meta.CreatedAt,
-			NodeCount:   meta.NodeCount,
-			RelCount:    meta.RelCount,
-			FilePath:    meta.FilePath,
-			Status:      "active",
+			Name:                meta.Name,
+			Description:         meta.Description,
+			CreatedAt:           meta.CreatedAt,
+			NodeCount:           meta.NodeCount,
+			RelCount:            meta.RelCount,
+			FilePath:            meta.FilePath,
+			Status:              "active",
+			GraphHash:           graphHash,
+			CompressedGraphBlob: blob,
 		}); repoErr != nil {
 			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
 		}
@@ -577,10 +535,12 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 		sm.SetActiveSnapshot("")
 	}
 
-	// 删除磁盘上的 YAML 归档文件
-	filePath := filepath.Join(sm.snapDir, name+".yaml")
-	if removeErr := os.Remove(filePath); removeErr != nil && !os.IsNotExist(removeErr) {
-		slog.Warn("remove snapshot yaml file failed", "snapshot", name, "path", filePath, "error", removeErr)
+	// 删除磁盘上的 YAML 归档文件（若配置了本地快照目录）
+	if sm.snapDir != "" {
+		filePath := filepath.Join(sm.snapDir, name+".yaml")
+		if removeErr := os.Remove(filePath); removeErr != nil && !os.IsNotExist(removeErr) {
+			slog.Warn("remove snapshot yaml file failed", "snapshot", name, "path", filePath, "error", removeErr)
+		}
 	}
 
 	// V2-06: 同步从 Repository 删除
@@ -593,76 +553,66 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 	return nil
 }
 
-// UpdateDescription 修改已存在快照的描述文本，同步更新 YAML 归档与 DB Repository。
+// UpdateDescription 修改已存在快照的描述文本，同步更新 YAML 归档（如存在）、PG Repository 与内存缓存。
+// 当本地 YAML 文件不存在时不报错，仅更新 PG 元数据与内存缓存。
 func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, description string) error {
 	sm.lock.Lock()
 	defer sm.lock.Unlock()
 
-	// 1. 读取快照节点与关系数据
-	filePath := filepath.Join(sm.snapDir, name+".yaml")
-	nodes, rels, meta, err := importFromYAML(filePath)
-	if err != nil {
-		return fmt.Errorf("read yaml for update description: %w", err)
+	found := false
+	var meta SnapshotMeta
+
+	// 1. 若配置了本地目录且 YAML 文件存在，同步重写 YAML 描述
+	if sm.snapDir != "" {
+		filePath := filepath.Join(sm.snapDir, name+".yaml")
+		nodes, rels, yamlMeta, err := importFromYAML(filePath)
+		if err == nil {
+			yamlMeta.Description = description
+			if exportErr := exportToYAML(filePath, yamlMeta, nodes, rels); exportErr != nil {
+				return fmt.Errorf("export yaml with updated description: %w", exportErr)
+			}
+			meta = yamlMeta
+			found = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read yaml for update description: %w", err)
+		}
 	}
 
-	// 2. 更新描述并重写 YAML 文件
-	meta.Description = description
-	if err := exportToYAML(filePath, meta, nodes, rels); err != nil {
-		return fmt.Errorf("export yaml with updated description: %w", err)
-	}
-
-	// 3. 更新内存 cache
-	sm.cacheMu.Lock()
-	sm.metaCache[name] = meta
-	sm.cacheMu.Unlock()
-
-	// 4. 同步更新 DB
+	// 2. 同步更新 Repository 元数据
 	if sm.repo != nil {
-		if err := sm.repo.UpdateDescription(ctx, name, description); err != nil {
+		if err := sm.repo.UpdateDescription(ctx, name, description); err == nil {
+			found = true
+		} else if !errors.Is(err, repository.ErrSnapshotNotFound) {
 			slog.Warn("repo update description failed, metaCache updated", "snapshot", name, "error", err)
 		}
 	}
 
+	// 3. 更新内存 cache
+	sm.cacheMu.Lock()
+	if cached, ok := sm.metaCache[name]; ok {
+		cached.Description = description
+		sm.metaCache[name] = cached
+		found = true
+	} else if found {
+		if meta.Name == "" {
+			meta = SnapshotMeta{Name: name, Description: description}
+		}
+		sm.metaCache[name] = meta
+	}
+	sm.cacheMu.Unlock()
+
+	if !found {
+		return fmt.Errorf("update description %q: %w", name, repository.ErrSnapshotNotFound)
+	}
+
 	// 审计日志
-	sm.auditLog.Record(AuditEntry{
+	sm.auditLog.Record(AuditEntry{ //nolint:contextcheck // 审计记录无需 context
 		Action:   "update_description",
 		Snapshot: name,
 		Actor:    "system",
 		Detail:   fmt.Sprintf("description=%q", description),
 	})
 
-	return nil
-}
-
-// anyToStringSlice 将 any 转换为 []string。
-// Neo4j 驱动返回 labels(n) 为 []any，需转换为 []string。
-func anyToStringSlice(v any) []string {
-	if v == nil {
-		return nil
-	}
-	switch s := v.(type) {
-	case []string:
-		return s
-	case []any:
-		result := make([]string, 0, len(s))
-		for _, item := range s {
-			if str, ok := item.(string); ok {
-				result = append(result, str)
-			}
-		}
-		return result
-	}
-	return nil
-}
-
-// extractProps 从 Query 返回的 properties 字段提取 map[string]any。
-func extractProps(v any) map[string]any {
-	if v == nil {
-		return nil
-	}
-	if props, ok := v.(map[string]any); ok {
-		return props
-	}
 	return nil
 }
 
@@ -713,8 +663,8 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 	return nil
 }
 
-// EnsureLoaded 确保快照已加载到 Neo4j 逻辑 DB。
-// 如果 DB 不存在，则从 YAML 归档导入。
+// EnsureLoaded 确保快照已加载到图数据库逻辑 DB。
+// 优先从 PG Repository 的 compressed_graph_blob 解压恢复，若为空再回退至本地 YAML 归档导入。
 func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error {
 	exists, err := sm.graph.HasDB(ctx, name)
 	if err != nil {
@@ -729,11 +679,34 @@ func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error 
 		return nil
 	}
 
-	// 从 YAML 导入
-	filePath := filepath.Join(sm.snapDir, name+".yaml")
-	nodes, rels, _, err := importFromYAML(filePath)
-	if err != nil {
-		return fmt.Errorf("import yaml: %w", err)
+	var nodes []assembler.Node
+	var rels []assembler.Relation
+	loadedFromBlob := false
+
+	// 1. 优先从 Repository 的 Gzip Blob 恢复
+	if sm.repo != nil {
+		rec, repoErr := sm.repo.GetByName(ctx, name)
+		if repoErr == nil && rec != nil && len(rec.CompressedGraphBlob) > 0 {
+			nodes, rels, err = decompressGraphModel(rec.CompressedGraphBlob)
+			if err != nil {
+				return fmt.Errorf("decompress snapshot blob %q: %w", name, err)
+			}
+			loadedFromBlob = true
+		} else if repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
+			slog.Warn("repo get snapshot blob failed, falling back to yaml", "snapshot", name, "error", repoErr)
+		}
+	}
+
+	// 2. Blob 为空时回退至本地 YAML 归档导入
+	if !loadedFromBlob {
+		if sm.snapDir == "" {
+			return fmt.Errorf("load snapshot %q: %w", name, repository.ErrSnapshotNotFound)
+		}
+		filePath := filepath.Join(sm.snapDir, name+".yaml")
+		nodes, rels, _, err = importFromYAML(filePath)
+		if err != nil {
+			return fmt.Errorf("import yaml: %w", err)
+		}
 	}
 
 	if err := sm.graph.BulkCreate(ctx, name, nodes, rels); err != nil {
@@ -744,8 +717,7 @@ func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error 
 	return nil
 }
 
-// Diff 使用 Neo4j Cypher 差集查询对比两个快照。
-// 返回 b 相对于 a 的新增和删除。
+// Diff 通过强类型 GraphDB.DiffDBs 对比两个快照，返回 b 相对于 a 的节点与关系属性级差异。
 func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *SnapshotDiff, err error) {
 	// V2-15: Prometheus 指标上报
 	defer func() {
@@ -763,163 +735,68 @@ func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *Snapsho
 		return nil, fmt.Errorf("ensure loaded b: %w", err)
 	}
 
-	diff = &SnapshotDiff{}
-
-	// b 中有而 a 中没有的节点（新增）
-	addedNodeRows, err := sm.graph.Query(ctx, b,
-		`MATCH (n) WHERE n._db = $_db AND NOT EXISTS { MATCH (m {_db: $other, uri: n.uri}) } `+
-			`RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props`,
-		map[string]any{"other": a})
-	if err != nil {
-		return nil, fmt.Errorf("diff added nodes: %w", err)
-	}
-	for _, row := range addedNodeRows {
-		labels := anyToStringSlice(row["labels"])
-		uri, _ := row["uri"].(string)
-		if len(labels) > 0 && uri != "" {
-			diff.AddedNodes = append(diff.AddedNodes, assembler.Node{
-				Labels: labels, URI: uri, Props: extractProps(row["props"]),
-			})
-		}
+	gDiff, diffErr := sm.graph.DiffDBs(ctx, a, b)
+	if diffErr != nil {
+		return nil, fmt.Errorf("diff dbs %q -> %q: %w", a, b, diffErr)
 	}
 
-	// a 中有而 b 中没有的节点（删除）
-	removedNodeRows, err := sm.graph.Query(ctx, a,
-		`MATCH (n) WHERE n._db = $_db AND NOT EXISTS { MATCH (m {_db: $other, uri: n.uri}) } `+
-			`RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props`,
-		map[string]any{"other": b})
-	if err != nil {
-		return nil, fmt.Errorf("diff removed nodes: %w", err)
-	}
-	for _, row := range removedNodeRows {
-		labels := anyToStringSlice(row["labels"])
-		uri, _ := row["uri"].(string)
-		if len(labels) > 0 && uri != "" {
-			diff.RemovedNodes = append(diff.RemovedNodes, assembler.Node{
-				Labels: labels, URI: uri, Props: extractProps(row["props"]),
-			})
-		}
+	return mapGraphDiff(gDiff), nil
+}
+
+// mapGraphDiff 将强类型 graph.GraphDiff 1:1 映射为对外兼容的 SnapshotDiff。
+func mapGraphDiff(gd *graph.GraphDiff) *SnapshotDiff {
+	diff := &SnapshotDiff{}
+	if gd == nil {
+		return diff
 	}
 
-	// b 中有而 a 中没有的关系（新增）
-	addedRelRows, err := sm.graph.Query(ctx, b,
-		`MATCH (src)-[r]->(dst) WHERE src._db = $_db AND NOT EXISTS { `+
-			`MATCH (otherSrc {_db: $other, uri: src.uri})-[r2]->(otherDst {_db: $other, uri: dst.uri}) `+
-			`WHERE type(r2) = type(r) } `+
-			`RETURN type(r) AS type, src.uri AS from, dst.uri AS to, properties(r) AS props`,
-		map[string]any{"other": a})
-	if err != nil {
-		return nil, fmt.Errorf("diff added rels: %w", err)
-	}
-	for _, row := range addedRelRows {
-		typ, _ := row["type"].(string)
-		from, _ := row["from"].(string)
-		to, _ := row["to"].(string)
-		if typ != "" && from != "" && to != "" {
-			diff.AddedRels = append(diff.AddedRels, assembler.Relation{
-				Type: typ, From: from, To: to, Props: extractProps(row["props"]),
-			})
-		}
-	}
+	diff.AddedNodes = gd.AddedNodes
+	diff.RemovedNodes = gd.RemovedNodes
+	diff.AddedRels = gd.AddedRels
+	diff.RemovedRels = gd.RemovedRels
 
-	// a 中有而 b 中没有的关系（删除）
-	removedRelRows, err := sm.graph.Query(ctx, a,
-		`MATCH (src)-[r]->(dst) WHERE src._db = $_db AND NOT EXISTS { `+
-			`MATCH (otherSrc {_db: $other, uri: src.uri})-[r2]->(otherDst {_db: $other, uri: dst.uri}) `+
-			`WHERE type(r2) = type(r) } `+
-			`RETURN type(r) AS type, src.uri AS from, dst.uri AS to, properties(r) AS props`,
-		map[string]any{"other": b})
-	if err != nil {
-		return nil, fmt.Errorf("diff removed rels: %w", err)
-	}
-	for _, row := range removedRelRows {
-		typ, _ := row["type"].(string)
-		from, _ := row["from"].(string)
-		to, _ := row["to"].(string)
-		if typ != "" && from != "" && to != "" {
-			diff.RemovedRels = append(diff.RemovedRels, assembler.Relation{
-				Type: typ, From: from, To: to, Props: extractProps(row["props"]),
-			})
-		}
-	}
-
-	// === 第 5 条: 节点属性级对比 ===
-	// 修复：原来只遍历 keys(a)，导致 b 中新增字段和 a 中删除字段（null 比较返回 null）漏报。
-	// 现在使用 keys(na)+keys(nb) 并集，覆盖三种变更场景：
-	//   1. 属性值修改：两边都有该 key，但值不同
-	//   2. 属性删除：a 有该 key，b 没有（NOT k IN keys(nb)）
-	//   3. 属性新增：b 有该 key，a 没有（NOT k IN keys(na)）
-	changedNodeRows, err := sm.graph.Query(ctx, b,
-		`MATCH (na {_db: $a}) MATCH (nb {_db: $b}) `+
-			`WHERE na.uri = nb.uri AND labels(na) = labels(nb) `+
-			`WITH na, nb, `+
-			`[k IN keys(na) WHERE k <> '_db' AND (NOT k IN keys(nb) OR na[k] <> nb[k])] + `+
-			`[k IN keys(nb) WHERE k <> '_db' AND NOT k IN keys(na)] AS allDiffKeys `+
-			`WHERE size(allDiffKeys) > 0 `+
-			`RETURN na.uri AS uri, labels(na) AS labels, `+
-			`properties(na) AS aProps, properties(nb) AS bProps`,
-		map[string]any{"a": a, "b": b})
-	if err != nil {
-		return nil, fmt.Errorf("diff changed nodes: %w", err)
-	}
-	for _, row := range changedNodeRows {
-		uri, _ := row["uri"].(string)
-		labels := anyToStringSlice(row["labels"])
-		aProps := extractProps(row["aProps"])
-		bProps := extractProps(row["bProps"])
-		added, removed, modified := compareProps(aProps, bProps)
-		if len(added) > 0 || len(removed) > 0 || len(modified) > 0 {
-			label := ""
-			if len(labels) > 0 {
-				label = labels[len(labels)-1] // MostSpecificLabel
+	if len(gd.ChangedNodes) > 0 {
+		diff.ChangedNodes = make([]NodeChange, 0, len(gd.ChangedNodes))
+		for _, cn := range gd.ChangedNodes {
+			var mod map[string]FieldChange
+			if len(cn.ModifiedFields) > 0 {
+				mod = make(map[string]FieldChange, len(cn.ModifiedFields))
+				for k, fd := range cn.ModifiedFields {
+					mod[k] = FieldChange{OldValue: fd.Old, NewValue: fd.New}
+				}
 			}
 			diff.ChangedNodes = append(diff.ChangedNodes, NodeChange{
-				URI:            uri,
-				Label:          label,
-				AddedFields:    added,
-				RemovedFields:  removed,
-				ModifiedFields: modified,
+				URI:            cn.URI,
+				Label:          cn.Label,
+				AddedFields:    cn.AddedFields,
+				RemovedFields:  cn.RemovedFields,
+				ModifiedFields: mod,
 			})
 		}
 	}
 
-	// === 第 6 条: 关系属性级对比 ===
-	// 修复：同节点，关系属性也使用 keys(ra)+keys(rb) 并集，避免 null 比较漏报。
-	changedRelRows, err := sm.graph.Query(ctx, b,
-		`MATCH (sa)-[ra]->(ea), (sb)-[rb]->(eb) `+
-			`WHERE sa._db = $a AND sb._db = $b `+
-			`AND sa.uri = sb.uri AND ea.uri = eb.uri `+
-			`AND type(ra) = type(rb) `+
-			`WITH ra, rb, `+
-			`[k IN keys(ra) WHERE (NOT k IN keys(rb) OR ra[k] <> rb[k])] + `+
-			`[k IN keys(rb) WHERE NOT k IN keys(ra)] AS allDiffKeys `+
-			`WHERE size(allDiffKeys) > 0 `+
-			`RETURN type(ra) AS type, startNode(ra).uri AS from, endNode(ra).uri AS to, `+
-			`properties(ra) AS aProps, properties(rb) AS bProps`,
-		map[string]any{"a": a, "b": b})
-	if err != nil {
-		return nil, fmt.Errorf("diff changed rels: %w", err)
-	}
-	for _, row := range changedRelRows {
-		typ, _ := row["type"].(string)
-		from, _ := row["from"].(string)
-		to, _ := row["to"].(string)
-		aProps := extractProps(row["aProps"])
-		bProps := extractProps(row["bProps"])
-		added, removed, modified := compareProps(aProps, bProps)
-		if len(added) > 0 || len(removed) > 0 || len(modified) > 0 {
+	if len(gd.ChangedRels) > 0 {
+		diff.ChangedRels = make([]RelChange, 0, len(gd.ChangedRels))
+		for _, cr := range gd.ChangedRels {
+			var mod map[string]FieldChange
+			if len(cr.ModifiedFields) > 0 {
+				mod = make(map[string]FieldChange, len(cr.ModifiedFields))
+				for k, fd := range cr.ModifiedFields {
+					mod[k] = FieldChange{OldValue: fd.Old, NewValue: fd.New}
+				}
+			}
 			diff.ChangedRels = append(diff.ChangedRels, RelChange{
-				Type:           typ,
-				From:           from,
-				To:             to,
-				AddedFields:    added,
-				RemovedFields:  removed,
-				ModifiedFields: modified,
+				Type:           cr.Type,
+				From:           cr.From,
+				To:             cr.To,
+				AddedFields:    cr.AddedFields,
+				RemovedFields:  cr.RemovedFields,
+				ModifiedFields: mod,
 			})
 		}
 	}
 
-	return diff, nil
+	return diff
 }
 
 // LocalDiff 通过 Go 内存对比两个 YAML 归档文件的差异，不需要 Neo4j。

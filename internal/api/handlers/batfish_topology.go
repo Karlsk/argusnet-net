@@ -3,7 +3,11 @@ package handlers
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"sort"
 	"strings"
+
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
 )
 
 // layer1Topology 对应 batfish/layer1_topology.json。
@@ -120,11 +124,11 @@ func layer1FirstString(row map[string]any, keys ...string) string {
 
 // ─── 拓扑推导 ─────────────────────────────────────────────────────────────────
 
-// queryLayer1Topology 推导物理层（Layer1）连接，按可靠性依次尝试三种数据来源：
+// queryLayer1Topology 通过单次强类型 GetFullGraph 推导物理层（Layer1）连接，按可靠性依次尝试三种数据来源：
 //
 //  1. Link 节点属性（source_node/source_tp/dest_node/dest_tp）——
 //     Link 节点自身携带两端端点，不依赖任何关系是否已落库，是最可靠来源
-//  2. Link-[ENDPOINT]->Interface 关系 —— 适用于端点信息只存在于关系中的数据集
+//  2. Link-[ENDPOINT]->Interface 关系（恰好 2 个端点）—— 适用于端点信息只存在于关系中的数据集
 //  3. Device-[CONNECTS_TO]->Device 关系 —— 最后兜底，仅在关系上带接口名时可用
 //
 // devices 用于把数据源设备标识解析成 node.json 中的 hostname。
@@ -133,136 +137,150 @@ func (h *BatfishExportHandler) queryLayer1Topology(
 	dbName string,
 	devices []deviceInfo,
 ) (*layer1Topology, error) {
+	model, err := h.gdb.GetFullGraph(ctx, dbName)
+	if err != nil {
+		return nil, err
+	}
+	if model == nil {
+		return &layer1Topology{Edges: []layer1Edge{}}, nil
+	}
+
 	resolver := newLayer1HostResolver(devices)
 
-	edges, err := h.layer1FromLinkProps(ctx, dbName, resolver)
-	if err != nil {
-		return nil, err
-	}
-	if len(edges) > 0 {
+	if edges := layer1FromLinkProps(model, dbName, resolver); len(edges) > 0 {
 		return &layer1Topology{Edges: edges}, nil
 	}
 
-	edges, err = h.layer1FromEndpointRels(ctx, dbName, resolver)
-	if err != nil {
-		return nil, err
-	}
-	if len(edges) > 0 {
+	if edges := layer1FromEndpointRels(model, dbName, resolver); len(edges) > 0 {
 		return &layer1Topology{Edges: edges}, nil
 	}
 
-	return h.layer1FromDeviceRels(ctx, dbName, resolver)
+	return layer1FromDeviceRels(model, dbName, resolver), nil
 }
 
 // layer1FromLinkProps 从 Link 节点属性推导物理连接。
 // 兼容 source_node/source_tp 与 src_device/src_port 两套字段命名。
-func (h *BatfishExportHandler) layer1FromLinkProps(
-	ctx context.Context,
+func layer1FromLinkProps(
+	model *assembler.GraphModel,
 	dbName string,
 	resolver layer1HostResolver,
-) ([]layer1Edge, error) {
-	cypher := `
-MATCH (lk:Link) WHERE lk._db = $_db
-RETURN
-  lk.source_node AS source_node,
-  lk.source_tp   AS source_tp,
-  lk.dest_node   AS dest_node,
-  lk.dest_tp     AS dest_tp,
-  lk.src_device  AS src_device,
-  lk.src_port    AS src_port,
-  lk.dst_device  AS dst_device,
-  lk.dst_port    AS dst_port
-`
-	rows, err := h.gdb.Query(ctx, dbName, cypher, map[string]any{"_db": dbName})
-	if err != nil {
-		return nil, err
-	}
-
+) []layer1Edge {
 	collector := newLayer1EdgeCollector(resolver)
-	for _, row := range rows {
+	links := 0
+	for _, n := range model.Nodes {
+		if !slices.Contains(n.Labels, "Link") {
+			continue
+		}
+		links++
 		collector.add(
-			layer1FirstString(row, "source_node", "src_device"),
-			layer1FirstString(row, "source_tp", "src_port"),
-			layer1FirstString(row, "dest_node", "dst_device"),
-			layer1FirstString(row, "dest_tp", "dst_port"),
+			layer1FirstString(n.Props, "source_node", "src_device"),
+			layer1FirstString(n.Props, "source_tp", "src_port"),
+			layer1FirstString(n.Props, "dest_node", "dst_device"),
+			layer1FirstString(n.Props, "dest_tp", "dst_port"),
 		)
 	}
 
 	slog.Debug("layer1 topology from link properties",
-		"db", dbName, "links", len(rows), "edges", len(collector.edges))
-	return collector.edges, nil
+		"db", dbName, "links", links, "edges", len(collector.edges))
+	return collector.edges
 }
 
 // layer1FromEndpointRels 通过 Link-[ENDPOINT]->Interface 关系推导物理连接。
 // 每条 Link 聚合其 ENDPOINT 端点，恰好 2 个端点的 Link 视为一条物理链路。
-func (h *BatfishExportHandler) layer1FromEndpointRels(
-	ctx context.Context,
+func layer1FromEndpointRels(
+	model *assembler.GraphModel,
 	dbName string,
 	resolver layer1HostResolver,
-) ([]layer1Edge, error) {
-	cypher := `
-MATCH (lk:Link)-[:ENDPOINT]->(iface:Interface)
-WHERE lk._db = $_db AND iface._db = $_db
-WITH lk, COLLECT({if_name: iface.if_name, device_serial: iface.device_serial}) AS endpoints
-WHERE SIZE(endpoints) = 2
-RETURN
-  endpoints[0].device_serial AS host1,
-  endpoints[0].if_name       AS iface1,
-  endpoints[1].device_serial AS host2,
-  endpoints[1].if_name       AS iface2
-`
-	rows, err := h.gdb.Query(ctx, dbName, cypher, map[string]any{"_db": dbName})
-	if err != nil {
-		return nil, err
+) []layer1Edge {
+	linkSet := make(map[string]struct{})
+	ifaceByURI := make(map[string]assembler.Node)
+	for _, n := range model.Nodes {
+		if slices.Contains(n.Labels, "Link") {
+			linkSet[n.URI] = struct{}{}
+		}
+		if slices.Contains(n.Labels, "Interface") {
+			ifaceByURI[n.URI] = n
+		}
 	}
 
+	endpointsByLink := make(map[string][]assembler.Node)
+	for _, r := range model.Relations {
+		if r.Type != "ENDPOINT" {
+			continue
+		}
+		if _, isLink := linkSet[r.From]; !isLink {
+			continue
+		}
+		iface, isIface := ifaceByURI[r.To]
+		if !isIface {
+			continue
+		}
+		endpointsByLink[r.From] = append(endpointsByLink[r.From], iface)
+	}
+
+	linkURIs := make([]string, 0, len(endpointsByLink))
+	for uri := range endpointsByLink {
+		linkURIs = append(linkURIs, uri)
+	}
+	sort.Strings(linkURIs)
+
 	collector := newLayer1EdgeCollector(resolver)
-	for _, row := range rows {
+	matchedLinks := 0
+	for _, linkURI := range linkURIs {
+		eps := endpointsByLink[linkURI]
+		if len(eps) != 2 {
+			continue
+		}
+		matchedLinks++
+		sort.Slice(eps, func(i, j int) bool { return eps[i].URI < eps[j].URI })
 		collector.add(
-			layer1FirstString(row, "host1"), layer1FirstString(row, "iface1"),
-			layer1FirstString(row, "host2"), layer1FirstString(row, "iface2"),
+			layer1FirstString(eps[0].Props, "device_serial"),
+			layer1FirstString(eps[0].Props, "if_name"),
+			layer1FirstString(eps[1].Props, "device_serial"),
+			layer1FirstString(eps[1].Props, "if_name"),
 		)
 	}
 
 	slog.Debug("layer1 topology from endpoint relations",
-		"db", dbName, "links", len(rows), "edges", len(collector.edges))
-	return collector.edges, nil
+		"db", dbName, "links", matchedLinks, "edges", len(collector.edges))
+	return collector.edges
 }
 
 // layer1FromDeviceRels 通过 Device-[CONNECTS_TO]->Device 关系兜底推导。
 // 该关系通常不带接口名，缺少接口信息时无法产出合法 layer1 边，会直接跳过。
-func (h *BatfishExportHandler) layer1FromDeviceRels(
-	ctx context.Context,
+func layer1FromDeviceRels(
+	model *assembler.GraphModel,
 	dbName string,
 	resolver layer1HostResolver,
-) (*layer1Topology, error) {
-	cypher := `
-MATCH (dA:Device)-[r:CONNECTS_TO]->(dB:Device)
-WHERE dA._db = $_db AND dB._db = $_db
-RETURN
-  dA.hostname          AS host1,
-  r.local_interface    AS iface1,
-  dB.hostname          AS host2,
-  r.remote_interface   AS iface2
-`
-	rows, err := h.gdb.Query(ctx, dbName, cypher, map[string]any{"_db": dbName})
-	if err != nil {
-		return nil, err
+) *layer1Topology {
+	devByURI := make(map[string]assembler.Node)
+	for _, n := range model.Nodes {
+		if slices.Contains(n.Labels, "Device") {
+			devByURI[n.URI] = n
+		}
 	}
 
 	collector := newLayer1EdgeCollector(resolver)
 	skipped := 0
-	for _, row := range rows {
-		iface1 := layer1FirstString(row, "iface1")
-		iface2 := layer1FirstString(row, "iface2")
+	for _, r := range model.Relations {
+		if r.Type != "CONNECTS_TO" {
+			continue
+		}
+		devA, okA := devByURI[r.From]
+		devB, okB := devByURI[r.To]
+		if !okA || !okB {
+			continue
+		}
+		iface1 := layer1FirstString(r.Props, "local_interface")
+		iface2 := layer1FirstString(r.Props, "remote_interface")
 		// CONNECTS_TO 关系通常没有接口名，缺少接口无法产出合法的 layer1 边
 		if iface1 == "" || iface2 == "" {
 			skipped++
 			continue
 		}
 		collector.add(
-			layer1FirstString(row, "host1"), iface1,
-			layer1FirstString(row, "host2"), iface2,
+			layer1FirstString(devA.Props, "hostname"), iface1,
+			layer1FirstString(devB.Props, "hostname"), iface2,
 		)
 	}
 
@@ -271,5 +289,5 @@ RETURN
 			"db", dbName, "skipped", skipped)
 	}
 
-	return &layer1Topology{Edges: collector.edges}, nil
+	return &layer1Topology{Edges: collector.edges}
 }
