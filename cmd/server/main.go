@@ -478,15 +478,27 @@ func main() {
 	)
 	defer func() { _ = bastionGW.Close() }()
 
-	// 10.4.5 初始化人类 WebSSH 一次性票据存储与后台 .cast 过期清理任务（与 AI 池 100% 物理隔离）
+	// 10.4.5 初始化人类 WebSSH 一次性票据存储与后台 .cast 过期/磁盘配额清理任务（与 AI 池 100% 物理隔离）
 	webSSHTickets := bastion.NewTicketStore(bastion.DefaultTicketTTL)
 	defer webSSHTickets.Close()
 	go func() {
-		if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
-			slog.Warn("bastion cast initial cleanup failed", "error", err)
-		} else if removed > 0 {
-			slog.Info("bastion cast initial cleanup completed", "removed", removed)
+		runCastMaintenance := func(stage string) {
+			if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
+				slog.Warn("bastion cast expiration cleanup failed", "stage", stage, "error", err)
+			} else if removed > 0 {
+				slog.Info("bastion cast expiration cleanup completed", "stage", stage, "removed", removed)
+			}
+			if cfg.Bastion.CastMaxTotalMB > 0 {
+				maxBytes := int64(cfg.Bastion.CastMaxTotalMB) * 1024 * 1024
+				if removed, freed, err := bastion.EnforceCastDiskQuota(cfg.Bastion.CastDir, maxBytes); err != nil {
+					slog.Warn("bastion cast disk quota cleanup failed", "stage", stage, "error", err)
+				} else if removed > 0 {
+					slog.Warn("bastion cast disk quota cleanup completed", "stage", stage, "removed", removed, "freed_bytes", freed)
+				}
+			}
 		}
+
+		runCastMaintenance("startup")
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -494,11 +506,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
-					slog.Warn("bastion cast scheduled cleanup failed", "error", err)
-				} else if removed > 0 {
-					slog.Info("bastion cast scheduled cleanup completed", "removed", removed)
-				}
+				runCastMaintenance("scheduled")
 			}
 		}
 	}()

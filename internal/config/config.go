@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/spf13/viper"
 )
@@ -38,6 +39,8 @@ type BastionConfig struct {
 	IdleTTLSec          int    `mapstructure:"idle_ttl_sec"`           // spec_02 默认 180
 	CastDir             string `mapstructure:"cast_dir"`               // spec_04 默认 "data/casts"
 	CastRetentionDays   int    `mapstructure:"cast_retention_days"`    // spec_04 默认 90
+	CastCompressGzip    bool   `mapstructure:"cast_compress_gzip"`     // spec_04c 默认 true（Close 后原子压缩为 .cast.gz）
+	CastMaxTotalMB      int    `mapstructure:"cast_max_total_mb"`      // spec_04c 默认 5120（5GB，支持 BASTION_CAST_MAX_TOTAL_MB 覆盖；<=0 不限制）
 	WebSSHMaxPerDevice  int    `mapstructure:"webssh_max_per_device"`  // spec_04 默认 3
 }
 
@@ -207,6 +210,8 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("bastion.idle_ttl_sec", 180)
 	v.SetDefault("bastion.cast_dir", "data/casts")
 	v.SetDefault("bastion.cast_retention_days", 90)
+	v.SetDefault("bastion.cast_compress_gzip", true)
+	v.SetDefault("bastion.cast_max_total_mb", 5120)
 	v.SetDefault("bastion.webssh_max_per_device", 3)
 
 	if err := v.ReadInConfig(); err != nil {
@@ -313,9 +318,14 @@ func applyEnvOverrides(cfg *Config) {
 	if v := envStr("OAUTH2_REDIRECT_URL"); v != "" {
 		cfg.Auth.OAuth2.RedirectURL = v
 	}
-	// Bastion 凭据加密密钥覆盖
+	// Bastion 凭据加密密钥与录像磁盘配额覆盖
 	if v := envStr("BASTION_AES_KEY"); v != "" {
 		cfg.Bastion.AESKey = v
+	}
+	if v := envStr("BASTION_CAST_MAX_TOTAL_MB"); v != "" {
+		if mb, err := strconv.Atoi(v); err == nil {
+			cfg.Bastion.CastMaxTotalMB = mb
+		}
 	}
 }
 

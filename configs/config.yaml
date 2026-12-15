@@ -100,4 +100,6 @@ bastion:
   idle_ttl_sec: 180 # 空闲 SSH 会话回收 TTL（秒）
   cast_dir: "data/casts" # WebSSH asciinema .cast 录像落盘目录
   cast_retention_days: 90 # 录像保留天数
+  cast_compress_gzip: true # 会话结束 Close() 后自动流式压缩为 .cast.gz（约节省 85% 磁盘空间）
+  cast_max_total_mb: 5120 # 录像目录总磁盘配额（MB，默认 5GB，支持 BASTION_CAST_MAX_TOTAL_MB 覆盖；<=0 不限制）
   webssh_max_per_device: 3 # 单设备最大并行人类 WebSSH 会话数

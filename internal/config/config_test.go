@@ -295,8 +295,18 @@ func TestLoad_BastionDefaultsAndEnvOverride(t *testing.T) {
 		t.Errorf("Bastion.AESKey = %q, want %q", cfg.Bastion.AESKey, wantKey)
 	}
 	if !cfg.Bastion.EnforceReadonlyCred || cfg.Bastion.PerDeviceQueueSize != 8 || cfg.Bastion.QueueWaitTimeoutSec != 15 ||
-		cfg.Bastion.IdleTTLSec != 180 || cfg.Bastion.CastDir != "data/casts" || cfg.Bastion.CastRetentionDays != 90 || cfg.Bastion.WebSSHMaxPerDevice != 3 {
+		cfg.Bastion.IdleTTLSec != 180 || cfg.Bastion.CastDir != "data/casts" || cfg.Bastion.CastRetentionDays != 90 ||
+		!cfg.Bastion.CastCompressGzip || cfg.Bastion.CastMaxTotalMB != 5120 || cfg.Bastion.WebSSHMaxPerDevice != 3 {
 		t.Errorf("unexpected Bastion defaults: %+v", cfg.Bastion)
+	}
+
+	t.Setenv("BASTION_CAST_MAX_TOTAL_MB", "2048")
+	cfg2, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg2.Bastion.CastMaxTotalMB != 2048 {
+		t.Errorf("Bastion.CastMaxTotalMB after env override = %d, want 2048", cfg2.Bastion.CastMaxTotalMB)
 	}
 }
 
