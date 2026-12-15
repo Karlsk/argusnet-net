@@ -20,6 +20,7 @@ flowchart LR
         S01["01 (000022) 扩展属性与AES凭据"] --> S02["02 (000023) AI SSH池/白名单/skip_global_cb"]
         S02 --> S03["03 华为VRPv8解析器"]
         S02 --> S04["04 WebSSH与.cast录像及凭据审计页"]
+        S04 --> S04C["04c WebSSH回显命令提取与.cast.gz压缩配额"]
         S01 --> S04B["04b FullSync同步控制器设备SSH凭据"]
     end
 
@@ -69,9 +70,9 @@ flowchart LR
 
 ---
 
-## 2. 全量 Spec 排期看板（21 篇，合计 ~26.0 人天）
+## 2. 全量 Spec 排期看板（22 篇，合计 ~26.5 人天）
 
-### 2.1 V1（MVP 闭环核心 — 13 篇，约 15.0 人天）
+### 2.1 V1（MVP 闭环核心 — 14 篇，约 15.5 人天）
 
 | 状态 | 建议顺序 | 篇号 | PR 编号 | 迁移号 | Spec 文件 | 预估工时 | 前置依赖 |
 | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
@@ -83,6 +84,7 @@ flowchart LR
 | `[x]` | W2-3 | 04 | `V1-1D` | — | [P2_spec_04_webssh_terminal_and_cast_audit.md](./v1/P2_spec_04_webssh_terminal_and_cast_audit.md) | 1.5 人天 | `spec_02`（可优先于 `03`/`04b` 实施，最快打通浏览器 WebSSH/凭据/审计页） |
 | `[ ]` | W2-4 | 03 | `V1-1C` | — | [P2_spec_03_huawei_vrpv8_cli_json_parser.md](./v1/P2_spec_03_huawei_vrpv8_cli_json_parser.md) | 1.0 人天 | `spec_02` |
 | `[ ]` | W2-5 | 04b | `V1-1E` | — | [P2_spec_04b_fullsync_device_credential_sync.md](./v1/P2_spec_04b_fullsync_device_credential_sync.md) | 0.5 人天 | `spec_01`（复用 `000022` 表与 `pkg/crypto`，0 新迁移） |
+| `[ ]` | W2-6 | 04c | `V1-1F` | — | [P2_spec_04c_webssh_cmd_parser_and_cast_storage.md](./v1/P2_spec_04c_webssh_cmd_parser_and_cast_storage.md) | 0.5 人天 | `spec_04`（PTY 回显命令提取 + `.cast.gz` 压缩 + 磁盘配额，0 新迁移） |
 | `[ ]` | W4-1 | 08 | `V1-3A` | `000025` | [P2_spec_08_alert_flapping_and_maintenance_window.md](./v1/P2_spec_08_alert_flapping_and_maintenance_window.md) | 1.5 人天 | `spec_07`, `spec_16`（按迁移号承接 `000024`） |
 | `[ ]` | W4-2 | 09 | `V1-3B` | — | [P2_spec_09_incident_handler_interface_and_p4_webhook.md](./v1/P2_spec_09_incident_handler_interface_and_p4_webhook.md) | 1.0 人天 | `spec_05`, `spec_08` |
 | `[ ]` | W4-3 | 10 | `V1-4A` | `000026` | [P2_spec_10_vpn_ac_and_biz_service_ontology.md](./v1/P2_spec_10_vpn_ac_and_biz_service_ontology.md) | 1.5 人天 | `spec_07`, `spec_08`（按迁移号承接 `000025`） |
