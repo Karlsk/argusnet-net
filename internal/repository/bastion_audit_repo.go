@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,24 +47,26 @@ type BastionAuditFilter struct {
 	Offset     int
 }
 
-// truncateAuditRawOutput 将超长原文按 64KB 安全截断（尽量不截断 UTF-8 多字节字符）。
+// truncateUTF8Bytes 按字节上限安全截断字符串，回退至完整 UTF-8 字符边界
+// （同时避免孤立首字节 0xC0..0xF7 与半截续字节 0x80..0xBF 触发 PostgreSQL UTF8 编码错误）。
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// truncateAuditRawOutput 将超长原文按 64KB 安全截断至完整 UTF-8 字符边界。
 func truncateAuditRawOutput(raw string) string {
-	if len(raw) <= MaxAuditRawOutputBytes {
-		return raw
-	}
-	b := []byte(raw[:MaxAuditRawOutputBytes])
-	// 回退到完整 UTF-8 字符边界
-	for len(b) > 0 && (b[len(b)-1]&0xC0) == 0x80 {
-		b = b[:len(b)-1]
-	}
-	return string(b)
+	return truncateUTF8Bytes(raw, MaxAuditRawOutputBytes)
 }
 
 func truncateAuditCmdText(cmd string) string {
-	if len(cmd) <= 1024 {
-		return cmd
-	}
-	return cmd[:1024]
+	return truncateUTF8Bytes(cmd, 1024)
 }
 
 // ---------------------------------------------------------------------------

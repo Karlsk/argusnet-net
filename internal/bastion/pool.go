@@ -96,6 +96,7 @@ func (d *defaultSSHDialer) Dial(ctx context.Context, target DialTarget) (SSHShel
 	}
 
 	sshCfg := &ssh.ClientConfig{
+		Config:          huaweiCompatibleSSHConfig(),
 		User:            target.Username,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // 内网受控设备台账 IP 轮换场景，无 TOFU known_hosts 存储
@@ -163,6 +164,50 @@ func (d *defaultSSHDialer) Dial(ctx context.Context, target DialTarget) (SSHShel
 	}
 
 	return sh, nil
+}
+
+// huaweiCompatibleSSHConfig 在保留现代默认算法优先的前提下，追加华为 VRPv8/VRPv5 常见兼容算法
+// （如 NE8000 默认仅开启的 diffie-hellman-group-exchange-sha256，以及老设备 CBC/SHA1 套件）。
+func huaweiCompatibleSSHConfig() ssh.Config {
+	var cfg ssh.Config
+	cfg.SetDefaults()
+	cfg.KeyExchanges = appendUniqueAlgorithms(cfg.KeyExchanges,
+		"diffie-hellman-group-exchange-sha256",
+		"diffie-hellman-group-exchange-sha1",
+		"diffie-hellman-group14-sha256",
+		"diffie-hellman-group14-sha1",
+		"diffie-hellman-group1-sha1",
+	)
+	cfg.Ciphers = appendUniqueAlgorithms(cfg.Ciphers,
+		"aes128-ctr",
+		"aes192-ctr",
+		"aes256-ctr",
+		"aes128-cbc",
+		"aes256-cbc",
+	)
+	cfg.MACs = appendUniqueAlgorithms(cfg.MACs,
+		"hmac-sha2-256",
+		"hmac-sha2-512",
+		"hmac-sha1",
+	)
+	return cfg
+}
+
+func appendUniqueAlgorithms(base []string, extras ...string) []string {
+	out := append([]string(nil), base...)
+	for _, alg := range extras {
+		exists := false
+		for _, cur := range out {
+			if cur == alg {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			out = append(out, alg)
+		}
+	}
+	return out
 }
 
 func buildSSHAuthMethods(target DialTarget) ([]ssh.AuthMethod, error) {

@@ -337,6 +337,13 @@ func TestGateway_Singleflight_CoalesceCancelIsolation_AndCache(t *testing.T) {
 	if !cachedResp.Cached || execHits.Load() != 1 {
 		t.Errorf("expected cached=true and execHits=1, got cached=%v execHits=%d", cachedResp.Cached, execHits.Load())
 	}
+	cachedAudit, err := repo.GetAuditByID(context.Background(), cachedResp.AuditID)
+	if err != nil {
+		t.Fatalf("GetAuditByID(cached) error = %v", err)
+	}
+	if cachedAudit.ExecStatus != "CACHE_HIT" || cachedAudit.Hostname != "R2" || cachedAudit.MgmtIP != "10.0.0.2" {
+		t.Errorf("CACHE_HIT audit missing host/ip: %+v", cachedAudit)
+	}
 
 	// 推进时钟 > 15s，缓存失效后应重新执行 SSH
 	nowMu.Lock()
@@ -570,6 +577,18 @@ func serveMockVRPShell(rw io.ReadWriter) {
 }
 
 func TestDefaultSSHDialer_MockSSHServer_EndToEnd(t *testing.T) {
+	// 先验证华为兼容 SSH 算法列表：现代算法优先且包含 VRPv8 默认的 diffie-hellman-group-exchange-sha256
+	sshCfg := huaweiCompatibleSSHConfig()
+	foundGex256 := false
+	for _, kex := range sshCfg.KeyExchanges {
+		if kex == "diffie-hellman-group-exchange-sha256" {
+			foundGex256 = true
+			break
+		}
+	}
+	if !foundGex256 {
+		t.Fatalf("huaweiCompatibleSSHConfig() missing diffie-hellman-group-exchange-sha256: %v", sshCfg.KeyExchanges)
+	}
 	// 生成客户端 Ed25519 私钥用于验证 PRIVATE_KEY 模式
 	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

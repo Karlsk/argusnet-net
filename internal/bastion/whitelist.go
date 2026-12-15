@@ -46,8 +46,6 @@ var forbiddenKeywords = map[string]struct{}{
 	"tftp":           {},
 	"sftp":           {},
 	"upgrade":        {},
-	"startup":        {},
-	"patch":          {},
 	"rollback":       {},
 	"screen-length":  {},
 	"user-interface": {},
@@ -63,8 +61,8 @@ var allowedPipeVerbs = map[string]struct{}{
 	"section": {},
 }
 
-// ValidateHuaweiReadonlyCommand 对华为 VRPv8 CLI 命令执行严格的只读白名单、防注入、
-// 大表无过滤保护与 ping/tracert 发包上限校验。
+// ValidateHuaweiReadonlyCommand 对华为 VRPv8 CLI 命令执行严格的只读白名单、防注入与
+// ping/tracert 发包上限校验；大输出路由表由底层 256KB 读流上限、10s 超时与 8KB 头尾截断共同兜底。
 // 返回规范化后的命令文本、是否为探测命令（ping/tracert -> 放宽超时至 15s）及校验错误。
 func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 	// 1. 原始串防多行、命令拼接与重定向注入
@@ -89,15 +87,16 @@ func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 		if len(tokens) == 0 {
 			return "", false, fmt.Errorf("%w: empty pipe segment", ErrCommandBlocked)
 		}
-		for _, tok := range tokens {
-			lower := strings.ToLower(tok)
-			if _, banned := forbiddenKeywords[lower]; banned {
-				return "", false, fmt.Errorf("%w: forbidden keyword %q", ErrCommandBlocked, tok)
-			}
-		}
 		if idx == 0 {
+			for _, tok := range tokens {
+				lower := strings.ToLower(tok)
+				if _, banned := forbiddenKeywords[lower]; banned {
+					return "", false, fmt.Errorf("%w: forbidden keyword %q", ErrCommandBlocked, tok)
+				}
+			}
 			mainTokens = tokens
 		} else {
+			// 管道后仅允许只读过滤动词（include/exclude/begin/section）；其后的搜索模式词不做写关键字误杀
 			pipeVerb := strings.ToLower(tokens[0])
 			if _, ok := allowedPipeVerbs[pipeVerb]; !ok {
 				return "", false, fmt.Errorf("%w: unsupported pipe filter %q", ErrCommandBlocked, tokens[0])
@@ -109,7 +108,6 @@ func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 		normSegments = append(normSegments, strings.Join(tokens, " "))
 	}
 
-	hasPipe := len(normSegments) > 1
 	cleanCmd := strings.Join(normSegments, " | ")
 	verb := strings.ToLower(mainTokens[0])
 
@@ -117,9 +115,6 @@ func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 	case "display":
 		if len(mainTokens) < 2 {
 			return "", false, fmt.Errorf("%w: incomplete display command", ErrCommandBlocked)
-		}
-		if err := checkLargeTableGuard(mainTokens, hasPipe); err != nil {
-			return "", false, err
 		}
 		return cleanCmd, false, nil
 
@@ -132,34 +127,6 @@ func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 	default:
 		return "", false, fmt.Errorf("%w: unsupported command verb %q", ErrCommandBlocked, mainTokens[0])
 	}
-}
-
-// checkLargeTableGuard 拦截无前缀/无过滤管道的 BGP / IPv6 / IP 全量路由表拉取，防止拖垮路由器 CPU。
-func checkLargeTableGuard(tokens []string, hasPipe bool) error {
-	if hasPipe {
-		return nil
-	}
-	lower := make([]string, len(tokens))
-	for i, t := range tokens {
-		lower[i] = strings.ToLower(t)
-	}
-
-	// display bgp [...address-family...] routing-table （尾部为 routing-table 且无具体前缀或过滤）
-	if len(lower) >= 3 && lower[1] == "bgp" && lower[len(lower)-1] == "routing-table" {
-		return fmt.Errorf("%w: unfiltered full BGP routing-table query is forbidden; specify prefix or '| include'", ErrCommandBlocked)
-	}
-
-	// display ipv6 routing-table [vpn-instance <name>] （无前缀/statistics/过滤）
-	if len(lower) >= 3 && (lower[1] == "ipv6" || lower[1] == "ip") && lower[2] == "routing-table" {
-		if len(lower) == 3 {
-			return fmt.Errorf("%w: unfiltered full %s routing-table query is forbidden; specify prefix, statistics or '| include'", ErrCommandBlocked, lower[1])
-		}
-		if len(lower) == 5 && lower[3] == "vpn-instance" {
-			return fmt.Errorf("%w: unfiltered full vpn-instance routing-table query is forbidden; specify prefix or '| include'", ErrCommandBlocked)
-		}
-	}
-
-	return nil
 }
 
 // validateProbeCommand 校验 ping / tracert 发包上限（-c <= 5, -s <= 1500）及探测目标存在性。

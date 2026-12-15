@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -531,6 +532,23 @@ func TestMemBastionRepository_AuditsLifecycleAndTruncation(t *testing.T) {
 	}
 	if got.DeviceUID != "NJ-R01" || len(got.RawOutput) != MaxAuditRawOutputBytes {
 		t.Errorf("audit uid=%q len(raw)=%d, want NJ-R01 and %d", got.DeviceUID, len(got.RawOutput), MaxAuditRawOutputBytes)
+	}
+
+	// 验证多字节中文字符在 64KB 边界（首字节 / 第 1 续字节 / 第 2 续字节）截断后仍为合法 UTF-8
+	for _, prefixLen := range []int{MaxAuditRawOutputBytes - 1, MaxAuditRawOutputBytes - 2, MaxAuditRawOutputBytes - 3} {
+		rawCN := strings.Repeat("A", prefixLen) + "华为路由器告警日志"
+		truncated := truncateAuditRawOutput(rawCN)
+		if len(truncated) > MaxAuditRawOutputBytes {
+			t.Errorf("prefixLen=%d: len(truncated)=%d > %d", prefixLen, len(truncated), MaxAuditRawOutputBytes)
+		}
+		if !utf8.ValidString(truncated) {
+			t.Errorf("prefixLen=%d: truncated string is not valid UTF-8", prefixLen)
+		}
+	}
+	cmdCN := strings.Repeat("a", 1023) + "中文"
+	truncCmd := truncateAuditCmdText(cmdCN)
+	if len(truncCmd) != 1023 || !utf8.ValidString(truncCmd) {
+		t.Errorf("truncateAuditCmdText UTF-8 boundary failed: len=%d valid=%v", len(truncCmd), utf8.ValidString(truncCmd))
 	}
 
 	// UpdateAudit（模拟 WebSSH 会话结束更新状态与录像路径）

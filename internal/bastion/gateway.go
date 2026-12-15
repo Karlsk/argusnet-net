@@ -113,6 +113,8 @@ type ExecResponse struct {
 type cacheEntry struct {
 	resp      ExecResponse
 	rawFull   string
+	hostname  string
+	mgmtIP    string
 	expiresAt time.Time
 }
 
@@ -246,6 +248,8 @@ func (g *Gateway) ExecReadonlyCLI(ctx context.Context, req ExecRequest) (*ExecRe
 			ActorType:   actorType,
 			ActorID:     actorID,
 			DeviceUID:   uid,
+			Hostname:    hit.hostname,
+			MgmtIP:      hit.mgmtIP,
 			CommandText: cleanCmd,
 			ExecStatus:  "CACHE_HIT",
 			CostMs:      resp.CostMs,
@@ -281,7 +285,7 @@ func (g *Gateway) ExecReadonlyCLI(ctx context.Context, req ExecRequest) (*ExecRe
 	ch := g.sfGroup.DoChan(cacheKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.queueWaitTimeout+cmdTimeout)
 		defer cancel()
-		return g.runQueuedSSH(sfCtx, uid, target, cleanCmd, cmdTimeout, cacheKey)
+		return g.runQueuedSSH(sfCtx, uid, hostname, target, cleanCmd, cmdTimeout, cacheKey)
 	})
 
 	select {
@@ -404,6 +408,7 @@ func (g *Gateway) resolveTargetAndCred(ctx context.Context, uid string) (DialTar
 func (g *Gateway) runQueuedSSH(
 	sfCtx context.Context,
 	uid string,
+	hostname string,
 	target DialTarget,
 	cleanCmd string,
 	cmdTimeout time.Duration,
@@ -465,7 +470,7 @@ func (g *Gateway) runQueuedSSH(
 		}
 	}
 
-	g.setCache(cacheKey, resp, rawOut)
+	g.setCache(cacheKey, resp, rawOut, hostname, target.Host)
 	return &queuedExecResult{resp: resp, rawFull: rawOut}, nil
 }
 
@@ -494,11 +499,13 @@ func (g *Gateway) getCache(key string) (cacheEntry, bool) {
 	return entry, true
 }
 
-func (g *Gateway) setCache(key string, resp ExecResponse, rawFull string) {
+func (g *Gateway) setCache(key string, resp ExecResponse, rawFull, hostname, mgmtIP string) {
 	g.cacheMu.Lock()
 	g.cache[key] = cacheEntry{
 		resp:      cloneExecResponse(resp),
 		rawFull:   rawFull,
+		hostname:  hostname,
+		mgmtIP:    mgmtIP,
 		expiresAt: g.nowFn().Add(g.cacheTTL),
 	}
 	g.cacheMu.Unlock()
