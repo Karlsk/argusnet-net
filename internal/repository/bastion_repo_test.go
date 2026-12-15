@@ -497,3 +497,154 @@ func TestPGBastionRepository_SQLPaths(t *testing.T) {
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// SSH 执行审计仓储测试（Mem + PG Mock）
+// ---------------------------------------------------------------------------
+
+func TestMemBastionRepository_AuditsLifecycleAndTruncation(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemBastionRepository()
+
+	// 超过 64KB 的 raw_output 应截断落库
+	oversized := strings.Repeat("A", MaxAuditRawOutputBytes+2048)
+	id1, err := repo.CreateAudit(ctx, &SSHExecAudit{
+		TraceID:     "trace-1",
+		ActorType:   "AI_AGENT",
+		ActorID:     "p4-rca",
+		DeviceUID:   "device:NJ-R01",
+		Hostname:    "NJ-R01",
+		MgmtIP:      "10.0.0.1",
+		CommandText: "display interface brief",
+		ExecStatus:  "SUCCESS",
+		CostMs:      120,
+		RawOutput:   oversized,
+		ParsedJSON:  map[string]any{"ok": true},
+	})
+	if err != nil || id1 <= 0 {
+		t.Fatalf("CreateAudit #1 = (%d, %v)", id1, err)
+	}
+
+	got, err := repo.GetAuditByID(ctx, id1)
+	if err != nil {
+		t.Fatalf("GetAuditByID() error = %v", err)
+	}
+	if got.DeviceUID != "NJ-R01" || len(got.RawOutput) != MaxAuditRawOutputBytes {
+		t.Errorf("audit uid=%q len(raw)=%d, want NJ-R01 and %d", got.DeviceUID, len(got.RawOutput), MaxAuditRawOutputBytes)
+	}
+
+	// UpdateAudit（模拟 WebSSH 会话结束更新状态与录像路径）
+	id2, err := repo.CreateAudit(ctx, &SSHExecAudit{
+		TraceID:     "trace-2",
+		ActorType:   "HUMAN_WEBSSH",
+		ActorID:     "alice",
+		DeviceUID:   "NJ-R02",
+		CommandText: "interactive webssh",
+		ExecStatus:  "RUNNING",
+	})
+	if err != nil {
+		t.Fatalf("CreateAudit #2 error = %v", err)
+	}
+	if err := repo.UpdateAudit(ctx, id2, "SUCCESS", 4500, "interactive webssh closed", "data/casts/session2.cast"); err != nil {
+		t.Fatalf("UpdateAudit() error = %v", err)
+	}
+	got2, err := repo.GetAuditByID(ctx, id2)
+	if err != nil || got2.ExecStatus != "SUCCESS" || got2.CostMs != 4500 || got2.CastFilePath != "data/casts/session2.cast" {
+		t.Fatalf("GetAuditByID(#2) = (%+v, %v)", got2, err)
+	}
+
+	if err := repo.UpdateAudit(ctx, 9999, "ERROR", 0, "", ""); !errors.Is(err, ErrBastionAuditNotFound) {
+		t.Errorf("UpdateAudit(9999) error = %v, want ErrBastionAuditNotFound", err)
+	}
+	if _, err := repo.GetAuditByID(ctx, 9999); !errors.Is(err, ErrBastionAuditNotFound) {
+		t.Errorf("GetAuditByID(9999) error = %v, want ErrBastionAuditNotFound", err)
+	}
+
+	// ListAudits 多维过滤 + 分页
+	items, total, err := repo.ListAudits(ctx, BastionAuditFilter{DeviceUID: "device:NJ-R01", ActorType: "AI_AGENT"})
+	if err != nil || total != 1 || len(items) != 1 || items[0].ID != id1 {
+		t.Fatalf("ListAudits(filtered) = (%d, total=%d, err=%v)", len(items), total, err)
+	}
+	all, totalAll, err := repo.ListAudits(ctx, BastionAuditFilter{Limit: 1, Offset: 1})
+	if err != nil || totalAll != 2 || len(all) != 1 {
+		t.Fatalf("ListAudits(paged) = (%d, total=%d, err=%v)", len(all), totalAll, err)
+	}
+}
+
+func TestPGBastionRepository_AuditsSQLPaths(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	var capturedSQL string
+	pg := &bastionMockPG{
+		queryRowFn: func(sql string, _ ...any) pgx.Row {
+			capturedSQL = sql
+			switch {
+			case strings.Contains(sql, "INSERT INTO ssh_exec_audits"):
+				return &bastionMockRow{vals: []any{int64(42), now}}
+			case strings.Contains(sql, "SELECT COUNT(*)"):
+				return &bastionMockRow{vals: []any{int(1)}}
+			default:
+				return &bastionMockRow{vals: []any{
+					int64(42), "tr-1", "AI_AGENT", "p4", "NJ-R01", "NJ-R01", "10.0.0.1",
+					"display version", "SUCCESS", 88, "VRP v8", []byte(`{"ver":"8"}`), "", now,
+				}}
+			}
+		},
+		queryFn: func(sql string, _ ...any) (pgx.Rows, error) {
+			capturedSQL = sql
+			return &bastionMockRows{data: [][]any{
+				{
+					int64(42), "tr-1", "AI_AGENT", "p4", "NJ-R01", "NJ-R01", "10.0.0.1",
+					"display version", "SUCCESS", 88, "VRP v8", []byte(`{"ver":"8"}`), "", now,
+				},
+			}}, nil
+		},
+		execFn: func(sql string, _ ...any) (pgconn.CommandTag, error) {
+			capturedSQL = sql
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		},
+	}
+	repo := &pgBastionRepo{db: pg}
+
+	id, err := repo.CreateAudit(ctx, &SSHExecAudit{
+		TraceID:     "tr-1",
+		ActorType:   "AI_AGENT",
+		ActorID:     "p4",
+		DeviceUID:   "device:NJ-R01",
+		CommandText: "display version",
+		ExecStatus:  "SUCCESS",
+		ParsedJSON:  map[string]any{"ver": "8"},
+	})
+	if err != nil || id != 42 || !strings.Contains(capturedSQL, "INSERT INTO ssh_exec_audits") {
+		t.Fatalf("CreateAudit PG = (%d, %v, sql=%s)", id, err, capturedSQL)
+	}
+
+	if err := repo.UpdateAudit(ctx, 42, "SUCCESS", 100, "", "a.cast"); err != nil {
+		t.Fatalf("UpdateAudit PG error = %v", err)
+	}
+
+	got, err := repo.GetAuditByID(ctx, 42)
+	if err != nil || got.ID != 42 || got.ParsedJSON["ver"] != "8" {
+		t.Fatalf("GetAuditByID PG = (%+v, %v)", got, err)
+	}
+
+	list, total, err := repo.ListAudits(ctx, BastionAuditFilter{
+		TraceID:    "tr-1",
+		DeviceUID:  "device:NJ-R01",
+		ActorType:  "AI_AGENT",
+		ExecStatus: "SUCCESS",
+		Limit:      10,
+		Offset:     0,
+	})
+	if err != nil || total != 1 || len(list) != 1 || !strings.Contains(capturedSQL, "ORDER BY created_at DESC") {
+		t.Fatalf("ListAudits PG = (%d, total=%d, err=%v, sql=%s)", len(list), total, err, capturedSQL)
+	}
+
+	pg.execFn = func(_ string, _ ...any) (pgconn.CommandTag, error) {
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}
+	if err := repo.UpdateAudit(ctx, 99, "ERROR", 0, "", ""); !errors.Is(err, ErrBastionAuditNotFound) {
+		t.Errorf("UpdateAudit(0 rows) = %v, want ErrBastionAuditNotFound", err)
+	}
+}

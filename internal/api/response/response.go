@@ -61,8 +61,13 @@ const (
 
 // Bastion / 手动 CMDB 模块错误码 (MM=06)。
 const (
-	CodeBastionCredentialNotFound ErrorCode = 404061 // SSH 凭据不存在
+	CodeBastionCommandBlocked     ErrorCode = 400061 // 命令命中非白名单/危险关键字/大表无过滤保护
 	CodeBastionCredentialInUse    ErrorCode = 400062 // SSH 凭据已被设备绑定，需 force=true 强制删除
+	CodeBastionPrivilegeDenied    ErrorCode = 403062 // 凭据权限不满足只读约束
+	CodeBastionCredentialNotFound ErrorCode = 404061 // SSH 凭据不存在或设备未绑定凭据
+	CodeBastionDeviceOrIPNotFound ErrorCode = 404062 // 目标设备不存在或未解析到可用管理 IP
+	CodeBastionDeviceBusy         ErrorCode = 429061 // 单设备有界队列已满或排队等待超时
+	CodeBastionSSHFailed          ErrorCode = 500061 // SSH 连接失败或命令执行超时（须设 skip_global_cb）
 )
 
 // Response 统一 JSON 响应结构。
