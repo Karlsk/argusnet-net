@@ -28,6 +28,7 @@ import {
   LayoutOutlined,
   ThunderboltOutlined,
   FireOutlined,
+  CodeOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import TopologyGraph from '../components/TopologyGraph/TopologyGraph';
@@ -43,6 +44,7 @@ import type {
   BlastRadiusResult,
 } from '../api/types';
 import { DeviceConfigViewer } from '../components/DeviceConfig/DeviceConfigViewer';
+import WebSSHTerminalDrawer from '../components/Bastion/WebSSHTerminalDrawer';
 import { BlastRadiusPanel } from '../components/BlastRadius/BlastRadiusPanel';
 
 const TOPO_TYPE_OPTIONS = [
@@ -71,6 +73,7 @@ export default function Topology() {
   const [data, setData] = useState<TopologyData>({ nodes: [], count: 0 });
   const [loading, setLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [showEdgeLabels, setShowEdgeLabels] = useLocalStorage<boolean>('topo:showEdgeLabels', true);
   /** key = tunnel_id, value = SegmentList 节点数组 */
   const [segmentListMap, setSegmentListMap] = useState<Map<string, TopologyNode[]>>(new Map());
@@ -646,7 +649,20 @@ export default function Topology() {
         open={!!selectedNode}
         onClose={() => {
           setSelectedNode(null);
+          setTerminalOpen(false);
         }}
+        extra={
+          isDeviceNode && selectedNode ? (
+            <Button
+              type="primary"
+              size="small"
+              icon={<CodeOutlined />}
+              onClick={() => setTerminalOpen(true)}
+            >
+              打开终端
+            </Button>
+          ) : null
+        }
         width={isDeviceNode ? 620 : 520}
         zIndex={1000}
         styles={{
@@ -890,6 +906,15 @@ export default function Topology() {
             />
           ))}
       </Drawer>
+
+      {isDeviceNode && selectedNode && (
+        <WebSSHTerminalDrawer
+          deviceUid={String(selectedNode.uri ?? selectedNode.name ?? selectedNode.hostname ?? '')}
+          hostname={String(selectedNode.hostname ?? selectedNode.name ?? selectedNode.uri ?? '')}
+          open={terminalOpen}
+          onClose={() => setTerminalOpen(false)}
+        />
+      )}
     </div>
   );
 }

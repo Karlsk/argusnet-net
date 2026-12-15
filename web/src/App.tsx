@@ -14,6 +14,7 @@ import AlertFeed from './pages/AlertFeed';
 import Providers from './pages/Providers';
 import Settings from './pages/Settings';
 import Users from './pages/Users';
+import BastionAudit from './pages/BastionAudit';
 import Login from './pages/Login';
 import OAuthCallback from './pages/OAuthCallback';
 
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="/providers" element={<Providers />} />
             <Route path="/snapshots" element={<Snapshots />} />
             <Route path="/sync" element={<Sync />} />
+            <Route path="/bastion" element={<BastionAudit />} />
             <Route path="/users" element={<Users />} />
             <Route path="/settings" element={<Settings />} />
           </Route>
