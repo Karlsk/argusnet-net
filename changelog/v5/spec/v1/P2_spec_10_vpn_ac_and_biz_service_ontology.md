@@ -4,7 +4,7 @@
 - **篇号顺序**：10（预估工时：`1.5 人天`）
 - **对应 PR**：`V1-4A`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/01_PG17与Go内存图替换Neo4j及四层VPN网业关联详细设计.md` §2.1-§2.2；`P2_PRD` §3.4
-- **前置依赖**：`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_08_alert_flapping_and_maintenance_window`（迁移号承接 `000024`）
+- **前置依赖**：`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_08_alert_flapping_and_maintenance_window`（迁移号承接 `000025`）
 - **下游消费者**：`P2_spec_11`（VPN 正向拓扑与端口反向影响查询）
 
 ## 1. 背景与范围
@@ -15,7 +15,7 @@
 
 本篇补齐骨干网四层网业关联的数据与本体底座：
 1. 新增 `ontology/vpn_ac.yaml`（`VPN_AC` 实体）、`ontology/biz_service.yaml`（`BizService` 实体）并在 `ontology/relations.yaml` 追加 `AC_BELONGS_TO`、`MOUNTED_ON`、`CARRIES_BIZ` 三条语义边；
-2. 创建 PG17 客户两站点业务台账表 `biz_services`（`000025`）及完整 CRUD API；
+2. 创建 PG17 客户两站点业务台账表 `biz_services`（`000026`）及完整 CRUD API；
 3. 扩展 `internal/connector/controller/transform.go` 与全量同步流水线 `SyncService`，从控制器 L3VPN / `FetchVPNConfig` 数据中提取 `VPN_AC` 资源，并将 PG17 `biz_services` 同步合入 `PGMemoryGraph` 构建完整四层连通图。
 
 本篇**不包含**高频内存正反查索引与端口反向影响 API/MCP/前端视图（留给 `spec_11`）。
@@ -25,7 +25,7 @@
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
 | 1 | `VPN_AC`、`BizService` 本体及 3 条关系定义（同步更新 `loader_test.go` 与 `registry_test.go` 实体/关系数量断言 `13→15`, `8→11`） | `ontology/vpn_ac.yaml` + `ontology/biz_service.yaml` + `ontology/relations.yaml` + `internal/schema/loader_test.go` + `internal/schema/registry_test.go` | 新增/修改 |
-| 2 | 客户两站点业务台账建表 + 存量控制器 `entity_types` 幂等追加 `VPN_AC` 迁移脚本 | `internal/repository/migrations/000025_biz_services.{up,down}.sql` | 新增 |
+| 2 | 客户两站点业务台账建表 + 存量控制器 `entity_types` 幂等追加 `VPN_AC` 迁移脚本 | `internal/repository/migrations/000026_biz_services.{up,down}.sql` | 新增 |
 | 3 | `BizServiceRepository` 接口与 PG17 实现 | `internal/repository/biz_service_repo.go` | 新增 |
 | 4 | 控制器 L3VPN-NTW 与 PE `vpn-config` 双源解析提取 `VPN_AC` 及配置更新 | `internal/connector/controller/transform.go` + `internal/connector/controller/controller.go` + `configs/connectors.yaml` | 修改 |
 | 5 | `SyncService.FullSync` 合入 `biz_services` 生成 `BizService` 节点与 `CARRIES_BIZ` 边 | `internal/service/sync_service.go` | 修改 |
@@ -34,7 +34,7 @@
 ## 3. 数据库设计
 
 ### 3.1 `biz_services`
-- **迁移落位**：`internal/repository/migrations/000025_biz_services.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
+- **迁移落位**：`internal/repository/migrations/000026_biz_services.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
   - `service_uid VARCHAR(64) NOT NULL UNIQUE`（业务唯一编码，如 `BIZ-FIN-SH-BJ-001`）
@@ -85,7 +85,7 @@
 
 ### 4.4 SQL 契约
 - 使用 `pgx/v5` 参数化查询；`service_uid` 唯一约束冲突（PG error code `23505`）精准映射为 `ErrBizServiceConflict`（`409072`）；
-- **存量连接器升级补齐（`000025` 迁移同步执行）**：由于 `cmd/server/main.go` 仅在数据库无记录时导入 `connectors.yaml`，`000025.up.sql` 必须幂等执行 `UPDATE connector_configs SET entity_types = entity_types || '["VPN_AC"]'::jsonb WHERE type = 'controller' AND NOT (entity_types @> '["VPN_AC"]'::jsonb)`，`.down.sql` 同步逆向执行 `UPDATE connector_configs SET entity_types = entity_types - 'VPN_AC' WHERE type = 'controller'` 保证完全可逆。
+- **存量连接器升级补齐（`000026` 迁移同步执行）**：由于 `cmd/server/main.go` 仅在数据库无记录时导入 `connectors.yaml`，`000026.up.sql` 必须幂等执行 `UPDATE connector_configs SET entity_types = entity_types || '["VPN_AC"]'::jsonb WHERE type = 'controller' AND NOT (entity_types @> '["VPN_AC"]'::jsonb)`，`.down.sql` 同步逆向执行 `UPDATE connector_configs SET entity_types = entity_types - 'VPN_AC' WHERE type = 'controller'` 保证完全可逆。
 
 ## 5. 行为语义
 
@@ -98,7 +98,7 @@
 ## 6. 任务清单（TDD 粒度）
 
 - [ ] T1: 新增 `ontology/vpn_ac.yaml`、`ontology/biz_service.yaml`，更新 `ontology/relations.yaml` 并验证现有 `internal/schema` 加载测试全绿
-- [ ] T2: 编写 `000025_biz_services.{up,down}.sql` 及 `internal/repository/biz_service_repo.go` 与单测
+- [ ] T2: 编写 `000026_biz_services.{up,down}.sql` 及 `internal/repository/biz_service_repo.go` 与单测
 - [ ] T3: 在 `internal/connector/controller/transform.go` 实现 `extractVPNACs` 并在 `controller.go` 增加 `"VPN_AC"` 采集分支（同步更新 `configs/connectors.yaml`），编写真实样例单测
 - [ ] T4: 修改 `internal/service/sync_service.go` 注入 `BizServiceRepository` 并在 `FullSync` 合入 `BizService` 与 `CARRIES_BIZ` 边
 - [ ] T5: 实现 `internal/api/handlers/biz_service.go` CRUD Handler、挂载路由并补充集成测试
@@ -121,7 +121,7 @@
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/schema/... ./internal/connector/controller/... ./internal/repository/... ./internal/service/...` 全绿
-- [ ] `000025` 迁移 up/down 可逆通过
+- [ ] `000026` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 响应信封与 `400072`/`404072`/`409072` 错误码严格遵循 `internal/api/response`

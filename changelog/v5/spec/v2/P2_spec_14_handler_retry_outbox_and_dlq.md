@@ -13,7 +13,7 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 1. 若 P4 (`CortexOps`) 或企业 IM 网关发生数分钟短时抖动、或 P2 进程重启，内存中的待重试事件会直接丢失，导致核心骨干 P0 故障漏派发；
 2. 若单个下游处理器持续超时，无熔断隔离时会堆积大量 goroutine 消耗连接池。
 
-本篇基于 PostgreSQL 17 实现轻量、零额外中间件（无需引入 RabbitMQ/RocketMQ）的 **Transactional Outbox 可靠投递与 DLQ 死信队列体系**（`000027`）：事件命中路由后先落盘 `incident_dispatch_outbox`，后台 Worker 通过 `SELECT ... FOR UPDATE SKIP LOCKED` 并发拉取、指数退避重试、单处理器连续失败自动半开熔断，耗尽重试后转入 `DEAD_LETTER` 状态并支持人工单条/批量重放。
+本篇基于 PostgreSQL 17 实现轻量、零额外中间件（无需引入 RabbitMQ/RocketMQ）的 **Transactional Outbox 可靠投递与 DLQ 死信队列体系**（`000028`）：事件命中路由后先落盘 `incident_dispatch_outbox`，后台 Worker 通过 `SELECT ... FOR UPDATE SKIP LOCKED` 并发拉取、指数退避重试、单处理器连续失败自动半开熔断，耗尽重试后转入 `DEAD_LETTER` 状态并支持人工单条/批量重放。
 
 本篇**不包含**飞书/钉钉/企微通知处理器具体适配及完整审计统计页面（留给 `spec_15`）。
 
@@ -21,7 +21,7 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 告警分发 Outbox 与死信队列表 PG17 迁移脚本 | `internal/repository/migrations/000027_incident_dispatch_outbox.{up,down}.sql` | 新增 |
+| 1 | 告警分发 Outbox 与死信队列表 PG17 迁移脚本 | `internal/repository/migrations/000028_incident_dispatch_outbox.{up,down}.sql` | 新增 |
 | 2 | `IncidentOutboxRepository` 接口与 PG17 实现（`FOR UPDATE SKIP LOCKED`） | `internal/repository/incident_outbox_repo.go` | 新增 |
 | 3 | Outbox 后台调度 Worker 与单处理器熔断器 | `internal/alert/outbox_worker.go` | 新增 |
 | 4 | `IncidentDispatcher` 接入 Outbox 模式（可配置同步内存模式用于纯单测） | `internal/alert/handler.go` | 修改 |
@@ -30,7 +30,7 @@ V1 `spec_09` 中 `IncidentDispatcher` 采用进程内 goroutine 内存重试（�
 ## 3. 数据库设计
 
 ### 3.1 `incident_dispatch_outbox`
-- **迁移落位**：`internal/repository/migrations/000027_incident_dispatch_outbox.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
+- **迁移落位**：`internal/repository/migrations/000028_incident_dispatch_outbox.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
   - `event_id VARCHAR(64) NOT NULL`
@@ -117,7 +117,7 @@ RETURNING o.*;
 
 ## 6. 任务清单（TDD 粒度）
 
-- [ ] T1: 编写 `000027_incident_dispatch_outbox.{up,down}.sql` 及 `internal/repository/incident_outbox_repo.go` 与并发抢占集成测试
+- [ ] T1: 编写 `000028_incident_dispatch_outbox.{up,down}.sql` 及 `internal/repository/incident_outbox_repo.go` 与并发抢占集成测试
 - [ ] T2: 实现 `internal/alert/outbox_worker.go`（指数退避、僵尸锁回收、单处理器熔断器）与完整单元测试
 - [ ] T3: 改造 `IncidentDispatcher.Dispatch` 写入 Outbox（保留无 DB 场景直接异步降级）
 - [ ] T4: 实现 `internal/api/handlers/incident_outbox.go` 死信查询与单条/批量重放端点并挂载路由
@@ -142,7 +142,7 @@ RETURNING o.*;
 ## 9. 验收门
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
-- [ ] `000027` 迁移 up/down 可逆通过
+- [ ] `000028` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 模拟 P4 宕机 2 分钟再恢复场景，压测验证 0 告警事件丢失

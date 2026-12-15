@@ -4,14 +4,14 @@
 - **篇号顺序**：16（预估工时：`1.5 人天`）
 - **对应 PR**：`V3-1A`（见 `changelog/v5/spec/README.md` §2.3）
 - **上位契约**：`设计文档/网络运维基础平台/00_P2_基于NetworkDigitalTwinPlatform演进总体技术架构设计.md` §4；`P2_PRD` §3.5 & §5
-- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（`V1-1A`）、`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_14_handler_retry_outbox_and_dlq`（迁移号承接 `000027`）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（`V1-1A`）、`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（迁移号承接 `000023`）
 - **下游消费者**：`P2_spec_19`（无控制器 SSH LLDP/SNMP 发现连接器）
 
 ## 1. 背景与范围
 
 在 V1 阶段，P2 深度耦合 SDN 控制器同步全网设备，仅在 `spec_01` 中通过 `device_ext_attrs` 补齐机房/机柜/责任人等扩展属性，不支持完全脱离控制器手工录入设备。当平台需要扩展纳管**非控制器托管设备**（如客户侧 CE 路由器、核心防火墙、园区汇聚交换机、第三方传输设备）或开展无控制器环境 POC 交付时，必须具备独立的手动 CMDB 资产录入与批量导入能力。
 
-本篇在 PG17 新增手动纳管设备台账表 `manual_cmdb_devices`（`000028`，支持 `source_mode = MANUAL | CSV_IMPORT | JSON_IMPORT` 与字段级锁定标记 `locked_fields`），提供完整手动设备 CRUD、CSV/JSON 批量导入（含模板下载与逐行预检报告）API 及 React 录入页面，并升级 `SyncService.FullSync` 的合并策略，严格保证**控制器自动同步绝不覆盖或误删人工手工纳管的设备及锁定属性**。
+本篇在 PG17 新增手动纳管设备台账表 `manual_cmdb_devices`（`000024`，支持 `source_mode = MANUAL | CSV_IMPORT | JSON_IMPORT` 与字段级锁定标记 `locked_fields`），提供完整手动设备 CRUD、CSV/JSON 批量导入（含模板下载与逐行预检报告）API 及 React 录入页面，并升级 `SyncService.FullSync` 的合并策略：纯手工设备绝不被误删，双源重叠时默认以 `FullSync` 优先、仅在显式锁定时保护人工属性不被覆盖。
 
 本篇**不包含**拓扑手动连线画布编辑（留给 `spec_17`）及基于 SSH/SNMP 的自动拓扑发现（留给 `spec_19`）。
 
@@ -19,7 +19,7 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 手动 CMDB 设备台账 PG17 迁移脚本 + 扩充 `Device.device_type` 枚举 (`Firewall`/`Switch`) | `internal/repository/migrations/000028_manual_cmdb_devices.{up,down}.sql` + `ontology/device.yaml` | 新增/修改 |
+| 1 | 手动 CMDB 设备台账 PG17 迁移脚本 + 扩充 `Device.device_type` 枚举 (`Firewall`/`Switch`) | `internal/repository/migrations/000024_manual_cmdb_devices.{up,down}.sql` + `ontology/device.yaml` | 新增/修改 |
 | 2 | `ManualCMDBRepository` 接口与 PG17 实现 | `internal/repository/manual_cmdb_repo.go` | 新增 |
 | 3 | CSV/JSON 批量导入解析校验器与 `SyncService` 防覆盖合入逻辑（`WithManualCMDBRepository` + Assemble 前按 URI 去重） | `internal/service/cmdb_import_service.go` + `internal/service/sync_service.go` | 新增/修改 |
 | 4 | 手动 CMDB 设备 CRUD & 批量导入 Handler（含 `GraphLock` 写锁与融合视图）与错误码 `MM=06` | `internal/api/handlers/manual_cmdb.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
@@ -28,7 +28,7 @@
 ## 3. 数据库设计
 
 ### 3.1 `manual_cmdb_devices`
-- **迁移落位**：`internal/repository/migrations/000028_manual_cmdb_devices.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
+- **迁移落位**：`internal/repository/migrations/000024_manual_cmdb_devices.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
   - `device_uri VARCHAR(128) NOT NULL UNIQUE`（严格对齐 `ontology/device.yaml` `stableKeys: [serial_number]` 与 `spec_01` `device_ext_attrs.device_uid`，统一格式 `device:<serial_number>`）
@@ -40,8 +40,8 @@
   - `device_type VARCHAR(32) NOT NULL DEFAULT 'Edge'`（同步扩展 `ontology/device.yaml` `device_type.enum` 为 `[Core, Edge, Access, Firewall, Switch]`，避免 `schema/validator.go` 拒收）
   - `os_version VARCHAR(64) NOT NULL DEFAULT ''`
   - `source_mode VARCHAR(24) NOT NULL DEFAULT 'MANUAL'`（`MANUAL` | `CSV_IMPORT` | `JSON_IMPORT`）
-  - `is_manual_locked BOOLEAN NOT NULL DEFAULT TRUE`
-  - `locked_fields JSONB NOT NULL DEFAULT '[]'::jsonb`（允许细粒度锁定如 `["management_ip","model"]`，为空且 `is_manual_locked=true` 表示整机受保护）
+  - `is_manual_locked BOOLEAN NOT NULL DEFAULT FALSE`（默认 `FALSE`，即双源重叠时以 `FullSync` 权威数据优先覆盖；仅显式勾选锁定时开启人工优先保护）
+  - `locked_fields JSONB NOT NULL DEFAULT '[]'::jsonb`（允许细粒度锁定如 `["management_ip","model"]`；仅当 `is_manual_locked=true` 或 `locked_fields` 非空时，对应字段不受 `FullSync` 覆盖）
   - `extra_props_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb`
   - `created_by VARCHAR(64) NOT NULL DEFAULT ''`
   - `created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
@@ -69,7 +69,7 @@
 // normalizedByURI := map[string]*normalizer.NormalizedResource{...} // 来自自动发现 Connector
 // for _, m := range manualDevs {
 //     if existing, ok := normalizedByURI[m.DeviceURI]; ok {
-//         // 双源重叠：保留控制器动态字段(status/version)，按 locked_fields(空且 is_manual_locked=true 时默认 ["management_ip","hostname","vendor","model"]) 覆盖受保护字段
+//         // 双源重叠：默认以 FullSync 控制器数据优先；仅当 m.IsManualLocked==true 或 len(m.LockedFields)>0 时，按 locked_fields（若空且 is_manual_locked=true 默认 ["management_ip","hostname","vendor","model"]）用人工锁定值覆盖对应字段
 //     } else {
 //         // 纯手动设备：转 connector.Resource -> s.normalizer.Normalize -> 标 source_mode="MANUAL" 写入 normalizedByURI[m.DeviceURI]
 //     }
@@ -99,12 +99,12 @@
   1. 与 `spec_10`/`spec_17` 对齐统一 `FullSync` 单次 `BulkCreate` 合并流水线顺序：`自动发现资源 (Controller/LLDP/SNMP)` → `合并 manual_cmdb_devices（受 locked_fields 保护）` → `合入 biz_services (CARRIES_BIZ)` → `叠加 MANUAL/JSON_IMPORT 锁定图层` → 原子 `BulkCreate`；
   2. 控制器同步出的 `Device` 集合与 `manual_cmdb_devices` 在 `SyncService` 层执行合并：
      - **纯手动设备**（控制器中不存在）：在 `FullSync` 清库重建时自动合并回 `PGMemoryGraph`，标记节点属性 `source_mode = "MANUAL"`，绝不被控制器全量同步抹除；
-     - **双源重叠设备**（同一 `device_uri` 同时存在于控制器与手动表）：控制器动态状态字段（如 `status`、`version`）正常刷新，但手动表中声明在 `locked_fields`（或 `is_manual_locked=true` 时的 `management_ip`/`hostname`/`vendor`/`model`）的静态字段以人工锁定值为准；
+     - **双源重叠设备**（同一 `device_uri` 同时存在于控制器与手动表）：**默认以 `FullSync` 控制器权威数据优先**（`is_manual_locked` 默认 `FALSE`，全量刷新设备基础与动态字段）；仅当运维显式开启 `is_manual_locked = true` 或配置 `locked_fields`（如锁定 `["management_ip"]`）时，被锁定字段才以人工值为准不被覆盖；`device_ext_attrs`（机房/责任人/凭据绑定）保持独立侧表永不被 `FullSync` 冲掉；
 - **批量导入逐行报错**：CSV/JSON 解析遇到非法 IP 或缺失必填列时，不直接中断首行报错，而是收集全部行级错误列表 `RowErrors: [{row, field, message}]` 一次性返回给前端高亮修正。
 
 ## 6. 任务清单（TDD 粒度）
 
-- [ ] T1: 编写 `000028_manual_cmdb_devices.{up,down}.sql` 及 `internal/repository/manual_cmdb_repo.go` 与单测
+- [ ] T1: 编写 `000024_manual_cmdb_devices.{up,down}.sql` 及 `internal/repository/manual_cmdb_repo.go` 与单测
 - [ ] T2: 实现 `internal/service/cmdb_import_service.go`（CSV UTF-8 BOM 兼容、IP 校验、Dry-Run 预览）与单测
 - [ ] T3: 修改 `internal/service/sync_service.go` 实现控制器数据与手动 CMDB 设备的防覆盖合并逻辑与单测
 - [ ] T4: 实现 `internal/api/handlers/manual_cmdb.go` CRUD/导入/模板下载端点并挂载路由
@@ -129,7 +129,7 @@
 
 - [ ] `go build ./... && go test -race ./internal/repository/... ./internal/service/... ./internal/api/handlers/...` 全绿
 - [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
-- [ ] `000028` 迁移 up/down 可逆通过
+- [ ] `000024` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 严禁引入任何 GPL / AGPL 协议代码或依赖

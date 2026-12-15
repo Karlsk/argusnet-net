@@ -4,14 +4,14 @@
 - **篇号顺序**：13（预估工时：`1.5 人天`）
 - **对应 PR**：`V2-1A`（见 `changelog/v5/spec/README.md` §2.2）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §2；`P2_PRD` §3.3 & §5
-- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（复用 `pkg/crypto.EncryptAESGCM` 与 `bastion.aes_key`）、`P2_spec_09_incident_handler_interface_and_p4_webhook`（`V1-3B`）、`P2_spec_10_vpn_ac_and_biz_service_ontology`（迁移号承接 `000025`）
+- **前置依赖**：`P2_spec_01_device_ext_and_ssh_credentials`（复用 `pkg/crypto.EncryptAESGCM` 与 `bastion.aes_key`）、`P2_spec_09_incident_handler_interface_and_p4_webhook`（`V1-3B`）、`P2_spec_10_vpn_ac_and_biz_service_ontology`（迁移号承接 `000026`）
 - **下游消费者**：`P2_spec_14`（PG17 Outbox 重试与 DLQ）、`P2_spec_15`（IM 通知与分发审计）
 
 ## 1. 背景与范围
 
 在 V1 `spec_09` 中，`IncidentHandler`（`BuiltInRCAHandler` 与 `P4WebhookHandler`）已抽象为统一插件接口，但处理器实例和路由条件仍依赖 `configs/config.yaml` 静态配置，运维人员无法在不重启服务的前提下按故障级别、网络域、设备分组或告警名称动态调整流向（例如：`Critical/Major` 核心骨干故障直送 P4 触发多智能体群体协作，`Minor/Warning` 边缘告警走 P2 内置简易 RCA 即可，免去 P4 算力开销）。
 
-本篇在 PostgreSQL 17 中引入动态处理器与路由规则持久化表 `incident_handler_configs`（`000026`），将 `IncidentDispatcher` 升级为支持数据库热加载与规则表达式匹配的动态路由引擎，提供完整 CRUD + 连通性测试 API 及 React 可视化治理页面。
+本篇在 PostgreSQL 17 中引入动态处理器与路由规则持久化表 `incident_handler_configs`（`000027`），将 `IncidentDispatcher` 升级为支持数据库热加载与规则表达式匹配的动态路由引擎，提供完整 CRUD + 连通性测试 API 及 React 可视化治理页面。
 
 本篇**不包含**异步持久化 Outbox 重试与死信队列 DLQ（留给 `spec_14`）以及飞书/钉钉/企微通知卡片具体实现（留给 `spec_15`）。
 
@@ -19,7 +19,7 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 告警处理器与路由规则 PG17 迁移脚本 | `internal/repository/migrations/000026_incident_handler_configs.{up,down}.sql` | 新增 |
+| 1 | 告警处理器与路由规则 PG17 迁移脚本 | `internal/repository/migrations/000027_incident_handler_configs.{up,down}.sql` | 新增 |
 | 2 | `IncidentHandlerConfigRepository` 接口与 PG17 实现（通过无循环依赖的 `pkg/crypto.EncryptAESGCM` 加密落库，**严禁导入 `internal/bastion`**） | `internal/repository/incident_handler_repo.go` | 新增 |
 | 3 | 动态路由规则评估器与 `IncidentDispatcher` 热重载/包装器升级 | `internal/alert/router.go` + `internal/alert/handler.go` | 新增/修改 |
 | 4 | 处理器配置 CRUD + Dry-Run 匹配测试 + 连通性拨测 Handler（接管并移除 `spec_09` 的 `GET /api/v1/alerts/handlers` 防 Gin 路由冲突）、错误码 `MM=08` | `internal/api/handlers/incident_handler.go` + `internal/api/response/response.go` + `internal/api/server.go` + `cmd/server/main.go` | 新增/修改 |
@@ -28,7 +28,7 @@
 ## 3. 数据库设计
 
 ### 3.1 `incident_handler_configs`
-- **迁移落位**：`internal/repository/migrations/000026_incident_handler_configs.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
+- **迁移落位**：`internal/repository/migrations/000027_incident_handler_configs.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
   - `handler_uid VARCHAR(64) NOT NULL UNIQUE`（如 `hdl_builtin_rca`、`hdl_p4_prod`）
@@ -91,7 +91,7 @@ type routedHandler struct {
 
 ## 6. 任务清单（TDD 粒度）
 
-- [ ] T1: 编写 `000026_incident_handler_configs.{up,down}.sql` 及 `internal/repository/incident_handler_repo.go` 与单测
+- [ ] T1: 编写 `000027_incident_handler_configs.{up,down}.sql` 及 `internal/repository/incident_handler_repo.go` 与单测
 - [ ] T2: 实现 `internal/alert/router.go` 规则匹配引擎、`HandlerFactory` 及 `DryRun` 单元测试
 - [ ] T3: 升级 `internal/alert/handler.go` 支持 `ReloadFromRepo` 与从 V1 `config.yaml` 幂等种子迁移
 - [ ] T4: 实现 `internal/api/handlers/incident_handler.go` CRUD/Dry-Run/Test 端点并挂载路由
@@ -117,7 +117,7 @@ type routedHandler struct {
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
 - [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
-- [ ] `000026` 迁移 up/down 可逆通过
+- [ ] `000027` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] V1 配置升级至 V2 启动后自动种子入库，既有行为零回归

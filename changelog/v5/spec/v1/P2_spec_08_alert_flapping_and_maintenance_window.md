@@ -4,7 +4,7 @@
 - **篇号顺序**：08（预估工时：`1.5 人天`）
 - **对应 PR**：`V1-3A`（见 `changelog/v5/spec/README.md` §2.1）
 - **上位契约**：`设计文档/网络运维基础平台/02_告警防抖静默_IncidentHandler多路分发与InfluxDB语义查询详细设计.md` §1；`P2_PRD` §3.3
-- **前置依赖**：`P2_spec_02_ssh_pool_whitelist_and_readonly_cli`（按方案 A 迁移号承接 `000023`）
+- **前置依赖**：`P2_spec_07_migrate_analysis_and_impact_engine`（`V1-2C`）、`P2_spec_16_manual_cmdb_device_and_batch_import`（按方案 1 迁移号承接 `000024`）
 - **下游消费者**：`P2_spec_09`、`P2_spec_13`、`P2_spec_18`、`P2_spec_20`
 
 ## 1. 背景与范围
@@ -13,7 +13,7 @@
 1. **光模块接触不良/BFD 闪断震荡（Flapping）**：同一端口 60 秒内反复 `Down -> Up -> Down`，现有逻辑仅递增 `FlapCount` 却不拦截中间的 `resolved` 恢复事件，导致告警列表与下游 AI 排障/P4 平台反复新建与关闭事件，造成 Token 与算力风暴；
 2. **计划内割接/维护窗口静默（Maintenance Window）**：夜间设备割接或升级期间会产生大量预期告警，现有静态 `FilterRule` 缺乏按 `[start_time, end_time]` 自动启停的维护窗口管理能力。
 
-本篇实现内存滑动窗口震荡防抖器 `FlappingSuppressor`、PG17 维护期静默表（`000024`）及维护期匹配器 `MaintenanceMatcher`、完整 CRUD API 与 React 维护窗口配置页面。
+本篇实现内存滑动窗口震荡防抖器 `FlappingSuppressor`、PG17 维护期静默表（`000025`）及维护期匹配器 `MaintenanceMatcher`、完整 CRUD API 与 React 维护窗口配置页面。
 
 本篇**不包含**下游 `IncidentHandler` 插件化多路分发及外发 P4 Webhook（留给 `spec_09`）。
 
@@ -21,7 +21,7 @@
 
 | # | 交付物 | 落位（基于 `NetworkDigitalTwinPlatform main` 真实目录） | 类型 |
 |---|---|---|---|
-| 1 | 维护期静默窗口建表 + `incident_alerts` 扩展列 PG17 迁移脚本 | `internal/repository/migrations/000024_maintenance_windows.{up,down}.sql` | 新增 |
+| 1 | 维护期静默窗口建表 + `incident_alerts` 扩展列 PG17 迁移脚本 | `internal/repository/migrations/000025_maintenance_windows.{up,down}.sql` | 新增 |
 | 2 | 维护窗口仓储与 `AlertRepository` 新字段持久化读写（同步更新 `PGAlertRepository` 全部 6 处 SQL 与 `MemAlertRepository`） | `internal/repository/maintenance_repo.go` + `internal/repository/alert_repo.go` | 新增/修改 |
 | 3 | 滑动窗口震荡防抖引擎 `FlappingSuppressor` 与 `FlappingConfig` 配置项 | `internal/alert/flapping.go` + `internal/config/config.go` + `configs/config.yaml` | 新增/修改 |
 | 4 | 维护期窗口内存缓存与通配符匹配器 `MaintenanceMatcher` | `internal/alert/maintenance.go` | 新增 |
@@ -32,7 +32,7 @@
 ## 3. 数据库设计
 
 ### 3.1 `maintenance_windows`
-- **迁移落位**：`internal/repository/migrations/000024_maintenance_windows.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
+- **迁移落位**：`internal/repository/migrations/000025_maintenance_windows.up.sql` & `.down.sql`（PostgreSQL 17 + `golang-migrate`）
 - **列清单**：
   - `id BIGSERIAL PRIMARY KEY`
   - `window_uid VARCHAR(64) NOT NULL UNIQUE`（格式 `mw_<uuid_short>`）
@@ -48,8 +48,8 @@
   - `updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`
 - **索引**：`idx_maint_win_active ON maintenance_windows (enabled, start_time, end_time)`。
 
-### 3.2 `incident_alerts` 扩展列（同属 `000024` 迁移）
-- 为保障防抖与维护期静默状态在服务重启 `InitFromRepo` 预热后不丢失，`000024` 同步执行：
+### 3.2 `incident_alerts` 扩展列（同属 `000025` 迁移）
+- 为保障防抖与维护期静默状态在服务重启 `InitFromRepo` 预热后不丢失，`000025` 同步执行：
   - `ALTER TABLE incident_alerts ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'firing'`；
   - `ALTER TABLE incident_alerts ADD COLUMN IF NOT EXISTS is_flapping BOOLEAN NOT NULL DEFAULT FALSE`；
   - `ALTER TABLE incident_alerts ADD COLUMN IF NOT EXISTS muted BOOLEAN NOT NULL DEFAULT FALSE`；
@@ -127,7 +127,7 @@ type IncidentDispatchItem struct {
 
 ## 6. 任务清单（TDD 粒度）
 
-- [ ] T1: 编写 `000024_maintenance_windows.{up,down}.sql` 及 `internal/repository/maintenance_repo.go` 与单测
+- [ ] T1: 编写 `000025_maintenance_windows.{up,down}.sql` 及 `internal/repository/maintenance_repo.go` 与单测
 - [ ] T2: 实现 `internal/alert/flapping.go` 及状态机边界单测（含时间注入 mock clock，避免 `time.Sleep`）
 - [ ] T3: 实现 `internal/alert/maintenance.go` 通配符匹配器与单测
 - [ ] T4: 改造 `internal/alert/aggregator.go`，将防抖与维护期静默嵌入 `Ingest` 流水线并确保向后兼容
@@ -153,7 +153,7 @@ type IncidentDispatchItem struct {
 
 - [ ] `go build ./... && go test -race ./internal/alert/... ./internal/repository/... ./internal/api/handlers/...` 全绿
 - [ ] `cd web && npm run lint && npm run build` 前端校验与构建零报错
-- [ ] `000024` 迁移 up/down 可逆通过
+- [ ] `000025` 迁移 up/down 可逆通过
 - [ ] `golangci-lint run` 零新增告警
 - [ ] §2 交付物逐项核对无遗漏，新增核心包覆盖率 `≥ 80%`
 - [ ] 响应信封与 `400081`/`404081` 错误码严格遵循 `internal/api/response`
