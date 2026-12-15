@@ -47,7 +47,7 @@ func NewMCPHandler() *MCPHandler {
 
 // GetMCPTools 获取所有已注册的 MCP 工具元数据及接入配置
 // @Summary 获取 MCP 工具清单与客户端接入配置
-// @Description 返回系统对外暴露的 7 个 MCP 工具元数据与客户端配置示例
+// @Description 返回系统对外暴露的 9 个 MCP 工具元数据与 Streamable HTTP 客户端配置示例
 // @Tags MCP
 // @Produce json
 // @Success 200 {object} response.Response{data=MCPToolsResponse}
@@ -57,7 +57,7 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 		{
 			Name:        "query_topology",
 			DisplayName: "查询网络拓扑 (图数据库)",
-			Description: "从 Neo4j 生产图数据库查询网络拓扑数据，支持按实体标签过滤和数量限制",
+			Description: "从网络数字孪生图数据库（默认 PGMemoryGraph，兼容 Neo4j）查询网络拓扑数据，支持按实体标签过滤和数量限制",
 			Category:    "拓扑分析",
 			Type:        "read_only",
 			RiskLevel:   "low",
@@ -66,6 +66,20 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 				{Name: "limit", Type: "integer", Required: false, Description: "返回节点数上限，默认 100", Example: "50"},
 			},
 			ExampleUsage: `{"label": "Device", "limit": 20}`,
+		},
+		{
+			Name:        "evaluate_blast_radius",
+			DisplayName: "故障爆炸半径与影响面评估",
+			Description: "评估网络实体（设备、接口、链路等）故障或变更的多层影响面，包括物理拓扑、路由协议、业务切片中断/降级判定与单点故障（SPOF）风险",
+			Category:    "拓扑分析",
+			Type:        "read_only",
+			RiskLevel:   "low",
+			Parameters: []MCPParameter{
+				{Name: "node_uri", Type: "string", Required: true, Description: "故障或变更根源节点的 URI（如 device:NJ-SCT-R01）", Example: "device:NJ-SCT-R01"},
+				{Name: "depth", Type: "integer", Required: false, Description: "拓扑扩散深度（1~5，默认 3）", Example: "3"},
+				{Name: "snapshot", Type: "string", Required: false, Description: "快照名称，留空表示实时 default 库", Example: "default"},
+			},
+			ExampleUsage: `{"node_uri": "device:NJ-SCT-R01", "depth": 3}`,
 		},
 		{
 			Name:        "query_snapshot",
@@ -124,6 +138,21 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 				{Name: "connector_name", Type: "string", Required: true, Description: "目标 Connector 适配器名称", Example: "controller_prod"},
 			},
 			ExampleUsage: `{"connector_name": "controller_prod"}`,
+		},
+		{
+			Name:        "run_huawei_readonly_cli",
+			DisplayName: "华为设备受控只读 CLI 诊断",
+			Description: "经 AI 专属只读 SSH 连接池、单设备 1+8 有界串行队列、15s 缓存与白名单硬拦截执行华为 VRPv8 只读诊断命令，并记录全量 PG17 审计",
+			Category:    "受控终端诊断",
+			Type:        "read_only",
+			RiskLevel:   "low",
+			Parameters: []MCPParameter{
+				{Name: "device_uid", Type: "string", Required: true, Description: "目标设备 UID 或 serial_number（自动剥离 device: 前缀）", Example: "NJ-SCT-R01"},
+				{Name: "command", Type: "string", Required: true, Description: "白名单允许的华为 VRPv8 只读命令（display/安全 ping/tracert）", Example: "display optical-module brief"},
+				{Name: "trace_id", Type: "string", Required: false, Description: "链路追踪 ID，用于关联审计日志", Example: "inc-20261215-001"},
+				{Name: "caller_id", Type: "string", Required: false, Description: "调用方 Agent 标识", Example: "p4_rca_agent"},
+			},
+			ExampleUsage: `{"device_uid": "NJ-SCT-R01", "command": "display bfd session all", "trace_id": "trace-001"}`,
 		},
 		{
 			Name:        "sync_data",
@@ -188,7 +217,7 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 		TotalTools:    len(tools),
 		ReadOnlyCount: readOnlyCount,
 		WriteCount:    writeCount,
-		Protocol:      "stdio JSON-RPC (Model Context Protocol)",
+		Protocol:      "Streamable HTTP / JSON-RPC 2.0",
 		Tools:         tools,
 		ClientConfigs: clientConfigs,
 	}

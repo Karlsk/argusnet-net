@@ -10,6 +10,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"gitlab.com/pml/network-digital-twin/internal/bastion"
 	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
@@ -45,6 +46,11 @@ type deviceService interface {
 	QueryDeviceInfo(ctx context.Context, req service.DeviceInfoRequest) (any, error)
 }
 
+// bastionGateway 封装受控只读 SSH 执行网关，由 *bastion.Gateway 隐式满足。
+type bastionGateway interface {
+	ExecReadonlyCLI(ctx context.Context, req bastion.ExecRequest) (*bastion.ExecResponse, error)
+}
+
 // ---------------------------------------------------------------------------
 // toolHandlers — 持有依赖，每个方法对应一个 MCP 工具 handler
 // ---------------------------------------------------------------------------
@@ -55,6 +61,7 @@ type toolHandlers struct {
 	snapshotSvc snapshotService
 	syncSvc     syncService
 	deviceSvc   deviceService
+	bastionGW   bastionGateway
 }
 
 // ---------------------------------------------------------------------------
@@ -411,4 +418,45 @@ func (h *toolHandlers) handleRestoreSnapshot(
 	msg := fmt.Sprintf("snapshot %q restored to default DB", in.SnapshotName)
 	slog.Info("restore_snapshot completed", "snapshot", in.SnapshotName)
 	return nil, RestoreSnapshotOutput{Message: msg}, nil
+}
+
+// ---------------------------------------------------------------------------
+// run_huawei_readonly_cli — 只读，受控华为 VRPv8 CLI 诊断执行
+// ---------------------------------------------------------------------------
+
+// RunHuaweiReadonlyCLIInput 定义 run_huawei_readonly_cli 工具的输入参数。
+type RunHuaweiReadonlyCLIInput struct {
+	DeviceUID string `json:"device_uid" jsonschema:"目标设备 UID 或 serial_number（自动剥离 device: 前缀，如 NJ-SCT-R01）"`
+	Command   string `json:"command" jsonschema:"华为 VRPv8 白名单只读命令（如 display optical-module brief、display bfd session all、ping -c 3 10.0.0.1）"`
+	TraceID   string `json:"trace_id,omitempty" jsonschema:"可选链路追踪 ID，用于关联审计日志"`
+	CallerID  string `json:"caller_id,omitempty" jsonschema:"可选调用 Agent 标识，默认 mcp_agent"`
+}
+
+// handleRunHuaweiReadonlyCLI 通过 Bastion 网关安全执行华为只读诊断命令。
+func (h *toolHandlers) handleRunHuaweiReadonlyCLI(
+	ctx context.Context, _ *mcpsdk.CallToolRequest, in RunHuaweiReadonlyCLIInput,
+) (*mcpsdk.CallToolResult, *bastion.ExecResponse, error) {
+	if in.DeviceUID == "" {
+		return nil, nil, fmt.Errorf("missing required parameter: device_uid")
+	}
+	if in.Command == "" {
+		return nil, nil, fmt.Errorf("missing required parameter: command")
+	}
+	callerID := in.CallerID
+	if callerID == "" {
+		callerID = "mcp_agent"
+	}
+
+	res, err := h.bastionGW.ExecReadonlyCLI(ctx, bastion.ExecRequest{
+		DeviceUID: in.DeviceUID,
+		Command:   in.Command,
+		TraceID:   in.TraceID,
+		CallerID:  callerID,
+		ActorType: "AI_AGENT",
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("run huawei readonly cli: %w", err)
+	}
+	slog.Info("run_huawei_readonly_cli completed", "device_uid", res.DeviceUID, "cached", res.Cached, "audit_id", res.AuditID)
+	return nil, res, nil
 }

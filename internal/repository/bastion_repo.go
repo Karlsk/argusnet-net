@@ -26,6 +26,8 @@ var (
 	ErrBastionCredentialDuplicate = errors.New("repository: ssh credential name already exists")
 	// ErrDeviceExtAttrNotFound 表示指定设备的扩展属性记录不存在。
 	ErrDeviceExtAttrNotFound = errors.New("repository: device ext attr not found")
+	// ErrBastionAuditNotFound 表示指定的 SSH 审计记录不存在。
+	ErrBastionAuditNotFound = errors.New("repository: ssh exec audit not found")
 )
 
 // SSHCredential 表示受控 SSH 网关使用的凭据记录。
@@ -67,6 +69,10 @@ type BastionRepository interface {
 	UpsertDeviceExtAttr(ctx context.Context, attr *DeviceExtAttr) error
 	GetDeviceExtAttr(ctx context.Context, deviceUID string) (*DeviceExtAttr, error)
 	BatchGetDeviceExtAttrs(ctx context.Context, deviceUIDs []string) (map[string]*DeviceExtAttr, error)
+	CreateAudit(ctx context.Context, audit *SSHExecAudit) (int64, error)
+	UpdateAudit(ctx context.Context, id int64, status string, costMs int, cmdText, castPath string) error
+	GetAuditByID(ctx context.Context, id int64) (*SSHExecAudit, error)
+	ListAudits(ctx context.Context, filter BastionAuditFilter) ([]SSHExecAudit, int, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -326,18 +332,22 @@ func (r *pgBastionRepo) BatchGetDeviceExtAttrs(ctx context.Context, deviceUIDs [
 // ---------------------------------------------------------------------------
 
 type memBastionRepo struct {
-	mu       sync.RWMutex
-	nextID   int64
-	creds    map[int64]*SSHCredential
-	extAttrs map[string]*DeviceExtAttr
+	mu          sync.RWMutex
+	nextID      int64
+	nextAuditID int64
+	creds       map[int64]*SSHCredential
+	extAttrs    map[string]*DeviceExtAttr
+	audits      map[int64]*SSHExecAudit
 }
 
 // NewMemBastionRepository 创建并发安全的内存版 BastionRepository。
 func NewMemBastionRepository() BastionRepository {
 	return &memBastionRepo{
-		nextID:   1,
-		creds:    make(map[int64]*SSHCredential),
-		extAttrs: make(map[string]*DeviceExtAttr),
+		nextID:      1,
+		nextAuditID: 1,
+		creds:       make(map[int64]*SSHCredential),
+		extAttrs:    make(map[string]*DeviceExtAttr),
+		audits:      make(map[int64]*SSHExecAudit),
 	}
 }
 

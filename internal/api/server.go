@@ -18,6 +18,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/api/handlers"
 	"gitlab.com/pml/network-digital-twin/internal/api/middleware"
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/bastion"
 	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
@@ -91,8 +92,9 @@ type HandlerDeps struct {
 	SnapMgr   *snapshot.SnapshotManager
 	GraphLock *snapshot.GraphLock
 	// Bastion 凭据与设备人工扩展属性依赖
-	BastionRepo   repository.BastionRepository
-	BastionConfig config.BastionConfig
+	BastionRepo    repository.BastionRepository
+	BastionConfig  config.BastionConfig
+	BastionGateway *bastion.Gateway
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -210,6 +212,13 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.DELETE("/bastion/credentials/:id", devExtH.DeleteCredential)
 		s.router.GET("/devices/:uid/ext", devExtH.GetDeviceExt)
 		s.router.PUT("/devices/:uid/ext", devExtH.UpsertDeviceExt)
+	}
+
+	// Bastion 受控只读执行与审计查询 (v5 spec_02)
+	if deps.BastionGateway != nil || deps.BastionRepo != nil {
+		bastionH := handlers.NewBastionHandler(deps.BastionGateway, deps.BastionRepo)
+		s.router.POST("/exec/readonly-cli", bastionH.ExecReadonlyCLI)
+		s.router.GET("/bastion/audits", bastionH.ListAudits)
 	}
 
 	// Sync

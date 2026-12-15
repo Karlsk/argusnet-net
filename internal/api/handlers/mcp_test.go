@@ -36,9 +36,17 @@ func TestGetMCPTools(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, response.CodeSuccess, response.ErrorCode(resp.Code))
-	assert.Equal(t, 7, resp.Data.TotalTools)
-	assert.Equal(t, 5, resp.Data.ReadOnlyCount)
+	assert.Equal(t, 9, resp.Data.TotalTools)
+	assert.Equal(t, 7, resp.Data.ReadOnlyCount)
 	assert.Equal(t, 2, resp.Data.WriteCount)
-	assert.Len(t, resp.Data.Tools, 7)
+	assert.Equal(t, "Streamable HTTP / JSON-RPC 2.0", resp.Data.Protocol)
+	assert.Len(t, resp.Data.Tools, 9)
 	assert.NotEmpty(t, resp.Data.ClientConfigs)
+
+	names := make(map[string]bool, len(resp.Data.Tools))
+	for _, tool := range resp.Data.Tools {
+		names[tool.Name] = true
+	}
+	assert.True(t, names["evaluate_blast_radius"], "missing evaluate_blast_radius in MCP tool catalog")
+	assert.True(t, names["run_huawei_readonly_cli"], "missing run_huawei_readonly_cli in MCP tool catalog")
 }
