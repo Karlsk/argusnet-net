@@ -22,6 +22,7 @@ import {
   FundProjectionScreenOutlined,
   LoadingOutlined,
   ReloadOutlined,
+  CodeOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -100,6 +101,11 @@ const menuItems = [
     key: '/sync',
     icon: <SyncOutlined />,
     label: '同步控制',
+  },
+  {
+    key: '/bastion',
+    icon: <CodeOutlined />,
+    label: '堡垒机审计',
   },
   {
     key: '/users',

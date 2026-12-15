@@ -478,6 +478,31 @@ func main() {
 	)
 	defer func() { _ = bastionGW.Close() }()
 
+	// 10.4.5 初始化人类 WebSSH 一次性票据存储与后台 .cast 过期清理任务（与 AI 池 100% 物理隔离）
+	webSSHTickets := bastion.NewTicketStore(bastion.DefaultTicketTTL)
+	defer webSSHTickets.Close()
+	go func() {
+		if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
+			slog.Warn("bastion cast initial cleanup failed", "error", err)
+		} else if removed > 0 {
+			slog.Info("bastion cast initial cleanup completed", "removed", removed)
+		}
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
+					slog.Warn("bastion cast scheduled cleanup failed", "error", err)
+				} else if removed > 0 {
+					slog.Info("bastion cast scheduled cleanup completed", "removed", removed)
+				}
+			}
+		}
+	}()
+
 	// 11. 构建 MCP Server 并注册工具（通过 MCPOption 条件注入 BastionGateway）
 	mcpServer := intmcp.NewNetworkTwinServer(
 		analysisSvc, snapshotSvc, syncSvc, deviceSvc,
@@ -569,6 +594,8 @@ func main() {
 		BastionRepo:        bastionRepo,
 		BastionConfig:      cfg.Bastion,
 		BastionGateway:     bastionGW,
+		WebSSHTicketStore:  webSSHTickets,
+		WebSSHDialer:       bastion.NewDefaultInteractiveDialer(),
 	})
 
 	// 12.1 MCP 路由嵌入 Gin（同时挂载 /mcp 与 /mcp/*path 避免 POST /mcp 307 重定向丢失 Body，强制鉴权）

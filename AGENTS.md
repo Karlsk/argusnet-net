@@ -58,7 +58,7 @@
 | 12 | 业务编排层 | `internal/service/` | `SyncService`/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
 | 13 | MCP Server | `internal/mcp/` | 8+ 个 MCP 工具注册（`NewNetworkTwinServer(..., opts ...MCPOption)`）与执行层，与 `internal/api/handlers/mcp.go` 元数据双端同步 |
 | 14 | Gin HTTP API | `internal/api/` | 路由注册、中间件链、`response` 统一信封与 6 位 `HHHMMX` 错误码、Batfish 导出与 SPA 路由兜底 |
-| 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化；`webfs` 内嵌 `all:dist` |
+| 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化（含 `/bastion` 堡垒机凭据/审计与 `asciinema-player` 录像回放页、可复用 `<WebSSHTerminalDrawer />` 终端抽屉及拓扑详情“打开终端”入口）；`webfs` 内嵌 `all:dist` |
 | 16 | 可观测与配置 | `internal/observability/`, `internal/config/` | 彩色 slog、Prometheus 指标、OTel Tracing、Viper 配置加载与 env 覆盖 |
 | 17 | 受控 SSH 网关（v5） | `internal/bastion/` | 设备扩展属性、AES-256-GCM SSH 凭据、AI 专属只读 SSH 池（`1+8` 串行队列/白名单/脏 Shell 销毁）、独立直连 WebSSH + 一次性 Ticket + `.cast` 录像审计 |
 
@@ -198,10 +198,10 @@ DataSource (Webhook/Kafka) → publisher.Publish(event) → [EventBus: Channel /
 
 ### 安全、脱敏与鉴权红线
 
-1. **认证与路由白名单**（`internal/api/middleware/auth.go`）：`/api/v1/*` 与（v5 起）`/mcp/*path` 均受 `middleware.Auth` 保护（支持 JWT 与静态 API Key）；仅显式白名单路径（`/health`、`/metrics`、`/swagger/*`、`/api/v1/auth/{config,login-url,login,callback,dev-login}`）及 WebSSH 一次性 30s Ticket 升级路径放行。
+1. **认证与路由白名单**（`internal/api/middleware/auth.go`）：`/api/v1/*` 与（v5 起）`/mcp/*path` 均受 `middleware.Auth` 保护（支持 JWT 与静态 API Key）；仅显式白名单路径（`/health`、`/metrics`、`/swagger/*`、`/api/v1/auth/{config,login-url,login,callback,dev-login}`）及 `GET /api/v1/webssh/*` WS 升级路径放行（交由 `WebSSHHandler` 原子核销 30s 一次性 Ticket，而 `POST /api/v1/webssh/tickets` 仍严格走 JWT / API Key 鉴权）。
 2. **凭据加密与强制脱敏**：SSH 密码/私钥等凭据使用 AES-256-GCM 密文落盘；Go 响应结构体密文字段标注 `json:"-"`，仅返回 `has_secret: bool`；**任何 API 与日志严禁打印明文密码、私钥、Token 或连接串密码**。
-3. **AI SSH 池与 WebSSH 物理隔离**：AI 只读执行走专属连接池（单设备 `1+8` 有界串行队列、15s 缓存、`singleflight.DoChan` 独立取消隔离、10s/15s 两段超时、180s 空闲回收、华为 VRPv8 白名单/大表/发包硬拦截、超时或异常提示符脏 Shell 立即 `Close()` 销毁，失败返回 `500061` 前设置 `skip_global_cb=true` 且熔断器 `ReleaseHalfOpen` 防永久 503 死锁）；人类 WebSSH 按需独立直连，绝不借用 AI 池、绝不占 AI 队列。
-4. **参数化查询与路径防穿越**：SQL 统一 `$1, $2` 占位符，Cypher 统一 `$param` 绑定；文件下载（如 `.cast`）必须做路径穿越校验。
+3. **AI SSH 池与 WebSSH 物理隔离**：AI 只读执行走专属连接池（单设备 `1+8` 有界串行队列、15s 缓存、`singleflight.DoChan` 独立取消隔离、10s/15s 两段超时、180s 空闲回收、华为 VRPv8 白名单/大表/发包硬拦截、超时或异常提示符脏 Shell 立即 `Close()` 销毁，失败返回 `500061` 前设置 `skip_global_cb=true` 且熔断器 `ReleaseHalfOpen` 防永久 503 死锁）；人类 WebSSH（`internal/bastion/webssh_dialer.go` + `internal/api/handlers/webssh.go`）先经 `POST /api/v1/webssh/tickets` 换取 30s 一次性防重放票据，再按需独立直连新建 `*ssh.Client` + PTY（单设备并发上限 3、`15min` 空闲自动断连、密码提示行屏蔽、Asciinema v2 `.cast` 按日落盘且单文件 50MB 止写 + 90 天清理），**绝不借用 AI 池、绝不占 AI 队列**，会话断开立即 `Close()` 释放 VTY。
+4. **参数化查询与路径防穿越**：SQL 统一 `$1, $2` 占位符，Cypher 统一 `$param` 绑定；文件下载（如 `GET /api/v1/bastion/audits/:id/cast`）必须做路径穿越与符号链接越界校验（越界返回 `403063`），前端通过 `fetch` 携带 `Authorization` Header 构造 Blob URL 传入 `asciinema-player` 并在卸载时 `URL.revokeObjectURL`。
 
 ### HTTP API 可靠性
 
