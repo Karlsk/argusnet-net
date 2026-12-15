@@ -84,7 +84,7 @@ flowchart LR
 | `[x]` | W2-3 | 04 | `V1-1D` | — | [P2_spec_04_webssh_terminal_and_cast_audit.md](./v1/P2_spec_04_webssh_terminal_and_cast_audit.md) | 1.5 人天 | `spec_02`（可优先于 `03`/`04b` 实施，最快打通浏览器 WebSSH/凭据/审计页） |
 | `[ ]` | W2-4 | 03 | `V1-1C` | — | [P2_spec_03_huawei_vrpv8_cli_json_parser.md](./v1/P2_spec_03_huawei_vrpv8_cli_json_parser.md) | 1.0 人天 | `spec_02` |
 | `[ ]` | W2-5 | 04b | `V1-1E` | — | [P2_spec_04b_fullsync_device_credential_sync.md](./v1/P2_spec_04b_fullsync_device_credential_sync.md) | 0.5 人天 | `spec_01`（复用 `000022` 表与 `pkg/crypto`，0 新迁移） |
-| `[ ]` | W2-6 | 04c | `V1-1F` | — | [P2_spec_04c_webssh_cmd_parser_and_cast_storage.md](./v1/P2_spec_04c_webssh_cmd_parser_and_cast_storage.md) | 0.5 人天 | `spec_04`（PTY 回显命令提取 + `.cast.gz` 压缩 + 磁盘配额，0 新迁移） |
+| `[x]` | W2-6 | 04c | `V1-1F` | — | [P2_spec_04c_webssh_cmd_parser_and_cast_storage.md](./v1/P2_spec_04c_webssh_cmd_parser_and_cast_storage.md) | 0.5 人天 | `spec_04`（PTY 回显命令提取 + `.cast.gz` 压缩 + 磁盘配额，0 新迁移） |
 | `[ ]` | W4-1 | 08 | `V1-3A` | `000025` | [P2_spec_08_alert_flapping_and_maintenance_window.md](./v1/P2_spec_08_alert_flapping_and_maintenance_window.md) | 1.5 人天 | `spec_07`, `spec_16`（按迁移号承接 `000024`） |
 | `[ ]` | W4-2 | 09 | `V1-3B` | — | [P2_spec_09_incident_handler_interface_and_p4_webhook.md](./v1/P2_spec_09_incident_handler_interface_and_p4_webhook.md) | 1.0 人天 | `spec_05`, `spec_08` |
 | `[ ]` | W4-3 | 10 | `V1-4A` | `000026` | [P2_spec_10_vpn_ac_and_biz_service_ontology.md](./v1/P2_spec_10_vpn_ac_and_biz_service_ontology.md) | 1.5 人天 | `spec_07`, `spec_08`（按迁移号承接 `000025`） |

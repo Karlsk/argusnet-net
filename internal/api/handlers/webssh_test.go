@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -531,7 +532,7 @@ func TestWebSSH_IdleTimeoutClosesSessionAndUpdatesAudit(t *testing.T) {
 }
 
 func TestCmdSummaryTracker_StripsANSIEscapeAndMasksPasswords(t *testing.T) {
-	tr := newCmdSummaryTracker()
+	tr := bastion.NewPTYCommandExtractor(maxCommandSummaryBytes)
 	// 方向键 CSI (\x1b[A)、带参数 CSI (\x1b[1;5C)、SS3 (\x1bOH) 跨帧拆分不应污染命令摘要
 	tr.ObserveInput("display ")
 	tr.ObserveInput("\x1b")
@@ -545,6 +546,182 @@ func TestCmdSummaryTracker_StripsANSIEscapeAndMasksPasswords(t *testing.T) {
 	tr.ObserveInput("quit\r")
 
 	require.Equal(t, "display version\ndisplay clock\nquit", tr.Summary())
+}
+
+func TestWebSSH_GzipCastAndHuaweiTabCommandExtractionEndToEnd(t *testing.T) {
+	repo, locator, cfg := setupWebSSHTestFixture(t)
+	cfg.CastCompressGzip = true
+	cfg.CastMaxTotalMB = 10
+	tickets := bastion.NewTicketStore(30 * time.Second)
+	defer tickets.Close()
+
+	var step atomic.Int32
+	dialer := &fakeInteractiveDialer{
+		dialFn: func(_ context.Context, _ bastion.DialTarget, _, _ int) (bastion.InteractiveShell, error) {
+			return newFakeInteractiveShell("<NJ-PE-01>", func(p []byte, out io.Writer) {
+				s := string(p)
+				switch {
+				case s == "dis\t":
+					_, _ = out.Write([]byte("dis\t\r\n<NJ-PE-01>display current-configuration "))
+				case s == "\r" && step.Load() == 0:
+					step.Store(1)
+					_, _ = out.Write([]byte("\r\nsysname NJ-PE-01\r\n  ---- More ----"))
+				case s == "q" && step.Load() == 1:
+					step.Store(2)
+					_, _ = out.Write([]byte("\x1b[42D                                          \x1b[42D\r\n<NJ-PE-01>"))
+				case s == "ipb\t":
+					_, _ = out.Write([]byte("ipb\t\r\n<NJ-PE-01>display ip interface brief "))
+				case s == "\r" && step.Load() == 2:
+					step.Store(3)
+					_, _ = out.Write([]byte("\r\nGE0/0/1 up up\r\n<NJ-PE-01>"))
+				}
+			}), nil
+		},
+	}
+
+	h := NewWebSSHHandler(repo, locator, tickets, cfg, dialer)
+	srv := httptest.NewServer(newWebSSHTestRouter(h, &auth.CustomClaims{Username: "netops"}))
+	defer srv.Close()
+
+	tk := tickets.Issue(&auth.CustomClaims{Username: "netops"}, "NJ-PE-01")
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/webssh/NJ-PE-01?ticket=" + tk
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+
+	readNext := func(substr string) {
+		t.Helper()
+		_, msg, rErr := conn.ReadMessage()
+		require.NoError(t, rErr)
+		assert.Contains(t, string(msg), substr)
+	}
+
+	readNext("<NJ-PE-01>")
+
+	// 1. Tab 补全并回车
+	require.NoError(t, conn.WriteJSON(map[string]any{"type": "input", "data": "dis\t"}))
+	readNext("display current-configuration")
+	require.NoError(t, conn.WriteJSON(map[string]any{"type": "input", "data": "\r"}))
+	readNext("---- More ----")
+
+	// 2. 翻页按 q 退出并执行下一条 Tab 补全命令
+	require.NoError(t, conn.WriteJSON(map[string]any{"type": "input", "data": "q"}))
+	readNext("<NJ-PE-01>")
+	require.NoError(t, conn.WriteJSON(map[string]any{"type": "input", "data": "ipb\t"}))
+	readNext("display ip interface brief")
+	require.NoError(t, conn.WriteJSON(map[string]any{"type": "input", "data": "\r"}))
+	readNext("GE0/0/1 up up")
+
+	require.NoError(t, conn.Close())
+
+	// 核验终态审计记录：精确完整命令 + .cast.gz 后缀
+	var audit repository.SSHExecAudit
+	require.Eventually(t, func() bool {
+		items, _, listErr := repo.ListAudits(context.Background(), repository.BastionAuditFilter{
+			DeviceUID: "NJ-PE-01",
+			ActorType: "HUMAN_WEBSSH",
+		})
+		if listErr != nil || len(items) == 0 || items[0].ExecStatus != "SUCCESS" {
+			return false
+		}
+		audit = items[0]
+		return true
+	}, 2*time.Second, 20*time.Millisecond)
+
+	assert.Equal(t, "display current-configuration\ndisplay ip interface brief", audit.CommandText)
+	assert.True(t, strings.HasSuffix(audit.CastFilePath, ".cast.gz"), "expected .cast.gz path, got %q", audit.CastFilePath)
+
+	// 透明下载解压验证：HTTP 200 text/plain 标准 Asciinema v2 纯文本
+	castResp, err := http.Get(srv.URL + "/api/v1/bastion/audits/" + itoa64(audit.ID) + "/cast")
+	require.NoError(t, err)
+	defer func() { _ = castResp.Body.Close() }()
+	assert.Equal(t, http.StatusOK, castResp.StatusCode)
+	assert.Contains(t, castResp.Header.Get("Content-Type"), "text/plain")
+
+	castBody, err := io.ReadAll(castResp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(castBody), `"version":2`)
+	assert.Contains(t, string(castBody), "display current-configuration")
+	assert.Contains(t, string(castBody), "GE0/0/1 up up")
+}
+
+func TestWebSSH_DownloadCast_LegacyPlainGzipAndCorrupt(t *testing.T) {
+	repo, locator, cfg := setupWebSSHTestFixture(t)
+	tickets := bastion.NewTicketStore(30 * time.Second)
+	defer tickets.Close()
+
+	sampleCast := "{\"version\":2,\"width\":120,\"height\":36,\"timestamp\":1710000000}\n[0.1,\"o\",\"<hw-64>\"]\n"
+	dir := filepath.Join(cfg.CastDir, "2026", "12", "15")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+
+	// 1. 存量明文 .cast
+	plainRel := "2026/12/15/legacy.cast"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "legacy.cast"), []byte(sampleCast), 0o600))
+	plainID, err := repo.CreateAudit(context.Background(), &repository.SSHExecAudit{
+		ActorType:    "HUMAN_WEBSSH",
+		ActorID:      "alice",
+		DeviceUID:    "NJ-PE-01",
+		ExecStatus:   "SUCCESS",
+		CastFilePath: plainRel,
+	})
+	require.NoError(t, err)
+
+	// 2. 合法 .cast.gz
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, err = gzw.Write([]byte(sampleCast))
+	require.NoError(t, err)
+	require.NoError(t, gzw.Close())
+	gzRel := "2026/12/15/compressed.cast.gz"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "compressed.cast.gz"), gzBuf.Bytes(), 0o600))
+	gzID, err := repo.CreateAudit(context.Background(), &repository.SSHExecAudit{
+		ActorType:    "HUMAN_WEBSSH",
+		ActorID:      "alice",
+		DeviceUID:    "NJ-PE-01",
+		ExecStatus:   "SUCCESS",
+		CastFilePath: gzRel,
+	})
+	require.NoError(t, err)
+
+	// 3. 损坏 .cast.gz
+	corruptRel := "2026/12/15/corrupt.cast.gz"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "corrupt.cast.gz"), []byte("not-a-valid-gzip-stream"), 0o600))
+	corruptID, err := repo.CreateAudit(context.Background(), &repository.SSHExecAudit{
+		ActorType:    "HUMAN_WEBSSH",
+		ActorID:      "alice",
+		DeviceUID:    "NJ-PE-01",
+		ExecStatus:   "SUCCESS",
+		CastFilePath: corruptRel,
+	})
+	require.NoError(t, err)
+
+	h := NewWebSSHHandler(repo, locator, tickets, cfg, nil)
+	router := newWebSSHTestRouter(h, &auth.CustomClaims{Username: "alice"})
+
+	// 存量 .cast 透传
+	wPlain := httptest.NewRecorder()
+	router.ServeHTTP(wPlain, httptest.NewRequest(http.MethodGet, "/api/v1/bastion/audits/"+itoa64(plainID)+"/cast", nil))
+	assert.Equal(t, http.StatusOK, wPlain.Code)
+	assert.Contains(t, wPlain.Header().Get("Content-Type"), "text/plain")
+	assert.Equal(t, sampleCast, wPlain.Body.String())
+
+	// .cast.gz 透明解压
+	wGz := httptest.NewRecorder()
+	router.ServeHTTP(wGz, httptest.NewRequest(http.MethodGet, "/api/v1/bastion/audits/"+itoa64(gzID)+"/cast", nil))
+	assert.Equal(t, http.StatusOK, wGz.Code)
+	assert.Contains(t, wGz.Header().Get("Content-Type"), "text/plain")
+	assert.Equal(t, sampleCast, wGz.Body.String())
+
+	// 损坏 .cast.gz 返回 500 + 500001 且不泄露宿主机绝对路径
+	wBad := httptest.NewRecorder()
+	router.ServeHTTP(wBad, httptest.NewRequest(http.MethodGet, "/api/v1/bastion/audits/"+itoa64(corruptID)+"/cast", nil))
+	assert.Equal(t, http.StatusInternalServerError, wBad.Code)
+	var errResp response.Response
+	require.NoError(t, json.Unmarshal(wBad.Body.Bytes(), &errResp))
+	assert.Equal(t, response.CodeInternalError, errResp.Code)
+	assert.NotContains(t, errResp.Message, cfg.CastDir, "error message must never leak host absolute path")
 }
 
 func itoa64(v int64) string {

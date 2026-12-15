@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -45,19 +48,22 @@ var (
 // WebSSHHandler 提供 WebSSH 一次性票据签发、独立直连双工终端代理与 .cast 录像流式下载。
 // 物理架构铁律：与 AI 专属连接池 100% 隔离，每个 WebSSH 会话按需直连新建独立 *ssh.Client。
 type WebSSHHandler struct {
-	repo         repository.BastionRepository
-	locator      bastion.DeviceLocator
-	tickets      *bastion.TicketStore
-	dialer       bastion.InteractiveDialer
-	aesKey       []byte
-	castDir      string
-	maxPerDevice int
-	idleTimeout  time.Duration
-	maxCastBytes int64
-	upgrader     websocket.Upgrader
+	repo              repository.BastionRepository
+	locator           bastion.DeviceLocator
+	tickets           *bastion.TicketStore
+	dialer            bastion.InteractiveDialer
+	aesKey            []byte
+	castDir           string
+	castCompressGzip  bool
+	castMaxTotalBytes int64
+	maxPerDevice      int
+	idleTimeout       time.Duration
+	maxCastBytes      int64
+	upgrader          websocket.Upgrader
 
 	activeMu       sync.Mutex
 	activeByDevice map[string]int
+	quotaChecking  atomic.Bool
 }
 
 // NewWebSSHHandler 创建 WebSSHHandler 实例。
@@ -79,17 +85,23 @@ func NewWebSSHHandler(
 	if maxPerDevice <= 0 {
 		maxPerDevice = defaultWebSSHMaxPerDevice
 	}
+	var maxTotalBytes int64
+	if cfg.CastMaxTotalMB > 0 {
+		maxTotalBytes = int64(cfg.CastMaxTotalMB) * 1024 * 1024
+	}
 
 	return &WebSSHHandler{
-		repo:         repo,
-		locator:      locator,
-		tickets:      tickets,
-		dialer:       dialer,
-		aesKey:       []byte(cfg.AESKey),
-		castDir:      castDir,
-		maxPerDevice: maxPerDevice,
-		idleTimeout:  defaultWebSSHIdleTimeout,
-		maxCastBytes: bastion.DefaultCastMaxBytes,
+		repo:              repo,
+		locator:           locator,
+		tickets:           tickets,
+		dialer:            dialer,
+		aesKey:            []byte(cfg.AESKey),
+		castDir:           castDir,
+		castCompressGzip:  cfg.CastCompressGzip,
+		castMaxTotalBytes: maxTotalBytes,
+		maxPerDevice:      maxPerDevice,
+		idleTimeout:       defaultWebSSHIdleTimeout,
+		maxCastBytes:      bastion.DefaultCastMaxBytes,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -229,6 +241,7 @@ func (h *WebSSHHandler) ServeWebSSH(c *gin.Context) {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "init cast recorder failed: "+err.Error())
 		return
 	}
+	recorder.EnableGzipOnClose(h.castCompressGzip)
 	defer func() { _ = recorder.Close() }()
 
 	actorID := "system"
@@ -254,6 +267,7 @@ func (h *WebSSHHandler) ServeWebSSH(c *gin.Context) {
 
 	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
+		_ = recorder.Close()
 		if auditID > 0 {
 			h.finalizeAudit(c.Request.Context(), auditID, "ERROR", int(time.Since(startTime).Milliseconds()), "", recorder.RelPath())
 		}
@@ -261,16 +275,17 @@ func (h *WebSSHHandler) ServeWebSSH(c *gin.Context) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	tracker := newCmdSummaryTracker()
+	tracker := bastion.NewPTYCommandExtractor(maxCommandSummaryBytes)
 	h.runDuplexBridge(conn, shell, recorder, tracker)
 
-	// 先关闭录像文件确保刷盘，再写入审计终态
+	// 落库顺序红线：必须先 Close() 完成刷盘与 .cast.gz 原子压缩，再读取终态 RelPath() 写入审计表
 	if closeErr := recorder.Close(); closeErr != nil {
 		slog.Warn("webssh: close cast recorder failed", "device_uid", uid, "rel_path", recorder.RelPath(), "error", closeErr)
 	}
 	if auditID > 0 {
 		h.finalizeAudit(c.Request.Context(), auditID, "SUCCESS", int(time.Since(startTime).Milliseconds()), tracker.Summary(), recorder.RelPath())
 	}
+	h.triggerAsyncQuotaCheck()
 }
 
 // DownloadAuditCast 流式下载指定审计记录关联的 Asciinema v2 .cast 录像文件（严格防路径穿越）。
@@ -331,17 +346,37 @@ func (h *WebSSHHandler) DownloadAuditCast(c *gin.Context) {
 	}
 	defer func() { _ = f.Close() }()
 
+	br := bufio.NewReader(f)
+	isGzip := strings.HasSuffix(strings.ToLower(safePath), ".gz")
+	if !isGzip {
+		if magic, peekErr := br.Peek(2); peekErr == nil && len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			isGzip = true
+		}
+	}
+
+	var stream io.Reader = br
+	if isGzip {
+		gzReader, gzErr := gzip.NewReader(br)
+		if gzErr != nil {
+			slog.Warn("webssh: decompress cast file failed", "audit_id", id, "rel_path", audit.CastFilePath, "error", gzErr)
+			response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "failed to decompress cast recording")
+			return
+		}
+		defer func() { _ = gzReader.Close() }()
+		stream = gzReader
+	}
+
 	c.Header("Content-Type", "text/plain; charset=utf-8")
 	c.Header("Cache-Control", "private, no-store")
 	c.Status(http.StatusOK)
-	_, _ = io.Copy(c.Writer, f)
+	_, _ = io.Copy(c.Writer, stream)
 }
 
 func (h *WebSSHHandler) runDuplexBridge(
 	conn *websocket.Conn,
 	shell bastion.InteractiveShell,
 	recorder *bastion.CastRecorder,
-	tracker *cmdSummaryTracker,
+	tracker *bastion.PTYCommandExtractor,
 ) {
 	done := make(chan struct{})
 	closeDone := sync.OnceFunc(func() { close(done) })
@@ -466,6 +501,23 @@ func (h *WebSSHHandler) finalizeAudit(ctx context.Context, auditID int64, status
 	if err := h.repo.UpdateAudit(updateCtx, auditID, status, costMs, cmdText, castPath); err != nil {
 		slog.Warn("webssh: update audit status failed", "audit_id", auditID, "status", status, "error", err)
 	}
+}
+
+func (h *WebSSHHandler) triggerAsyncQuotaCheck() {
+	if h.castMaxTotalBytes <= 0 || h.castDir == "" {
+		return
+	}
+	if !h.quotaChecking.CompareAndSwap(false, true) {
+		return
+	}
+	castDir := h.castDir
+	maxBytes := h.castMaxTotalBytes
+	go func() {
+		defer h.quotaChecking.Store(false)
+		if _, _, err := bastion.EnforceCastDiskQuota(castDir, maxBytes); err != nil {
+			slog.Warn("webssh: async cast disk quota check failed", "error", err)
+		}
+	}()
 }
 
 func (h *WebSSHHandler) acquireDeviceSlot(deviceUID string) bool {
@@ -607,89 +659,4 @@ func buildSessionID(deviceUID string) string {
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
 	return fmt.Sprintf("%s-%d-%s", prefix, time.Now().UnixMilli(), hex.EncodeToString(suffix[:]))
-}
-
-// cmdSummaryTracker 提取人类敲入的命令摘要，并在检测到密码提示（password:/passphrase:）时自动屏蔽敏感输入，
-// 同时剥离终端方向键/功能键产生的 ANSI ESC/CSI/SS3 转义序列。
-type cmdSummaryTracker struct {
-	mu           sync.Mutex
-	curLine      []rune
-	lines        []string
-	totalBytes   int
-	maskNextLine bool
-	escState     int // 0=normal, 1=ESC, 2=CSI(\x1b[...), 3=SS3(\x1bO.)
-}
-
-func newCmdSummaryTracker() *cmdSummaryTracker {
-	return &cmdSummaryTracker{}
-}
-
-func (t *cmdSummaryTracker) ObserveOutput(chunk string) {
-	lower := strings.ToLower(chunk)
-	if strings.Contains(lower, "password:") || strings.Contains(lower, "passphrase:") {
-		t.mu.Lock()
-		t.maskNextLine = true
-		t.curLine = t.curLine[:0]
-		t.mu.Unlock()
-	}
-}
-
-func (t *cmdSummaryTracker) ObserveInput(data string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	for _, r := range data {
-		if t.escState != 0 {
-			switch t.escState {
-			case 1: // 刚收到 ESC (\x1b)
-				switch r {
-				case '[':
-					t.escState = 2
-				case 'O':
-					t.escState = 3
-				default:
-					t.escState = 0
-				}
-			case 2: // CSI 序列: 参数/中间字节 0x20-0x3f，终结字节 0x40-0x7e
-				if (r >= 0x40 && r <= 0x7e) || r < 0x20 {
-					t.escState = 0
-				}
-			case 3: // SS3 序列: 消耗单个终结字符
-				t.escState = 0
-			}
-			continue
-		}
-
-		switch r {
-		case 0x1b:
-			t.escState = 1
-		case 0x03, 0x15: // Ctrl+C / Ctrl+U 清空当前未提交输入行
-			t.curLine = t.curLine[:0]
-			t.maskNextLine = false
-		case '\r', '\n':
-			if !t.maskNextLine {
-				line := strings.TrimSpace(string(t.curLine))
-				if line != "" && t.totalBytes+len(line)+1 <= maxCommandSummaryBytes {
-					t.lines = append(t.lines, line)
-					t.totalBytes += len(line) + 1
-				}
-			}
-			t.curLine = t.curLine[:0]
-			t.maskNextLine = false
-		case '\b', 0x7f:
-			if len(t.curLine) > 0 {
-				t.curLine = t.curLine[:len(t.curLine)-1]
-			}
-		default:
-			if r >= 0x20 && len(t.curLine) < 1024 {
-				t.curLine = append(t.curLine, r)
-			}
-		}
-	}
-}
-
-func (t *cmdSummaryTracker) Summary() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return strings.Join(t.lines, "\n")
 }
