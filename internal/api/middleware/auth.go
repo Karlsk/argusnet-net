@@ -23,7 +23,8 @@ func Auth(cfg config.AuthConfig) gin.HandlerFunc {
 
 		path := c.Request.URL.Path
 
-		// 2. 白名单路由放行
+		// 2. 白名单路由放行（含 WebSSH GET 升级路径，交由 Handler 原子核销 30s 一次性 Ticket；
+		// POST /api/v1/webssh/tickets 严禁放行，必须经由 JWT / API Key 鉴权）
 		if path == "/health" ||
 			path == "/metrics" ||
 			strings.HasPrefix(path, "/swagger") ||
@@ -31,7 +32,8 @@ func Auth(cfg config.AuthConfig) gin.HandlerFunc {
 			strings.HasPrefix(path, "/api/v1/auth/login-url") ||
 			strings.HasPrefix(path, "/api/v1/auth/callback") ||
 			strings.HasPrefix(path, "/api/v1/auth/dev-login") ||
-			strings.HasPrefix(path, "/api/v1/auth/login") {
+			strings.HasPrefix(path, "/api/v1/auth/login") ||
+			(c.Request.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/webssh/")) {
 			c.Next()
 			return
 		}

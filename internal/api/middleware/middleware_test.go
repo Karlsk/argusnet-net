@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/observability"
 )
 
@@ -579,4 +580,43 @@ func TestMetricsMiddleware_UnknownPath(t *testing.T) {
 
 	after := getCounterVecValue("ndt_http_requests_total", "GET", "unknown", "404")
 	assert.Equal(t, before+1, after, "unknown path should use 'unknown' label")
+}
+
+// --- Auth 中间件 WebSSH 白名单边界测试 ---
+
+func TestAuth_WebSSHWhitelistStrictlyGETOnly(t *testing.T) {
+	authCfg := config.AuthConfig{
+		Enabled:   true,
+		JWTSecret: "test-jwt-secret-1234567890",
+		APIKeys:   []string{"static-machine-key"},
+	}
+
+	engine := gin.New()
+	v1 := engine.Group("/api/v1")
+	v1.Use(Auth(authCfg))
+	v1.GET("/webssh/:device_uid", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ws_reached": true, "uid": c.Param("device_uid")})
+	})
+	v1.POST("/webssh/tickets", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ticket_issued": true})
+	})
+
+	// 1. GET /api/v1/webssh/:device_uid 无 Authorization Header 必须放行（交由 Handler 核销 Ticket）
+	reqWS := httptest.NewRequest(http.MethodGet, "/api/v1/webssh/NJ-PE-01?ticket=abc", nil)
+	wWS := httptest.NewRecorder()
+	engine.ServeHTTP(wWS, reqWS)
+	assert.Equal(t, http.StatusOK, wWS.Code, "GET /api/v1/webssh/:device_uid must bypass JWT middleware")
+
+	// 2. POST /api/v1/webssh/tickets 无 Token 必须严格拦截 401
+	reqTicketNoAuth := httptest.NewRequest(http.MethodPost, "/api/v1/webssh/tickets", strings.NewReader(`{"device_uid":"NJ-PE-01"}`))
+	wNoAuth := httptest.NewRecorder()
+	engine.ServeHTTP(wNoAuth, reqTicketNoAuth)
+	assert.Equal(t, http.StatusUnauthorized, wNoAuth.Code, "POST /api/v1/webssh/tickets without token must return 401")
+
+	// 3. POST /api/v1/webssh/tickets 携带合法 API Key 应放行
+	reqTicketAuth := httptest.NewRequest(http.MethodPost, "/api/v1/webssh/tickets", strings.NewReader(`{"device_uid":"NJ-PE-01"}`))
+	reqTicketAuth.Header.Set("Authorization", "Bearer static-machine-key")
+	wAuth := httptest.NewRecorder()
+	engine.ServeHTTP(wAuth, reqTicketAuth)
+	assert.Equal(t, http.StatusOK, wAuth.Code, "POST /api/v1/webssh/tickets with valid auth must succeed")
 }

@@ -61,13 +61,17 @@ const (
 
 // Bastion / 手动 CMDB 模块错误码 (MM=06)。
 const (
-	CodeBastionCommandBlocked     ErrorCode = 400061 // 命令命中非白名单/危险关键字/大表无过滤保护
-	CodeBastionCredentialInUse    ErrorCode = 400062 // SSH 凭据已被设备绑定，需 force=true 强制删除
-	CodeBastionPrivilegeDenied    ErrorCode = 403062 // 凭据权限不满足只读约束
-	CodeBastionCredentialNotFound ErrorCode = 404061 // SSH 凭据不存在或设备未绑定凭据
-	CodeBastionDeviceOrIPNotFound ErrorCode = 404062 // 目标设备不存在或未解析到可用管理 IP
-	CodeBastionDeviceBusy         ErrorCode = 429061 // 单设备有界队列已满或排队等待超时
-	CodeBastionSSHFailed          ErrorCode = 500061 // SSH 连接失败或命令执行超时（须设 skip_global_cb）
+	CodeBastionCommandBlocked      ErrorCode = 400061 // 命令命中非白名单/危险关键字/大表无过滤保护
+	CodeBastionCredentialInUse     ErrorCode = 400062 // SSH 凭据已被设备绑定，需 force=true 强制删除
+	CodeBastionTicketInvalid       ErrorCode = 401061 // WebSSH 一次性票据缺失、过期、已消费或与设备不匹配
+	CodeBastionPrivilegeDenied     ErrorCode = 403062 // 凭据权限不满足只读约束
+	CodeBastionCastPathForbidden   ErrorCode = 403063 // .cast 录像文件路径越界穿越防护触发
+	CodeBastionCredentialNotFound  ErrorCode = 404061 // SSH 凭据不存在或设备未绑定凭据
+	CodeBastionDeviceOrIPNotFound  ErrorCode = 404062 // 目标设备不存在或未解析到可用管理 IP
+	CodeBastionCastNotFound        ErrorCode = 404063 // .cast 录像文件不存在或已过期清理
+	CodeBastionDeviceBusy          ErrorCode = 429061 // 单设备有界队列已满或排队等待超时
+	CodeBastionWebSSHLimitExceeded ErrorCode = 429062 // 单设备并发 WebSSH 会话数达到上限
+	CodeBastionSSHFailed           ErrorCode = 500061 // SSH 连接失败或命令执行超时（须设 skip_global_cb）
 )
 
 // Response 统一 JSON 响应结构。

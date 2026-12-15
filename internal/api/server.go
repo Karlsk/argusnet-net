@@ -91,10 +91,12 @@ type HandlerDeps struct {
 	GraphDB   graph.GraphDB
 	SnapMgr   *snapshot.SnapshotManager
 	GraphLock *snapshot.GraphLock
-	// Bastion 凭据与设备人工扩展属性依赖
-	BastionRepo    repository.BastionRepository
-	BastionConfig  config.BastionConfig
-	BastionGateway *bastion.Gateway
+	// Bastion 凭据、设备人工扩展属性、AI 只读执行网关与人类 WebSSH 终端依赖
+	BastionRepo       repository.BastionRepository
+	BastionConfig     config.BastionConfig
+	BastionGateway    *bastion.Gateway
+	WebSSHTicketStore *bastion.TicketStore
+	WebSSHDialer      bastion.InteractiveDialer
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -219,6 +221,20 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		bastionH := handlers.NewBastionHandler(deps.BastionGateway, deps.BastionRepo)
 		s.router.POST("/exec/readonly-cli", bastionH.ExecReadonlyCLI)
 		s.router.GET("/bastion/audits", bastionH.ListAudits)
+	}
+
+	// Bastion WebSSH 独立直连终端、一次性票据与 .cast 录像下载 (v5 spec_04)
+	if deps.BastionRepo != nil && deps.WebSSHTicketStore != nil {
+		webSSHH := handlers.NewWebSSHHandler(
+			deps.BastionRepo,
+			bastion.NewGraphDeviceLocator(deps.GraphDB),
+			deps.WebSSHTicketStore,
+			deps.BastionConfig,
+			deps.WebSSHDialer,
+		)
+		s.router.POST("/webssh/tickets", webSSHH.IssueTicket)
+		s.router.GET("/webssh/:device_uid", webSSHH.ServeWebSSH)
+		s.router.GET("/bastion/audits/:id/cast", webSSHH.DownloadAuditCast)
 	}
 
 	// Sync
