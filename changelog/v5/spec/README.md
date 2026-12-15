@@ -80,7 +80,7 @@ flowchart LR
 | `[x]` | W1-3 | 07 | `V1-2C` | — | [P2_spec_07_migrate_analysis_and_impact_engine.md](./v1/P2_spec_07_migrate_analysis_and_impact_engine.md) | 1.0 人天 | `spec_05`（建议在 `spec_06` 后完成彻底去 Neo4j） |
 | `[x]` | W2-1 | 01 | `V1-1A` | `000022` | [P2_spec_01_device_ext_and_ssh_credentials.md](./v1/P2_spec_01_device_ext_and_ssh_credentials.md) | 1.0 人天 | `spec_07`（共享 `QueryTopologyPaged` 且迁移号承接 `000021`） |
 | `[x]` | W2-2 | 02 | `V1-1B` | `000023` | [P2_spec_02_ssh_pool_whitelist_and_readonly_cli.md](./v1/P2_spec_02_ssh_pool_whitelist_and_readonly_cli.md) | 1.5 人天 | `spec_01`, `spec_05` |
-| `[ ]` | W2-3 | 04 | `V1-1D` | — | [P2_spec_04_webssh_terminal_and_cast_audit.md](./v1/P2_spec_04_webssh_terminal_and_cast_audit.md) | 1.5 人天 | `spec_02`（可优先于 `03`/`04b` 实施，最快打通浏览器 WebSSH/凭据/审计页） |
+| `[x]` | W2-3 | 04 | `V1-1D` | — | [P2_spec_04_webssh_terminal_and_cast_audit.md](./v1/P2_spec_04_webssh_terminal_and_cast_audit.md) | 1.5 人天 | `spec_02`（可优先于 `03`/`04b` 实施，最快打通浏览器 WebSSH/凭据/审计页） |
 | `[ ]` | W2-4 | 03 | `V1-1C` | — | [P2_spec_03_huawei_vrpv8_cli_json_parser.md](./v1/P2_spec_03_huawei_vrpv8_cli_json_parser.md) | 1.0 人天 | `spec_02` |
 | `[ ]` | W2-5 | 04b | `V1-1E` | — | [P2_spec_04b_fullsync_device_credential_sync.md](./v1/P2_spec_04b_fullsync_device_credential_sync.md) | 0.5 人天 | `spec_01`（复用 `000022` 表与 `pkg/crypto`，0 新迁移） |
 | `[ ]` | W4-1 | 08 | `V1-3A` | `000025` | [P2_spec_08_alert_flapping_and_maintenance_window.md](./v1/P2_spec_08_alert_flapping_and_maintenance_window.md) | 1.5 人天 | `spec_07`, `spec_16`（按迁移号承接 `000024`） |
