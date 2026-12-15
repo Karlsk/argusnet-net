@@ -148,11 +148,11 @@ HTTP API (Gin) / MCP Server (/mcp/*path) → Service 层 → Engine / GraphDB / 
 7. **显式依赖注入**: 所有依赖通过 `NewXxx(...)` 构造函数注入，**禁止全局变量与 `init()`**
 8. **MCP 工具双端同步**: 新增 MCP 工具须同步更新 `internal/mcp/registry.go`（`tools.go`）与 `internal/api/handlers/mcp.go` 元数据清单
 
-**MCP 工具分类（当前 8 个核心工具 + v5 扩展）**:
+**MCP 工具分类（当前 9 个工具：7 只读 + 2 写操作）**:
 
 | 类型 | 工具 | 说明 |
 |------|------|------|
-| 只读 | `query_topology`, `evaluate_blast_radius`, `query_snapshot`, `query_monitor`, `query_device_info`, `query_topology_live`（及 v5 `run_huawei_readonly_cli` 等） | 无副作用，安全可重试，需经 `/mcp/*path` 鉴权（v5） |
+| 只读 | `query_topology`, `evaluate_blast_radius`, `query_snapshot`, `query_monitor`, `query_device_info`, `query_topology_live`, `run_huawei_readonly_cli` | 无副作用，安全可重试，统一经 `/mcp` + `/mcp/*path` `middleware.Auth` 鉴权（`run_huawei_readonly_cli` 由 `WithBastionGateway` 条件注册） |
 | 写操作 | `sync_data`, `restore_snapshot` | 有副作用，明确标记并记录审计日志 |
 
 ---
@@ -200,7 +200,7 @@ DataSource (Webhook/Kafka) → publisher.Publish(event) → [EventBus: Channel /
 
 1. **认证与路由白名单**（`internal/api/middleware/auth.go`）：`/api/v1/*` 与（v5 起）`/mcp/*path` 均受 `middleware.Auth` 保护（支持 JWT 与静态 API Key）；仅显式白名单路径（`/health`、`/metrics`、`/swagger/*`、`/api/v1/auth/{config,login-url,login,callback,dev-login}`）及 WebSSH 一次性 30s Ticket 升级路径放行。
 2. **凭据加密与强制脱敏**：SSH 密码/私钥等凭据使用 AES-256-GCM 密文落盘；Go 响应结构体密文字段标注 `json:"-"`，仅返回 `has_secret: bool`；**任何 API 与日志严禁打印明文密码、私钥、Token 或连接串密码**。
-3. **AI SSH 池与 WebSSH 物理隔离**：AI 只读执行走专属连接池（单设备 `1+8` 有界串行队列、`singleflight`、白名单硬拦截、脏 Shell 立即 `Close()` 销毁）；人类 WebSSH 按需独立直连，绝不借用 AI 池、绝不占 AI 队列。
+3. **AI SSH 池与 WebSSH 物理隔离**：AI 只读执行走专属连接池（单设备 `1+8` 有界串行队列、15s 缓存、`singleflight.DoChan` 独立取消隔离、10s/15s 两段超时、180s 空闲回收、华为 VRPv8 白名单/大表/发包硬拦截、超时或异常提示符脏 Shell 立即 `Close()` 销毁，失败返回 `500061` 前设置 `skip_global_cb=true` 且熔断器 `ReleaseHalfOpen` 防永久 503 死锁）；人类 WebSSH 按需独立直连，绝不借用 AI 池、绝不占 AI 队列。
 4. **参数化查询与路径防穿越**：SQL 统一 `$1, $2` 占位符，Cypher 统一 `$param` 绑定；文件下载（如 `.cast`）必须做路径穿越校验。
 
 ### HTTP API 可靠性
