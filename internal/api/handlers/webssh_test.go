@@ -530,6 +530,23 @@ func TestWebSSH_IdleTimeoutClosesSessionAndUpdatesAudit(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 }
 
+func TestCmdSummaryTracker_StripsANSIEscapeAndMasksPasswords(t *testing.T) {
+	tr := newCmdSummaryTracker()
+	// 方向键 CSI (\x1b[A)、带参数 CSI (\x1b[1;5C)、SS3 (\x1bOH) 跨帧拆分不应污染命令摘要
+	tr.ObserveInput("display ")
+	tr.ObserveInput("\x1b")
+	tr.ObserveInput("[A")
+	tr.ObserveInput("\x1b[1;5C\x1bOHversion\r")
+	// Ctrl+C 取消未提交命令
+	tr.ObserveInput("reboot\x03display clock\n")
+	// 密码提示行屏蔽
+	tr.ObserveOutput("Enter Password:")
+	tr.ObserveInput("SuperSecret123!\r")
+	tr.ObserveInput("quit\r")
+
+	require.Equal(t, "display version\ndisplay clock\nquit", tr.Summary())
+}
+
 func itoa64(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

@@ -30,10 +30,12 @@ import {
   EyeOutlined,
   SafetyCertificateOutlined,
   HistoryOutlined,
+  CodeOutlined,
 } from '@ant-design/icons';
 import * as AsciinemaPlayer from 'asciinema-player';
 import 'asciinema-player/dist/bundle/asciinema-player.css';
 import dayjs from 'dayjs';
+import WebSSHTerminalDrawer from '../components/Bastion/WebSSHTerminalDrawer';
 import {
   listCredentials,
   createCredential,
@@ -67,6 +69,16 @@ export default function BastionAudit() {
   const [editingCred, setEditingCred] = useState<SSHCredential | null>(null);
   const [credSubmitting, setCredSubmitting] = useState(false);
   const [credForm] = Form.useForm<SSHCredentialPayload>();
+  const watchedAuthType = Form.useWatch('auth_type', credForm) ?? 'PASSWORD';
+
+  // ---------------- 快速打开 WebSSH 终端 ----------------
+  const [quickModalOpen, setQuickModalOpen] = useState(false);
+  const [quickForm] = Form.useForm<{ device_uid: string; preset_cli?: string }>();
+  const [terminalTarget, setTerminalTarget] = useState<{
+    deviceUid: string;
+    hostname: string;
+    presetCli?: string;
+  } | null>(null);
 
   // ---------------- Tab 2: 命令审计与录像回放 ----------------
   const [audits, setAudits] = useState<SSHExecAudit[]>([]);
@@ -78,6 +90,13 @@ export default function BastionAudit() {
   const [filterTraceId, setFilterTraceId] = useState('');
   const [filterActorType, setFilterActorType] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('');
+  const [appliedFilters, setAppliedFilters] = useState({
+    deviceUid: '',
+    traceId: '',
+    actorType: '',
+    status: '',
+  });
+  const [auditRefreshSeq, setAuditRefreshSeq] = useState(0);
   const [detailAudit, setDetailAudit] = useState<SSHExecAudit | null>(null);
 
   // ---------------- .cast 录像回放弹窗 ----------------
@@ -100,36 +119,59 @@ export default function BastionAudit() {
     }
   }, []);
 
-  const loadAudits = useCallback(
-    async (targetPage = page, targetPageSize = pageSize) => {
-      setAuditLoading(true);
-      try {
-        const res = await listBastionAudits({
-          device_uid: filterDeviceUid.trim() || undefined,
-          trace_id: filterTraceId.trim() || undefined,
-          actor_type: filterActorType || undefined,
-          exec_status: filterStatus || undefined,
-          limit: targetPageSize,
-          offset: (targetPage - 1) * targetPageSize,
-        });
-        setAudits(res.items);
-        setAuditTotal(res.total);
-      } catch (err) {
-        message.error(err instanceof Error ? err.message : '加载审计日志失败');
-      } finally {
-        setAuditLoading(false);
-      }
-    },
-    [page, pageSize, filterDeviceUid, filterTraceId, filterActorType, filterStatus]
-  );
+  const loadAudits = useCallback(async () => {
+    setAuditLoading(true);
+    try {
+      const res = await listBastionAudits({
+        device_uid: appliedFilters.deviceUid.trim() || undefined,
+        trace_id: appliedFilters.traceId.trim() || undefined,
+        actor_type: appliedFilters.actorType || undefined,
+        exec_status: appliedFilters.status || undefined,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      });
+      setAudits(res.items);
+      setAuditTotal(res.total);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载审计日志失败');
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [page, pageSize, appliedFilters]);
 
   useEffect(() => {
     loadCredentials();
   }, [loadCredentials]);
 
   useEffect(() => {
-    loadAudits(page, pageSize);
-  }, [loadAudits, page, pageSize]);
+    loadAudits();
+  }, [loadAudits, auditRefreshSeq]);
+
+  const applyAuditSearch = () => {
+    setPage(1);
+    setAppliedFilters({
+      deviceUid: filterDeviceUid,
+      traceId: filterTraceId,
+      actorType: filterActorType,
+      status: filterStatus,
+    });
+    setAuditRefreshSeq((seq) => seq + 1);
+  };
+
+  const handleOpenQuickTerminal = async () => {
+    try {
+      const values = await quickForm.validateFields();
+      const uid = values.device_uid.trim();
+      setQuickModalOpen(false);
+      setTerminalTarget({
+        deviceUid: uid,
+        hostname: uid,
+        presetCli: values.preset_cli?.trim() || undefined,
+      });
+    } catch {
+      // form validation handles feedback
+    }
+  };
 
   const cleanupCastPlayer = useCallback(() => {
     try {
@@ -422,7 +464,7 @@ export default function BastionAudit() {
     {
       title: '操作',
       key: 'actions',
-      width: 165,
+      width: 220,
       render: (_, record) => (
         <Space size={4}>
           <Button
@@ -443,6 +485,21 @@ export default function BastionAudit() {
               回放录像
             </Button>
           )}
+          {record.device_uid && (
+            <Button
+              type="link"
+              size="small"
+              icon={<CodeOutlined />}
+              onClick={() =>
+                setTerminalTarget({
+                  deviceUid: record.device_uid,
+                  hostname: record.hostname || record.device_uid,
+                })
+              }
+            >
+              终端
+            </Button>
+          )}
         </Space>
       ),
     },
@@ -459,6 +516,16 @@ export default function BastionAudit() {
             管理 AES-256-GCM 加密 SSH 凭据，检索 AI 只读命令与人类 WebSSH 全量操作录像（Asciinema v2）
           </Text>
         </div>
+        <Button
+          type="primary"
+          icon={<CodeOutlined />}
+          onClick={() => {
+            quickForm.resetFields();
+            setQuickModalOpen(true);
+          }}
+        >
+          快速打开终端
+        </Button>
       </div>
 
       <Card styles={{ body: { padding: '8px 20px 20px' } }}>
@@ -479,10 +546,7 @@ export default function BastionAudit() {
                       placeholder="设备 UID（如 NJ-PE-01）"
                       value={filterDeviceUid}
                       onChange={(e) => setFilterDeviceUid(e.target.value)}
-                      onPressEnter={() => {
-                        setPage(1);
-                        loadAudits(1, pageSize);
-                      }}
+                      onPressEnter={applyAuditSearch}
                       style={{ width: 190 }}
                       allowClear
                     />
@@ -490,17 +554,19 @@ export default function BastionAudit() {
                       placeholder="Trace ID"
                       value={filterTraceId}
                       onChange={(e) => setFilterTraceId(e.target.value)}
-                      onPressEnter={() => {
-                        setPage(1);
-                        loadAudits(1, pageSize);
-                      }}
+                      onPressEnter={applyAuditSearch}
                       style={{ width: 180 }}
                       allowClear
                     />
                     <Select
                       placeholder="执行主体"
                       value={filterActorType || undefined}
-                      onChange={(v) => setFilterActorType(v || '')}
+                      onChange={(v) => {
+                        const next = v || '';
+                        setFilterActorType(next);
+                        setPage(1);
+                        setAppliedFilters((prev) => ({ ...prev, actorType: next }));
+                      }}
                       allowClear
                       style={{ width: 150 }}
                       options={[
@@ -511,7 +577,12 @@ export default function BastionAudit() {
                     <Select
                       placeholder="执行状态"
                       value={filterStatus || undefined}
-                      onChange={(v) => setFilterStatus(v || '')}
+                      onChange={(v) => {
+                        const next = v || '';
+                        setFilterStatus(next);
+                        setPage(1);
+                        setAppliedFilters((prev) => ({ ...prev, status: next }));
+                      }}
                       allowClear
                       style={{ width: 170 }}
                       options={[
@@ -525,14 +596,7 @@ export default function BastionAudit() {
                         { label: 'ERROR', value: 'ERROR' },
                       ]}
                     />
-                    <Button
-                      type="primary"
-                      icon={<SearchOutlined />}
-                      onClick={() => {
-                        setPage(1);
-                        loadAudits(1, pageSize);
-                      }}
-                    >
+                    <Button type="primary" icon={<SearchOutlined />} onClick={applyAuditSearch}>
                       查询
                     </Button>
                     <Button
@@ -543,6 +607,13 @@ export default function BastionAudit() {
                         setFilterActorType('');
                         setFilterStatus('');
                         setPage(1);
+                        setAppliedFilters({
+                          deviceUid: '',
+                          traceId: '',
+                          actorType: '',
+                          status: '',
+                        });
+                        setAuditRefreshSeq((seq) => seq + 1);
                       }}
                     >
                       重置
@@ -667,13 +738,36 @@ export default function BastionAudit() {
           </Space>
           <Form.Item
             name="secret"
-            label={editingCred ? '新密码 / 私钥（留空保持不变）' : '密码 / 私钥'}
+            label={
+              editingCred
+                ? watchedAuthType === 'PRIVATE_KEY'
+                  ? '新 PEM 私钥（留空保持不变）'
+                  : '新 SSH 密码（留空保持不变）'
+                : watchedAuthType === 'PRIVATE_KEY'
+                  ? 'PEM 私钥内容'
+                  : 'SSH 密码'
+            }
             rules={editingCred ? [] : [{ required: true, message: '请输入密码或 PEM 私钥' }]}
           >
-            <Input.TextArea
-              rows={3}
-              placeholder={editingCred ? '留空则保留当前加密凭据' : '输入 SSH 密码或私钥内容（服务端 AES-256-GCM 密文存储）'}
-            />
+            {watchedAuthType === 'PRIVATE_KEY' ? (
+              <Input.TextArea
+                rows={4}
+                placeholder={
+                  editingCred
+                    ? '留空则保留当前加密私钥'
+                    : '粘贴 -----BEGIN ... PRIVATE KEY----- 内容（服务端 AES-256-GCM 密文存储）'
+                }
+              />
+            ) : (
+              <Input.Password
+                autoComplete="new-password"
+                placeholder={
+                  editingCred
+                    ? '留空则保留当前加密密码'
+                    : '输入 SSH 登录密码（服务端 AES-256-GCM 密文存储）'
+                }
+              />
+            )}
           </Form.Item>
         </Form>
       </Modal>
@@ -785,6 +879,44 @@ export default function BastionAudit() {
           />
         </Spin>
       </Modal>
+
+      {/* 快速打开 WebSSH 终端弹窗 */}
+      <Modal
+        title="快速打开 WebSSH 终端"
+        open={quickModalOpen}
+        onCancel={() => setQuickModalOpen(false)}
+        onOk={handleOpenQuickTerminal}
+        okText="连接终端"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Form form={quickForm} layout="vertical">
+          <Form.Item
+            name="device_uid"
+            label="目标设备 UID"
+            rules={[{ required: true, message: '请输入已绑定 SSH 凭据的设备 UID（如 HUAWEI-64）' }]}
+          >
+            <Input placeholder="例如：HUAWEI-64（自动剥离 device: 前缀）" />
+          </Form.Item>
+          <Form.Item name="preset_cli" label="预设诊断 CLI（可选，用于测试一键粘贴按钮）">
+            <Input.TextArea rows={2} placeholder="例如：display version" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 可复用 WebSSH 交互终端抽屉 */}
+      {terminalTarget && (
+        <WebSSHTerminalDrawer
+          deviceUid={terminalTarget.deviceUid}
+          hostname={terminalTarget.hostname}
+          presetCli={terminalTarget.presetCli}
+          open={!!terminalTarget}
+          onClose={() => {
+            setTerminalTarget(null);
+            setAuditRefreshSeq((seq) => seq + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

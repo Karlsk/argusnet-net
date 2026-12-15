@@ -609,13 +609,15 @@ func buildSessionID(deviceUID string) string {
 	return fmt.Sprintf("%s-%d-%s", prefix, time.Now().UnixMilli(), hex.EncodeToString(suffix[:]))
 }
 
-// cmdSummaryTracker 提取人类敲入的命令摘要，并在检测到密码提示（password:/passphrase:）时自动屏蔽敏感输入。
+// cmdSummaryTracker 提取人类敲入的命令摘要，并在检测到密码提示（password:/passphrase:）时自动屏蔽敏感输入，
+// 同时剥离终端方向键/功能键产生的 ANSI ESC/CSI/SS3 转义序列。
 type cmdSummaryTracker struct {
 	mu           sync.Mutex
 	curLine      []rune
 	lines        []string
 	totalBytes   int
 	maskNextLine bool
+	escState     int // 0=normal, 1=ESC, 2=CSI(\x1b[...), 3=SS3(\x1bO.)
 }
 
 func newCmdSummaryTracker() *cmdSummaryTracker {
@@ -637,7 +639,33 @@ func (t *cmdSummaryTracker) ObserveInput(data string) {
 	defer t.mu.Unlock()
 
 	for _, r := range data {
+		if t.escState != 0 {
+			switch t.escState {
+			case 1: // 刚收到 ESC (\x1b)
+				switch r {
+				case '[':
+					t.escState = 2
+				case 'O':
+					t.escState = 3
+				default:
+					t.escState = 0
+				}
+			case 2: // CSI 序列: 参数/中间字节 0x20-0x3f，终结字节 0x40-0x7e
+				if (r >= 0x40 && r <= 0x7e) || r < 0x20 {
+					t.escState = 0
+				}
+			case 3: // SS3 序列: 消耗单个终结字符
+				t.escState = 0
+			}
+			continue
+		}
+
 		switch r {
+		case 0x1b:
+			t.escState = 1
+		case 0x03, 0x15: // Ctrl+C / Ctrl+U 清空当前未提交输入行
+			t.curLine = t.curLine[:0]
+			t.maskNextLine = false
 		case '\r', '\n':
 			if !t.maskNextLine {
 				line := strings.TrimSpace(string(t.curLine))
