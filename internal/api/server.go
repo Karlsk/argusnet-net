@@ -90,6 +90,9 @@ type HandlerDeps struct {
 	GraphDB   graph.GraphDB
 	SnapMgr   *snapshot.SnapshotManager
 	GraphLock *snapshot.GraphLock
+	// Bastion 凭据与设备人工扩展属性依赖
+	BastionRepo   repository.BastionRepository
+	BastionConfig config.BastionConfig
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -196,6 +199,17 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.GET("/devices/config/blob/:hash", devCfgH.GetConfigByHash)
 		s.router.GET("/devices/config/diff", devCfgH.DiffConfigs)
 		s.router.GET("/devices/config/snapshot-diff", devCfgH.SnapshotDiffConfigs)
+	}
+
+	// Bastion 凭据与设备人工扩展属性 (v5 spec_01)
+	if deps.BastionRepo != nil {
+		devExtH := handlers.NewDeviceExtHandler(deps.BastionRepo, deps.BastionConfig)
+		s.router.GET("/bastion/credentials", devExtH.ListCredentials)
+		s.router.POST("/bastion/credentials", devExtH.CreateCredential)
+		s.router.PUT("/bastion/credentials/:id", devExtH.UpdateCredential)
+		s.router.DELETE("/bastion/credentials/:id", devExtH.DeleteCredential)
+		s.router.GET("/devices/:uid/ext", devExtH.GetDeviceExt)
+		s.router.PUT("/devices/:uid/ext", devExtH.UpsertDeviceExt)
 	}
 
 	// Sync

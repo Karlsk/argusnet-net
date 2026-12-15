@@ -90,3 +90,14 @@ alert:
     brokers: ["172.17.1.224:9092"]
     topic: "network-alerts" # 外部监控告警 Topic
     group_id: "network-twin-alerts"
+
+# ==================== Bastion 受控 SSH 网关与凭据管理 ====================
+bastion:
+  aes_key: "" # 32 字节 AES-256 密钥，建议通过环境变量 BASTION_AES_KEY 注入
+  enforce_readonly_cred: true # AI 只读 SSH 池强制只读凭据
+  per_device_queue_size: 8 # 单设备串行等待队列长度
+  queue_wait_timeout_sec: 15 # 单设备排队等待超时（秒）
+  idle_ttl_sec: 180 # 空闲 SSH 会话回收 TTL（秒）
+  cast_dir: "data/casts" # WebSSH asciinema .cast 录像落盘目录
+  cast_retention_days: 90 # 录像保留天数
+  webssh_max_per_device: 3 # 单设备最大并行人类 WebSSH 会话数

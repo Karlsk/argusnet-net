@@ -90,13 +90,13 @@ network-digital-twin/
 │   ├── provider/                    # 外部时序/数据源适配器 (InfluxDB 等)
 │   ├── user/                        # 用户与角色领域模型
 │   ├── bastion/                     # [v5] AES 凭据、AI 只读 SSH 池、VRPv8 解析器、WebSSH Ticket & .cast
-│   ├── repository/                  # PG17 连接池、migrations/000001+ 与各域 PG/Mem Repository
+│   ├── repository/                  # PG17 连接池、migrations/000001~000022+ 与各域 PG/Mem Repository（含 bastion_repo.go）
 │   ├── service/                     # 业务编排 Service 层
 │   ├── mcp/                         # MCP Server 注册中心与工具实现
 │   ├── api/                         # Gin HTTP API (server.go, response/, middleware/, handlers/)
 │   ├── observability/               # slog 彩色 Handler、Prometheus 指标、OTel Tracing
 │   └── webfs/                       # 内嵌前端静态资源 (//go:embed all:dist)
-├── pkg/                             # 跨包复用的无状态工具 (auth/, utils/)
+├── pkg/                             # 跨包复用的无状态工具 (auth/, crypto/, utils/)
 ├── ontology/                        # YAML 本体定义 (device/interface/link/vpn/tunnel/... + relations.yaml)
 ├── configs/                         # 运行配置文件 (config.yaml, connectors.yaml)
 ├── web/                             # React 19 + TS 6 + Vite 8 + AntD 6 前端工程

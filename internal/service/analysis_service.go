@@ -13,7 +13,9 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
+	"gitlab.com/pml/network-digital-twin/pkg/utils"
 )
 
 // TopologyResult 拓扑查询结果。
@@ -51,6 +53,13 @@ func WithAnalysisImpactEngine(eng *engine.ImpactEngine) AnalysisOption {
 	}
 }
 
+// WithAnalysisBastionRepo 注入 BastionRepository，用于在查询 Device 拓扑时自动左联合入人工扩展属性 (_ext)。
+func WithAnalysisBastionRepo(repo repository.BastionRepository) AnalysisOption {
+	return func(s *AnalysisService) {
+		s.bastionRepo = repo
+	}
+}
+
 // TimelineItem 快照时序关键帧信息。
 type TimelineItem struct {
 	SnapshotName string    `json:"snapshot_name"`
@@ -85,6 +94,7 @@ type AnalysisService struct {
 	snapMgr      *snapshot.SnapshotManager
 	alertSvc     alertTimelineProvider
 	impactEngine *engine.ImpactEngine
+	bastionRepo  repository.BastionRepository
 }
 
 // NewAnalysisService 创建 AnalysisService 实例。
@@ -140,11 +150,6 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 		}
 	}
 
-	if s.lock != nil {
-		s.lock.RLock()
-		defer s.lock.RUnlock()
-	}
-
 	if label == "" {
 		label = "Device"
 	}
@@ -158,52 +163,99 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 		offset = 0
 	}
 
-	nodes, _, err := s.graph.ListNodes(ctx, dbName, label, offset, limit)
+	results, err := func() ([]map[string]any, error) {
+		if s.lock != nil {
+			s.lock.RLock()
+			defer s.lock.RUnlock()
+		}
+
+		nodes, _, err := s.graph.ListNodes(ctx, dbName, label, offset, limit)
+		if err != nil {
+			return nil, fmt.Errorf("query topology: %w", err)
+		}
+
+		out := make([]map[string]any, 0, len(nodes))
+		for _, node := range nodes {
+			props := maps.Clone(node.Props)
+			if props == nil {
+				props = make(map[string]any)
+			}
+			// PGMemoryGraph 的 Node.Props 不自带 uri，显式注入以保持前后端契约一致
+			props["uri"] = node.URI
+			if len(node.Labels) > 0 {
+				props["_labels"] = slices.Clone(node.Labels)
+			}
+
+			edges, err := s.graph.GetNeighbors(ctx, dbName, node.URI, nil, graph.DirectionOut)
+			if err != nil {
+				return nil, fmt.Errorf("query topology neighbors for %s: %w", node.URI, err)
+			}
+
+			rels := make(map[string][]string)
+			for _, edge := range edges {
+				if edge.RelType == "" || edge.Peer.URI == "" {
+					continue
+				}
+				if !slices.Contains(rels[edge.RelType], edge.Peer.URI) {
+					rels[edge.RelType] = append(rels[edge.RelType], edge.Peer.URI)
+				}
+			}
+
+			// 将物理出向关系注入为属性，兼容前端推导连线的机制
+			for relType, targets := range rels {
+				if len(targets) == 1 {
+					props[relType] = targets[0]
+				} else {
+					props[relType] = targets
+				}
+			}
+
+			out = append(out, props)
+		}
+		return out, nil
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("query topology: %w", err)
+		return nil, err
 	}
 
-	results := make([]map[string]any, 0, len(nodes))
-	for _, node := range nodes {
-		props := maps.Clone(node.Props)
-		if props == nil {
-			props = make(map[string]any)
-		}
-		// PGMemoryGraph 的 Node.Props 不自带 uri，显式注入以保持前后端契约一致
-		props["uri"] = node.URI
-		if len(node.Labels) > 0 {
-			props["_labels"] = slices.Clone(node.Labels)
-		}
-
-		edges, err := s.graph.GetNeighbors(ctx, dbName, node.URI, nil, graph.DirectionOut)
-		if err != nil {
-			return nil, fmt.Errorf("query topology neighbors for %s: %w", node.URI, err)
-		}
-
-		rels := make(map[string][]string)
-		for _, edge := range edges {
-			if edge.RelType == "" || edge.Peer.URI == "" {
-				continue
-			}
-			if !slices.Contains(rels[edge.RelType], edge.Peer.URI) {
-				rels[edge.RelType] = append(rels[edge.RelType], edge.Peer.URI)
+	// 释放 GraphLock 后按页内设备集合左联合入人工扩展属性 (_ext)；失败仅降级告警，绝不阻断拓扑主查询
+	if label == "Device" && s.bastionRepo != nil && len(results) > 0 {
+		uids := make([]string, 0, len(results))
+		nodeUIDs := make([]string, len(results))
+		for i, props := range results {
+			uid := extractDeviceExtUID(props)
+			nodeUIDs[i] = uid
+			if uid != "" {
+				uids = append(uids, uid)
 			}
 		}
-
-		// 将物理出向关系注入为属性，兼容前端推导连线的机制
-		for relType, targets := range rels {
-			if len(targets) == 1 {
-				props[relType] = targets[0]
+		if len(uids) > 0 {
+			extMap, extErr := s.bastionRepo.BatchGetDeviceExtAttrs(ctx, uids)
+			if extErr != nil {
+				slog.Warn("batch get device ext attrs failed, degrading gracefully", "db", dbName, "error", extErr)
 			} else {
-				props[relType] = targets
+				for i, uid := range nodeUIDs {
+					if ext, ok := extMap[uid]; ok && ext != nil {
+						results[i]["_ext"] = ext
+					}
+				}
 			}
 		}
-
-		results = append(results, props)
 	}
 
 	slog.Info("query_topology completed", "db", dbName, "label", label, "count", len(results))
 	return &TopologyResult{Nodes: results, Count: len(results)}, nil
+}
+
+// extractDeviceExtUID 优先使用 serial_number，其次回退 NormalizeDeviceUID(uri)。
+func extractDeviceExtUID(props map[string]any) string {
+	if sn, ok := props["serial_number"].(string); ok {
+		if uid := utils.NormalizeDeviceUID(sn); uid != "" {
+			return uid
+		}
+	}
+	uri, _ := props["uri"].(string)
+	return utils.NormalizeDeviceUID(uri)
 }
 
 // GetTopologyTimeline 获取拓扑回放时间轴数据，聚合有序快照列表与关键事件。
