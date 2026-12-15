@@ -92,6 +92,23 @@ func (cb *circuitBreaker) recordFailure() {
 	}
 }
 
+// stateSnapshot 返回当前熔断器状态。
+func (cb *circuitBreaker) stateSnapshot() CircuitState {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	return cb.state
+}
+
+// releaseHalfOpen 仅复位 HalfOpen 探测占位标记，不计失败也不切回 Open，
+// 防止带 skip_global_cb 标记的外部上游失败在 HalfOpen 探测期造成永久 503 死锁。
+func (cb *circuitBreaker) releaseHalfOpen() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.state == StateHalfOpen {
+		cb.halfOpenPending = false
+	}
+}
+
 // CBManager 线程安全的动态熔断管理封装
 type CBManager struct {
 	mu sync.Mutex
@@ -145,6 +162,20 @@ func (m *CBManager) RecordSuccess() {
 	m.cb.recordSuccess()
 }
 
+// State 返回当前全局熔断器状态。
+func (m *CBManager) State() CircuitState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cb.stateSnapshot()
+}
+
+// ReleaseHalfOpen 在外部上游故障跳过全局熔断时释放 HalfOpen 探测槽位，防止永久 503 死锁。
+func (m *CBManager) ReleaseHalfOpen() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cb.releaseHalfOpen()
+}
+
 // CircuitBreaker 返回三态熔断器中间件。
 func CircuitBreaker(args ...any) gin.HandlerFunc {
 	var cbInst *circuitBreaker
@@ -176,6 +207,19 @@ func CircuitBreaker(args ...any) gin.HandlerFunc {
 				SharedCB.RecordFailure()
 			}
 		}
+		curState := func() CircuitState {
+			if cbInst != nil {
+				return cbInst.stateSnapshot()
+			}
+			return SharedCB.State()
+		}
+		releaseHalfOpen := func() {
+			if cbInst != nil {
+				cbInst.releaseHalfOpen()
+			} else {
+				SharedCB.ReleaseHalfOpen()
+			}
+		}
 
 		if !allow() {
 			response.Fail(c, http.StatusServiceUnavailable, response.CodeCircuitBreakOpen, "service unavailable, circuit breaker open")
@@ -184,6 +228,15 @@ func CircuitBreaker(args ...any) gin.HandlerFunc {
 		}
 
 		c.Next()
+
+		// 外部设备/上游故障标记 skip_global_cb=true 时不计入全局熔断；
+		// 若当前处于 HalfOpen 探测期，必须释放 halfOpenPending 槽位防止永久 503 死锁。
+		if skip, _ := c.Get("skip_global_cb"); skip == true {
+			if curState() == StateHalfOpen {
+				releaseHalfOpen()
+			}
+			return
+		}
 
 		status := c.Writer.Status()
 		if status >= 500 && status < 600 {

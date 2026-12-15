@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/pml/network-digital-twin/internal/api/response"
 	"gitlab.com/pml/network-digital-twin/internal/observability"
 )
 
@@ -209,6 +210,62 @@ func TestCircuitBreaker_Middleware_HalfOpen_FailBack(t *testing.T) {
 	w = httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestCircuitBreaker_Middleware_SkipGlobalCB_AndHalfOpenRelease(t *testing.T) {
+	engine := gin.New()
+	engine.Use(CircuitBreaker(2, 60*time.Millisecond))
+
+	engine.GET("/ssh-fail", func(c *gin.Context) {
+		c.Set("skip_global_cb", true)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": response.CodeBastionSSHFailed})
+	})
+	engine.GET("/internal-fail", func(c *gin.Context) {
+		c.JSON(http.StatusInternalServerError, gin.H{})
+	})
+	engine.GET("/ok", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	// 1. 连续 5 次外部 SSH 500（带 skip_global_cb=true）绝不能触发全站熔断
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/ssh-fail", nil)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/ok", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// 2. 用真实内部 500 触发 Open -> 冷却进入 HalfOpen -> 先用 skip_global_cb 占槽并释放 -> 后续 /ok 仍可顺利恢复 Closed（无永久 503 死锁）
+	for i := 0; i < 2; i++ {
+		req = httptest.NewRequest(http.MethodGet, "/internal-fail", nil)
+		w = httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	// 第一次进 HalfOpen (state=HalfOpen, halfOpenPending=false) 后，第二次请求会将 halfOpenPending 置 true；
+	// 连续发两次 /ssh-fail 覆盖 HalfOpen 槽位释放路径
+	for i := 0; i < 2; i++ {
+		req = httptest.NewRequest(http.MethodGet, "/ssh-fail", nil)
+		w = httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	}
+
+	// 槽位已释放，正常请求应放行并关闭熔断器
+	req = httptest.NewRequest(http.MethodGet, "/ok", nil)
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// 验证全局 SharedCB.State / ReleaseHalfOpen 代理方法
+	SharedCB.Reset()
+	assert.Equal(t, StateClosed, SharedCB.State())
+	SharedCB.ReleaseHalfOpen()
 }
 
 // --- RateLimit 中间件测试 ---

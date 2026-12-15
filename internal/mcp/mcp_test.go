@@ -10,9 +10,13 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/bastion"
+	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/engine"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
+	"gitlab.com/pml/network-digital-twin/pkg/crypto"
 )
 
 // ---------------------------------------------------------------------------
@@ -1013,5 +1017,133 @@ func TestRunHTTPContextCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunHTTP() did not shut down within 5s after context cancel")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TC-M25: run_huawei_readonly_cli 条件注册、透传执行与 AI_AGENT 审计落库
+// ---------------------------------------------------------------------------
+
+type mockBastionDialer struct {
+	output string
+}
+
+type mockBastionShell struct {
+	output string
+}
+
+func (s *mockBastionShell) Exec(_ context.Context, cmd string, _ int) (string, bool, error) {
+	return cmd + "\r\n" + s.output + "\r\n<NE8000>\r\n", false, nil
+}
+func (s *mockBastionShell) Close() error { return nil }
+
+func (d *mockBastionDialer) Dial(_ context.Context, _ bastion.DialTarget) (bastion.SSHShell, error) {
+	return &mockBastionShell{output: d.output}, nil
+}
+
+func TestRunHuaweiReadonlyCLI_ConditionalRegistrationAndAudit(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 不注入 BastionGateway 时仍只注册原 8 工具（向后兼容）
+	srvDefault := NewNetworkTwinServer(nil, nil, nil, nil)
+	if srvDefault == nil {
+		t.Fatal("NewNetworkTwinServer() returned nil")
+	}
+
+	// 2. 注入真实 bastion.Gateway（带 Mock Dialer 与 MemBastionRepository）验证 MCP 透传与 AI_AGENT 审计
+	const aesKey = "0123456789abcdef0123456789abcdef"
+	repo := repository.NewMemBastionRepository()
+	enc, err := crypto.EncryptAESGCM([]byte(aesKey), "secret-pass")
+	if err != nil {
+		t.Fatalf("EncryptAESGCM() error = %v", err)
+	}
+	cred := &repository.SSHCredential{
+		CredName:        "mcp-ro",
+		SSHPort:         22,
+		Username:        "ro",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: enc,
+		PrivilegeLevel:  "READ_ONLY",
+	}
+	if err := repo.CreateCredential(ctx, cred); err != nil {
+		t.Fatalf("CreateCredential() error = %v", err)
+	}
+	credID := cred.ID
+	if err := repo.UpsertDeviceExtAttr(ctx, &repository.DeviceExtAttr{
+		DeviceUID:       "NJ-SCT-R01",
+		SSHCredentialID: &credID,
+		MgmtIPOverride:  "10.1.1.1",
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr() error = %v", err)
+	}
+
+	gw := bastion.NewGateway(repo, nil, config.BastionConfig{
+		AESKey:              aesKey,
+		EnforceReadonlyCred: true,
+	}, &mockBastionDialer{output: "Optical Rx Power: -3.2 dBm"}, nil)
+	defer func() { _ = gw.Close() }()
+
+	// 通过 WithBastionGateway 验证对外构造路径
+	if srvWithGW := NewNetworkTwinServer(nil, nil, nil, nil, WithBastionGateway(gw)); srvWithGW == nil {
+		t.Fatal("NewNetworkTwinServer with WithBastionGateway returned nil")
+	}
+
+	h := &toolHandlers{
+		analysisSvc: &mockAnalysisService{},
+		snapshotSvc: &mockSnapshotService{},
+		syncSvc:     &mockSyncService{},
+		deviceSvc:   &mockDeviceService{},
+		bastionGW:   gw,
+	}
+	cs := newTestServer(t, h)
+
+	listRes, err := cs.ListTools(ctx, &mcpsdk.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools() error = %v", err)
+	}
+	if len(listRes.Tools) != 9 {
+		t.Fatalf("expected 9 tools when BastionGateway injected, got %d", len(listRes.Tools))
+	}
+
+	callRes, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{
+		Name: "run_huawei_readonly_cli",
+		Arguments: map[string]any{
+			"device_uid": "device:NJ-SCT-R01",
+			"command":    "display optical-module brief",
+			"trace_id":   "mcp-tr-001",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(run_huawei_readonly_cli) error = %v", err)
+	}
+	if callRes.IsError {
+		t.Fatalf("CallTool returned IsError=true: %+v", callRes.Content)
+	}
+
+	var out bastion.ExecResponse
+	extractStructuredOutput(t, callRes.StructuredContent, &out)
+	if out.DeviceUID != "NJ-SCT-R01" || out.OutputFormat != "text" || out.AuditID <= 0 {
+		t.Errorf("unexpected MCP exec response: %+v", out)
+	}
+
+	// 验证审计表新增 actor_type=AI_AGENT 记录
+	audits, total, err := repo.ListAudits(ctx, repository.BastionAuditFilter{TraceID: "mcp-tr-001"})
+	if err != nil || total != 1 || audits[0].ActorType != "AI_AGENT" || audits[0].ExecStatus != "SUCCESS" {
+		t.Fatalf("expected 1 AI_AGENT SUCCESS audit, got total=%d audits=%+v err=%v", total, audits, err)
+	}
+
+	// 缺失必填参数与白名单拦截均返回 IsError=true
+	for _, args := range []map[string]any{
+		{"device_uid": "NJ-SCT-R01"},
+		{"command": "display version"},
+		{"device_uid": "NJ-SCT-R01", "command": "system-view"},
+	} {
+		badRes, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{
+			Name:      "run_huawei_readonly_cli",
+			Arguments: args,
+		})
+		if err != nil || !badRes.IsError {
+			t.Errorf("args %v should return IsError=true, got res=%+v err=%v", args, badRes, err)
+		}
 	}
 }

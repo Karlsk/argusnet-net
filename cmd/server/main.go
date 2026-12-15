@@ -30,7 +30,9 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/api"
+	"gitlab.com/pml/network-digital-twin/internal/api/middleware"
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/bastion"
 	"gitlab.com/pml/network-digital-twin/internal/config"
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 	"gitlab.com/pml/network-digital-twin/internal/connector/controller"
@@ -466,8 +468,21 @@ func main() {
 	}
 	defer providerMgr.StopAll()
 
-	// 11. 构建 MCP Server 并注册工具
-	mcpServer := intmcp.NewNetworkTwinServer(analysisSvc, snapshotSvc, syncSvc, deviceSvc)
+	// 10.4 初始化 Bastion 受控只读 SSH 执行网关（AI 专属池 + 1+8 队列 + 白名单 + 全量审计）
+	bastionGW := bastion.NewGateway(
+		bastionRepo,
+		bastion.NewGraphDeviceLocator(gdb),
+		cfg.Bastion,
+		bastion.NewDefaultSSHDialer(),
+		nil,
+	)
+	defer func() { _ = bastionGW.Close() }()
+
+	// 11. 构建 MCP Server 并注册工具（通过 MCPOption 条件注入 BastionGateway）
+	mcpServer := intmcp.NewNetworkTwinServer(
+		analysisSvc, snapshotSvc, syncSvc, deviceSvc,
+		intmcp.WithBastionGateway(bastionGW),
+	)
 
 	// 11.2 初始化 SOP 客户端与 RCA 根因排查服务
 	var rcaRepo repository.RCARepository
@@ -553,13 +568,16 @@ func main() {
 		GraphLock:          lock,
 		BastionRepo:        bastionRepo,
 		BastionConfig:      cfg.Bastion,
+		BastionGateway:     bastionGW,
 	})
 
-	// 12.1 MCP 路由嵌入 Gin（/mcp/*path）
+	// 12.1 MCP 路由嵌入 Gin（同时挂载 /mcp 与 /mcp/*path 避免 POST /mcp 307 重定向丢失 Body，强制鉴权）
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(_ *http.Request) *mcpsdk.Server { return mcpServer }, nil,
 	)
-	apiServer.Engine().Any("/mcp/*path", gin.WrapH(mcpHandler))
+	mcpAuth := middleware.Auth(cfg.Auth)
+	apiServer.Engine().Any("/mcp", mcpAuth, gin.WrapH(mcpHandler))
+	apiServer.Engine().Any("/mcp/*path", mcpAuth, gin.WrapH(mcpHandler))
 
 	// 13. 启动 Gin HTTP API Server（统一端口 8080）
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
