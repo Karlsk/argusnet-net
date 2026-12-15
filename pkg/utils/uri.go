@@ -27,3 +27,11 @@ func GenerateURI(template string, stableKeys []string, props map[string]any) (st
 	}
 	return result, nil
 }
+
+// NormalizeDeviceUID 统一规范化设备唯一标识：去除首尾空白并剥离 "device:" 前缀。
+// 保证 device_ext_attrs 与所有 Bastion 入口均存储和检索去前缀的纯 Device.serial_number。
+func NormalizeDeviceUID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.TrimPrefix(trimmed, "device:")
+	return strings.TrimSpace(trimmed)
+}

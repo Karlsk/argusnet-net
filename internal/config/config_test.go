@@ -282,6 +282,24 @@ func TestLoad_GraphDriverEnvOverride(t *testing.T) {
 	}
 }
 
+func TestLoad_BastionDefaultsAndEnvOverride(t *testing.T) {
+	path := writeTempConfig(t, fullYAML)
+	wantKey := "0123456789abcdef0123456789abcdef"
+	t.Setenv("BASTION_AES_KEY", wantKey)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Bastion.AESKey != wantKey {
+		t.Errorf("Bastion.AESKey = %q, want %q", cfg.Bastion.AESKey, wantKey)
+	}
+	if !cfg.Bastion.EnforceReadonlyCred || cfg.Bastion.PerDeviceQueueSize != 8 || cfg.Bastion.QueueWaitTimeoutSec != 15 ||
+		cfg.Bastion.IdleTTLSec != 180 || cfg.Bastion.CastDir != "data/casts" || cfg.Bastion.CastRetentionDays != 90 || cfg.Bastion.WebSSHMaxPerDevice != 3 {
+		t.Errorf("unexpected Bastion defaults: %+v", cfg.Bastion)
+	}
+}
+
 func TestLoad_FileNotFound(t *testing.T) {
 	_, err := Load("/nonexistent/path/config.yaml")
 	if err == nil {

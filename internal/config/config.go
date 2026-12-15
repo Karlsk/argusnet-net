@@ -26,6 +26,19 @@ type Config struct {
 	SOP           SOPConfig           `mapstructure:"sop"`           // SOP 故障排障与自愈服务
 	Alert         AlertConfig         `mapstructure:"alert"`         // 告警接入与治理配置
 	Auth          AuthConfig          `mapstructure:"auth"`          // 用户鉴权与 OAuth2/JWT 配置
+	Bastion       BastionConfig       `mapstructure:"bastion"`       // v5: 受控 SSH 网关、凭据加密与 WebSSH 配置
+}
+
+// BastionConfig 受控 SSH 网关与凭据管理配置（供 spec_01/02/04 复用）。
+type BastionConfig struct {
+	AESKey              string `mapstructure:"aes_key"`                // 32 字节（支持 BASTION_AES_KEY 覆盖）
+	EnforceReadonlyCred bool   `mapstructure:"enforce_readonly_cred"`  // spec_02 默认 true
+	PerDeviceQueueSize  int    `mapstructure:"per_device_queue_size"`  // spec_02 默认 8
+	QueueWaitTimeoutSec int    `mapstructure:"queue_wait_timeout_sec"` // spec_02 默认 15
+	IdleTTLSec          int    `mapstructure:"idle_ttl_sec"`           // spec_02 默认 180
+	CastDir             string `mapstructure:"cast_dir"`               // spec_04 默认 "data/casts"
+	CastRetentionDays   int    `mapstructure:"cast_retention_days"`    // spec_04 默认 90
+	WebSSHMaxPerDevice  int    `mapstructure:"webssh_max_per_device"`  // spec_04 默认 3
 }
 
 // AuthConfig 用户认证与 JWT 配置
@@ -187,6 +200,14 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("auth.jwt_expire_hours", 24)
 	v.SetDefault("auth.dev_mode", true) // 默认开启开发模式快速体验
 	v.SetDefault("auth.oauth2.scopes", []string{"openid", "profile", "email"})
+	v.SetDefault("bastion.aes_key", "")
+	v.SetDefault("bastion.enforce_readonly_cred", true)
+	v.SetDefault("bastion.per_device_queue_size", 8)
+	v.SetDefault("bastion.queue_wait_timeout_sec", 15)
+	v.SetDefault("bastion.idle_ttl_sec", 180)
+	v.SetDefault("bastion.cast_dir", "data/casts")
+	v.SetDefault("bastion.cast_retention_days", 90)
+	v.SetDefault("bastion.webssh_max_per_device", 3)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
@@ -291,6 +312,10 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("OAUTH2_REDIRECT_URL"); v != "" {
 		cfg.Auth.OAuth2.RedirectURL = v
+	}
+	// Bastion 凭据加密密钥覆盖
+	if v := envStr("BASTION_AES_KEY"); v != "" {
+		cfg.Bastion.AESKey = v
 	}
 }
 

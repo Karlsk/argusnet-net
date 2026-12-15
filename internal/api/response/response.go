@@ -9,8 +9,8 @@ import (
 
 // ErrorCode 6 位模块级错误码枚举（HHHMMX 格式，国内大厂风格）。
 //
-// HHH = HTTP 状态码类别（400/401/404/429/500/501/503）
-// MM  = 模块编号（00=通用, 01=Sync, 02=Snapshot, 03=Topology, 04=Device, 05=Monitor）
+// HHH = HTTP 状态码类别（400/401/403/404/409/429/500/501/503）
+// MM  = 模块编号（00=通用, 01=Sync, 02=Snapshot, 03=Topology, 04=Device, 05=Monitor, 06=Bastion/CMDB, 07=Graph/VPN/Influx, 08=AlertGovernance）
 // X   = 序号（0-9）
 type ErrorCode int
 
@@ -57,6 +57,12 @@ const (
 	CodeMonitorBadRequest  ErrorCode = 400051 // 监控请求参数错误
 	CodeMonitorNotFound    ErrorCode = 404051 // 监控 Connector 未找到
 	CodeMonitorUnsupported ErrorCode = 501051 // 监控操作不支持
+)
+
+// Bastion / 手动 CMDB 模块错误码 (MM=06)。
+const (
+	CodeBastionCredentialNotFound ErrorCode = 404061 // SSH 凭据不存在
+	CodeBastionCredentialInUse    ErrorCode = 400062 // SSH 凭据已被设备绑定，需 force=true 强制删除
 )
 
 // Response 统一 JSON 响应结构。

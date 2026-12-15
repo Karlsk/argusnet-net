@@ -80,3 +80,26 @@ func TestGenerateURI_SpecialCharsInValue(t *testing.T) {
 		t.Errorf("URI = %q, want %q", uri, "iface:GE1/0/1")
 	}
 }
+
+func TestNormalizeDeviceUID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "with_prefix", in: "device:NJ-SCT-R01", want: "NJ-SCT-R01"},
+		{name: "with_spaces_and_prefix", in: "  device:NJ-SCT-R01  ", want: "NJ-SCT-R01"},
+		{name: "plain_serial", in: "NJ-SCT-R01", want: "NJ-SCT-R01"},
+		{name: "prefix_only", in: "device:", want: ""},
+		{name: "spaces_around_prefix_only", in: "  device:  ", want: ""},
+		{name: "empty", in: "", want: ""},
+		{name: "whitespace_only", in: "   ", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeDeviceUID(tc.in); got != tc.want {
+				t.Errorf("NormalizeDeviceUID(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

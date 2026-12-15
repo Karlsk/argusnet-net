@@ -14,6 +14,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
@@ -404,5 +405,103 @@ func TestAnalysisService_QueryTopologyWithSnapshotAndTimeline(t *testing.T) {
 	}
 	if len(tl.Events) != 1 || tl.Events[0].ID != "inc-1" || tl.Events[0].RelatedNode != "device:S1" {
 		t.Errorf("unexpected timeline events: %+v", tl.Events)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TC-AS10: Device 拓扑自动左联合入 _ext、FullSync 不覆盖与仓储故障优雅降级
+// ---------------------------------------------------------------------------
+
+type failingBastionRepo struct {
+	repository.BastionRepository
+	batchErr   error
+	batchCalls int
+}
+
+func (f *failingBastionRepo) BatchGetDeviceExtAttrs(_ context.Context, _ []string) (map[string]*repository.DeviceExtAttr, error) {
+	f.batchCalls++
+	return nil, f.batchErr
+}
+
+func TestAnalysisService_QueryTopologyPaged_DeviceExtMergeAndFullSyncSurvival(t *testing.T) {
+	ctx := context.Background()
+	gdb := newTestPGMemoryGraph(t, "default", []assembler.Node{
+		{Labels: []string{"Device"}, URI: "device:D1", Props: map[string]any{"serial_number": "SN-001", "hostname": "core-01"}},
+		{Labels: []string{"Device"}, URI: "device:D2", Props: map[string]any{"hostname": "edge-02"}}, // 无 serial_number -> 回退 NormalizeDeviceUID(uri)
+		{Labels: []string{"Interface"}, URI: "iface:D1_GE1", Props: map[string]any{"name": "GE1/0/1"}},
+	}, nil)
+
+	bastionRepo := repository.NewMemBastionRepository()
+	cred := &repository.SSHCredential{CredName: "ro", SSHPort: 22, Username: "ro", AuthType: "PASSWORD", EncryptedSecret: "enc", PrivilegeLevel: "READ_ONLY"}
+	if err := bastionRepo.CreateCredential(ctx, cred); err != nil {
+		t.Fatalf("CreateCredential() error = %v", err)
+	}
+	credID := cred.ID
+	if err := bastionRepo.UpsertDeviceExtAttr(ctx, &repository.DeviceExtAttr{
+		DeviceUID:       "device:SN-001",
+		SSHCredentialID: &credID,
+		SiteLocation:    "Nanjing-DC1",
+		OwnerTeam:       "backbone",
+		CustomTags:      map[string]any{"rack": "R01"},
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr(SN-001) error = %v", err)
+	}
+	if err := bastionRepo.UpsertDeviceExtAttr(ctx, &repository.DeviceExtAttr{
+		DeviceUID:    "D2",
+		SiteLocation: "Shanghai-DC2",
+		OwnerTeam:    "edge",
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr(D2) error = %v", err)
+	}
+
+	// 模拟控制器 FullSync：清空图库并全量重写节点（不含人工扩展属性）
+	if err := gdb.ClearDB(ctx, "default"); err != nil {
+		t.Fatalf("ClearDB() error = %v", err)
+	}
+	if err := gdb.BulkCreate(ctx, "default", []assembler.Node{
+		{Labels: []string{"Device"}, URI: "device:D1", Props: map[string]any{"serial_number": "SN-001", "hostname": "core-01-resynced"}},
+		{Labels: []string{"Device"}, URI: "device:D2", Props: map[string]any{"hostname": "edge-02-resynced"}},
+		{Labels: []string{"Interface"}, URI: "iface:D1_GE1", Props: map[string]any{"name": "GE1/0/1"}},
+	}, nil); err != nil {
+		t.Fatalf("BulkCreate(resync) error = %v", err)
+	}
+
+	svc := NewAnalysisService(gdb, snapshot.NewGraphLock(), WithAnalysisBastionRepo(bastionRepo))
+
+	res, err := svc.QueryTopologyPaged(ctx, "default", "Device", 10, 0)
+	if err != nil {
+		t.Fatalf("QueryTopologyPaged(Device) error = %v", err)
+	}
+	if res.Count != 2 {
+		t.Fatalf("Count = %d, want 2", res.Count)
+	}
+
+	ext1, ok := res.Nodes[0]["_ext"].(*repository.DeviceExtAttr)
+	if !ok || ext1 == nil || ext1.SiteLocation != "Nanjing-DC1" || ext1.SSHCredentialID == nil || *ext1.SSHCredentialID != credID {
+		t.Fatalf("D1 _ext mismatch after resync: %#v", res.Nodes[0]["_ext"])
+	}
+	ext2, ok := res.Nodes[1]["_ext"].(*repository.DeviceExtAttr)
+	if !ok || ext2 == nil || ext2.SiteLocation != "Shanghai-DC2" {
+		t.Fatalf("D2 _ext mismatch after resync: %#v", res.Nodes[1]["_ext"])
+	}
+
+	// 非 Device 查询不应调用 BatchGetDeviceExtAttrs
+	failRepo := &failingBastionRepo{batchErr: errors.New("pg down")}
+	svcFail := NewAnalysisService(gdb, snapshot.NewGraphLock(), WithAnalysisBastionRepo(failRepo))
+	ifRes, err := svcFail.QueryTopologyPaged(ctx, "default", "Interface", 10, 0)
+	if err != nil || ifRes.Count != 1 {
+		t.Fatalf("QueryTopologyPaged(Interface) = (%+v, %v)", ifRes, err)
+	}
+	if failRepo.batchCalls != 0 {
+		t.Errorf("non-Device query should not call BatchGetDeviceExtAttrs, called %d times", failRepo.batchCalls)
+	}
+
+	// Device 查询遇仓储故障时应优雅降级，不阻断拓扑结果返回
+	devRes, err := svcFail.QueryTopologyPaged(ctx, "default", "Device", 10, 0)
+	if err != nil {
+		t.Fatalf("QueryTopologyPaged(Device) should degrade gracefully on repo error, got: %v", err)
+	}
+	if devRes.Count != 2 || failRepo.batchCalls != 1 {
+		t.Errorf("degraded Device query = (count=%d, calls=%d), want (2, 1)", devRes.Count, failRepo.batchCalls)
 	}
 }
