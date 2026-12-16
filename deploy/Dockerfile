@@ -1,5 +1,9 @@
 # Stage 1: Build Web Frontend (Vite + React)
-FROM node:22-alpine AS web-builder
+ARG NODE_IMAGE=node:22-alpine
+ARG GO_IMAGE=golang:1.26-alpine
+ARG ALPINE_IMAGE=alpine:3.20
+
+FROM ${NODE_IMAGE} AS web-builder
 
 WORKDIR /web
 RUN npm config set registry https://registry.npmmirror.com
@@ -9,7 +13,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build Go Backend with Embedded Frontend (Single Binary)
-FROM golang:1.26-alpine AS app-builder
+FROM ${GO_IMAGE} AS app-builder
 
 WORKDIR /app
 ENV GOPROXY=https://goproxy.cn,direct
@@ -21,9 +25,10 @@ COPY --from=web-builder /web/dist ./internal/webfs/dist
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /server ./cmd/server
 
 # Stage 3: Minimal Alpine Runtime
-FROM alpine:3.19
+FROM ${ALPINE_IMAGE}
 
-RUN apk --no-cache add ca-certificates tzdata
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
+    apk --no-cache add ca-certificates tzdata
 WORKDIR /app
 
 COPY --from=app-builder /server .

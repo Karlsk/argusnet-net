@@ -79,7 +79,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      GRAPH_DRIVER: "pg_memory"
+      GRAPH_DRIVER: "${GRAPH_DRIVER:-pg_memory}"
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: password123
@@ -87,20 +87,26 @@ services:
       ONTOLOGY_DIR: /app/ontology
       SNAPSHOT_DIR: /app/snapshots
       # 数据源层与事件总线层
-      KAFKA_ENABLED: "false"
+      KAFKA_ENABLED: "${KAFKA_ENABLED:-false}"
       KAFKA_BROKERS: "kafka:9092"
       KAFKA_TOPIC: "sync-events"
       KAFKA_GROUP_ID: "network-twin"
-      EVENT_BUS_MODE: "channel"
+      EVENT_BUS_MODE: "${EVENT_BUS_MODE:-channel}"
       # PostgreSQL 元数据与用户仓储
       POSTGRES_ENABLED: "true"
       POSTGRES_URL: "postgres://twin:twin@postgres:5432/twin?sslmode=disable"
+      # 认证与 Bastion 受控 SSH / WebSSH
+      AUTH_ENABLED: "${AUTH_ENABLED:-true}"
+      AUTH_DEV_MODE: "${AUTH_DEV_MODE:-false}"
+      BASTION_AES_KEY: "${BASTION_AES_KEY:-}"
+      BASTION_CAST_MAX_TOTAL_MB: "${BASTION_CAST_MAX_TOTAL_MB:-5120}"
       # SOP 根因排障与 AIOps 诊断服务
-      SOP_ENABLED: "true"
-      SOP_BASE_URL: "http://172.17.1.227:5173"
-      SOP_WORKFLOW_ID: "nightgate_analysis"
+      SOP_ENABLED: "${SOP_ENABLED:-false}"
+      SOP_BASE_URL: "${SOP_BASE_URL:-http://172.17.1.227:5173}"
+      SOP_WORKFLOW_ID: "${SOP_WORKFLOW_ID:-nightgate_analysis}"
     volumes:
       - snapshot_data:/app/snapshots
+      - cast_data:/app/data/casts
     restart: unless-stopped
 
 volumes:
@@ -108,3 +114,4 @@ volumes:
   neo4j_logs:
   postgres_data:
   snapshot_data:
+  cast_data:
