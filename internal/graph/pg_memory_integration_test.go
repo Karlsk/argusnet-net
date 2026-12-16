@@ -12,6 +12,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -57,25 +58,10 @@ func TestPGMemoryGraph_Integration(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 
+	// 先在空库验证 000021 的可逆性，再按生产启动流程迁移到最新版本。
+	verifyGraphMigration(ctx, t, connStr, pool)
 	require.NoError(t, repository.RunMigrations(pool))
-
-	// 验证 000021 迁移创建的表和扩展列存在
-	for _, tbl := range []string{"graph_nodes", "graph_relations"} {
-		var exists bool
-		err = pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = $1)`, tbl,
-		).Scan(&exists)
-		require.NoError(t, err)
-		require.True(t, exists, "table %s should exist", tbl)
-	}
-	for _, col := range []string{"graph_hash", "compressed_graph_blob"} {
-		var exists bool
-		err = pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name = 'snapshots' AND column_name = $1)`, col,
-		).Scan(&exists)
-		require.NoError(t, err)
-		require.True(t, exists, "snapshots.%s should exist", col)
-	}
+	requireGraphSchema(ctx, t, pool, true)
 
 	// 初始化驱动并写入数据
 	g1, err := graph.NewPGMemoryGraph(ctx, pool, 2)
@@ -125,8 +111,12 @@ func TestPGMemoryGraph_Integration(t *testing.T) {
 	require.Empty(t, diff.AddedRels)
 	require.Empty(t, diff.RemovedRels)
 	require.Empty(t, diff.ChangedRels)
+}
 
-	// 验证 000021 down 迁移可逆性（单步回滚 000021）
+func verifyGraphMigration(ctx context.Context, t *testing.T, connStr string, pool *pgxpool.Pool) {
+	t.Helper()
+	const graphVersion = 21
+
 	sqlDB, err := sql.Open("pgx", connStr)
 	require.NoError(t, err)
 	defer sqlDB.Close()
@@ -137,12 +127,36 @@ func TestPGMemoryGraph_Integration(t *testing.T) {
 	require.NoError(t, err)
 	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
 	require.NoError(t, err)
-	require.NoError(t, m.Steps(-1))
+	defer func() {
+		sourceErr, databaseErr := m.Close()
+		require.NoError(t, sourceErr)
+		require.NoError(t, databaseErr)
+	}()
 
-	var nodesExists bool
-	err = pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'graph_nodes')`,
-	).Scan(&nodesExists)
-	require.NoError(t, err)
-	require.False(t, nodesExists, "graph_nodes should be dropped after down migration")
+	require.NoError(t, m.Migrate(graphVersion))
+	requireGraphSchema(ctx, t, pool, true)
+	require.NoError(t, m.Migrate(graphVersion-1))
+	requireGraphSchema(ctx, t, pool, false)
+	require.NoError(t, m.Migrate(graphVersion))
+	requireGraphSchema(ctx, t, pool, true)
+}
+
+func requireGraphSchema(ctx context.Context, t *testing.T, pool *pgxpool.Pool, wantPresent bool) {
+	t.Helper()
+	for _, tbl := range []string{"graph_nodes", "graph_relations"} {
+		var exists bool
+		err := pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl,
+		).Scan(&exists)
+		require.NoError(t, err)
+		require.Equal(t, wantPresent, exists, "table %s", tbl)
+	}
+	for _, col := range []string{"graph_hash", "compressed_graph_blob"} {
+		var exists bool
+		err := pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'snapshots' AND column_name = $1)`, col,
+		).Scan(&exists)
+		require.NoError(t, err)
+		require.Equal(t, wantPresent, exists, "snapshots.%s", col)
+	}
 }
