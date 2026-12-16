@@ -22,6 +22,8 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/observability"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
+	"gitlab.com/pml/network-digital-twin/pkg/crypto"
+	"gitlab.com/pml/network-digital-twin/pkg/utils"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -31,11 +33,13 @@ import (
 // 由 SyncService.FullSync / IncrementalSync 产出，
 // 上报给 MCP 层或日志系统。
 type SyncResult struct {
-	NodesCreated       int
-	RelationsCreated   int
-	OrphanEdgesSkipped int                           // 孤儿边计数 (可观测)
-	Warnings           []assembler.ValidationWarning // 校验警告
-	Duration           time.Duration
+	NodesCreated             int
+	RelationsCreated         int
+	OrphanEdgesSkipped       int                           // 孤儿边计数 (可观测)
+	CredentialsSynced        int                           // FullSync 自动绑定/刷新的设备 SSH 凭据数
+	CredentialsSkippedManual int                           // 因运维已手工绑定凭据而跳过的设备数
+	Warnings                 []assembler.ValidationWarning // 校验警告
+	Duration                 time.Duration
 }
 
 // SyncEvent 同步事件 (Webhook 触发)。
@@ -66,6 +70,9 @@ type SyncService struct {
 	autoCheckpointFunc   func() bool                       // 动态判定是否开启自动快照备份
 	deviceConfigRepo     repository.DeviceConfigRepository // 设备配置版本库（可为 nil）
 	deviceConfigSyncFunc func() bool                       // 动态判定是否开启全量同步设备配置备份
+	bastionRepo          repository.BastionRepository      // v5 spec_04b: 受控 SSH 凭据库（可为 nil）
+	bastionAESKey        []byte                            // v5 spec_04b: 32 字节 AES-256 加密密钥
+	credentialSyncFunc   func() bool                       // 动态判定是否开启全量同步设备 SSH 凭据
 }
 
 // SyncOption SyncService 选项函数。
@@ -107,6 +114,28 @@ func WithDeviceConfigSyncFunc(fn func() bool) SyncOption {
 	}
 }
 
+// WithBastionCredentialSync 注入 BastionRepository 与 32 字节 AES-256 密钥，
+// 使 FullSync 在释放 GraphLock 后自动将支持 DeviceCredentialFetcher 的连接器设备凭据加密同步至堡垒机库。
+func WithBastionCredentialSync(repo repository.BastionRepository, aesKey []byte) SyncOption {
+	return func(s *SyncService) {
+		s.bastionRepo = repo
+		if len(aesKey) > 0 {
+			s.bastionAESKey = append([]byte(nil), aesKey...)
+		} else {
+			s.bastionAESKey = nil
+		}
+	}
+}
+
+// WithCredentialSyncFunc 注入动态开关函数，控制 FullSync 是否同步设备 SSH 凭据（默认开启）。
+func WithCredentialSyncFunc(fn func() bool) SyncOption {
+	return func(s *SyncService) {
+		if fn != nil {
+			s.credentialSyncFunc = fn
+		}
+	}
+}
+
 // NewSyncService 创建 SyncService 实例。
 // publisher: 事件写入端（Channel 或 Kafka 实现）。
 // consumer: 事件消费端（与 publisher 共享底层通道，StartConsumer 通过此接口消费事件）。
@@ -131,6 +160,7 @@ func NewSyncService(
 		consumer:             consumer,
 		autoCheckpointFunc:   func() bool { return true },  // 默认开启
 		deviceConfigSyncFunc: func() bool { return false }, // 默认关闭
+		credentialSyncFunc:   func() bool { return true },  // 默认开启（repo/key 就绪时生效）
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -150,9 +180,14 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 
 	start := time.Now()
 
-	// 1. 持有写锁（defer 确保异常时也释放）
+	// 1. 持有写锁（显式追踪状态，确保 BulkCreate 完成后立即释放，避免持锁做锁外凭据同步/HTTP/PG I/O）
 	s.lock.Lock()
-	defer s.lock.Unlock()
+	lockHeld := true
+	defer func() {
+		if lockHeld {
+			s.lock.Unlock()
+		}
+	}()
 
 	// 2. ClearDB
 	if err := s.graph.ClearDB(ctx, "default"); err != nil {
@@ -206,19 +241,16 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 		return nil, fmt.Errorf("assemble graph: %w", err)
 	}
 
-	// 6. 批量写入 Neo4j
+	// 6. 批量写入图库
 	if err := s.graph.BulkCreate(ctx, "default", model.Nodes, model.Relations); err != nil {
 		observability.SyncOperationsTotal.WithLabelValues("full", "error").Inc()
 		s.recordSyncLog(ctx, "full", "failed", nil, start, err)
 		return nil, fmt.Errorf("bulk create: %w", err)
 	}
 
-	slog.Info("full sync completed",
-		"nodes", len(model.Nodes),
-		"relations", len(model.Relations),
-		"orphan_edges", len(warnings),
-		"duration_ms", time.Since(start).Milliseconds(),
-	)
+	// GraphLock 红线：图写入与内存数据捕获完毕立即释放写锁，不阻塞并发拓扑/爆炸半径查询
+	lockHeld = false
+	s.lock.Unlock()
 
 	result := &SyncResult{
 		NodesCreated:       len(model.Nodes),
@@ -228,8 +260,21 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 		Duration:           time.Since(start),
 	}
 
+	// 7. 锁外自动同步设备 SSH 凭据（按密钥指纹去重 + AES-256-GCM 加密 + 绝对保护运维手工绑定，失败仅降级 Warning）
+	s.syncDeviceCredentials(ctx, result)
+	result.Duration = time.Since(start)
+
+	slog.Info("full sync completed",
+		"nodes", len(model.Nodes),
+		"relations", len(model.Relations),
+		"orphan_edges", len(warnings),
+		"credentials_synced", result.CredentialsSynced,
+		"credentials_skipped_manual", result.CredentialsSkippedManual,
+		"duration_ms", result.Duration.Milliseconds(),
+	)
+
 	// V2-15: Prometheus 指标上报
-	duration := time.Since(start).Seconds()
+	duration := result.Duration.Seconds()
 	observability.SyncOperationsTotal.WithLabelValues("full", "success").Inc()
 	observability.SyncDuration.WithLabelValues("full").Observe(duration)
 	observability.SyncNodesCreated.Add(float64(result.NodesCreated))
@@ -596,4 +641,123 @@ func (s *SyncService) syncDeviceConfigsAsync(nodes []assembler.Node, snapshotNam
 		"success", atomic.LoadInt64(&successCount),
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
+}
+
+// syncDeviceCredentials 在 FullSync 释放 GraphLock 写锁后执行，将实现 DeviceCredentialFetcher 的连接器凭据
+// 按密钥 SHA-256 指纹去重、AES-256-GCM 加密后写入 ssh_credentials，并在不覆盖运维手工绑定的前提下绑定至 device_ext_attrs。
+// 任何异常均降级为脱敏 slog.Warn 与 ValidationWarning，绝不阻断 FullSync 主流程。
+func (s *SyncService) syncDeviceCredentials(ctx context.Context, result *SyncResult) {
+	if s.bastionRepo == nil || len(s.bastionAESKey) != 32 {
+		slog.Debug("skip device credential sync: bastion repo or valid 32-byte AES key not configured")
+		return
+	}
+	if s.credentialSyncFunc != nil && !s.credentialSyncFunc() {
+		return
+	}
+
+	syncedCredIDs := make(map[string]int64)
+	for _, meta := range s.registry.List() {
+		conn, err := s.registry.Get(meta.Name)
+		if err != nil {
+			continue
+		}
+		fetcher, ok := conn.(connector.DeviceCredentialFetcher)
+		if !ok {
+			continue
+		}
+
+		records, err := fetcher.FetchDeviceCredentials(ctx)
+		if err != nil {
+			slog.Warn("fetch device credentials failed", "connector", meta.Name, "error", err)
+			result.Warnings = append(result.Warnings, assembler.ValidationWarning{
+				Type:   "credential_sync_error",
+				Detail: fmt.Sprintf("connector %s: fetch credentials failed: %v", meta.Name, err),
+			})
+			continue
+		}
+
+		for _, rec := range records {
+			uid := utils.NormalizeDeviceUID(rec.DeviceUID)
+			username := strings.TrimSpace(rec.Username)
+			if uid == "" || username == "" || rec.PlainSecret == "" {
+				continue
+			}
+
+			connName := strings.TrimSpace(rec.ConnectorName)
+			if connName == "" {
+				connName = meta.Name
+			}
+			port := rec.SSHPort
+			if port <= 0 || port > 65535 {
+				port = 22
+			}
+			authType := strings.ToUpper(strings.TrimSpace(rec.AuthType))
+			if authType != "PRIVATE_KEY" {
+				authType = "PASSWORD"
+			}
+			privLevel := strings.ToUpper(strings.TrimSpace(rec.PrivilegeLevel))
+			if privLevel != "READ_WRITE" {
+				privLevel = "READ_ONLY"
+			}
+
+			fp := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s",
+				connName, username, authType, port, privLevel, rec.PlainSecret)))
+			credName := fmt.Sprintf("sync:%s:%s:%s", connName, username, hex.EncodeToString(fp[:6]))
+
+			credID, cached := syncedCredIDs[credName]
+			if !cached {
+				enc, encErr := crypto.EncryptAESGCM(s.bastionAESKey, rec.PlainSecret)
+				if encErr != nil {
+					slog.Warn("encrypt synced credential failed", "connector", connName, "device_uid", uid, "error", encErr)
+					result.Warnings = append(result.Warnings, assembler.ValidationWarning{
+						Type:   "credential_sync_error",
+						Detail: fmt.Sprintf("device %s: encrypt credential failed", uid),
+					})
+					continue
+				}
+				cred := &repository.SSHCredential{
+					CredName:        credName,
+					SSHPort:         port,
+					Username:        username,
+					AuthType:        authType,
+					EncryptedSecret: enc,
+					PrivilegeLevel:  privLevel,
+					CreatedBy:       "controller_sync",
+				}
+				if upsertErr := s.bastionRepo.UpsertSyncedCredential(ctx, cred); upsertErr != nil {
+					slog.Warn("upsert synced credential failed", "connector", connName, "cred_name", credName, "error", upsertErr)
+					result.Warnings = append(result.Warnings, assembler.ValidationWarning{
+						Type:   "credential_sync_error",
+						Detail: fmt.Sprintf("cred %s: upsert failed: %v", credName, upsertErr),
+					})
+					continue
+				}
+				credID = cred.ID
+				syncedCredIDs[credName] = credID
+			}
+
+			bound, bindErr := s.bastionRepo.BindSyncedDeviceCredential(ctx, uid, credID)
+			if bindErr != nil {
+				slog.Warn("bind synced device credential failed", "device_uid", uid, "cred_id", credID, "error", bindErr)
+				result.Warnings = append(result.Warnings, assembler.ValidationWarning{
+					Type:   "credential_sync_error",
+					Detail: fmt.Sprintf("device %s: bind credential failed: %v", uid, bindErr),
+				})
+				continue
+			}
+			if bound {
+				result.CredentialsSynced++
+			} else {
+				result.CredentialsSkippedManual++
+			}
+		}
+	}
+
+	if result.CredentialsSynced > 0 || result.CredentialsSkippedManual > 0 {
+		slog.Info("device credential sync completed",
+			"unique_credentials", len(syncedCredIDs),
+			"synced", result.CredentialsSynced,
+			"skipped_manual", result.CredentialsSkippedManual,
+		)
+	}
 }

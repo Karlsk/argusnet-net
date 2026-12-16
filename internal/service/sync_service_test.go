@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/schema"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
+	"gitlab.com/pml/network-digital-twin/pkg/crypto"
 )
 
 // nopEventBus 空操作事件总线，同时提供 EventPublisher 和 EventConsumer（用于不需要事件流的测试）。
@@ -1233,4 +1236,262 @@ func TestIncrementalSync_WithSyncLogRepo(t *testing.T) {
 	if rec.NodesCreated != 1 {
 		t.Errorf("NodesCreated = %d, want 1", rec.NodesCreated)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// spec 04b: FullSync 设备 SSH 凭据自动同步测试
+// ---------------------------------------------------------------------------
+
+type mockCredConnector struct {
+	*mockConnector
+	creds    []connector.DeviceCredentialRecord
+	fetchErr error
+	onFetch  func()
+}
+
+var _ connector.DeviceCredentialFetcher = (*mockCredConnector)(nil)
+
+func (m *mockCredConnector) FetchDeviceCredentials(_ context.Context) ([]connector.DeviceCredentialRecord, error) {
+	if m.onFetch != nil {
+		m.onFetch()
+	}
+	if m.fetchErr != nil {
+		return nil, m.fetchErr
+	}
+	return m.creds, nil
+}
+
+func TestFullSync_CredentialSync_DedupManualProtectionAndLockReleased(t *testing.T) {
+	reg := loadTestOntology(t)
+	aesKey := []byte("0123456789abcdef0123456789abcdef")
+
+	bastionRepo := repository.NewMemBastionRepository()
+	// 预先创建一条运维手工凭据并绑定到 DEV-MANUAL
+	manualEnc, err := crypto.EncryptAESGCM(aesKey, "ManualOnlyPass!")
+	if err != nil {
+		t.Fatalf("EncryptAESGCM failed: %v", err)
+	}
+	manualCred := &repository.SSHCredential{
+		CredName:        "ops-dedicated-ro",
+		SSHPort:         22,
+		Username:        "ops_ro",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: manualEnc,
+		PrivilegeLevel:  "READ_ONLY",
+		CreatedBy:       "ops",
+	}
+	if err := bastionRepo.CreateCredential(context.Background(), manualCred); err != nil {
+		t.Fatalf("CreateCredential failed: %v", err)
+	}
+	manualID := manualCred.ID
+	if err := bastionRepo.UpsertDeviceExtAttr(context.Background(), &repository.DeviceExtAttr{
+		DeviceUID:       "DEV-MANUAL",
+		SSHCredentialID: &manualID,
+		SiteLocation:    "北京核心机房",
+		UpdatedBy:       "ops",
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr failed: %v", err)
+	}
+
+	// 构造 10 台同账号密码设备 + 1 台人工绑定设备
+	creds := make([]connector.DeviceCredentialRecord, 0, 11)
+	devices := make([]connector.Resource, 0, 11)
+	for i := 1; i <= 10; i++ {
+		uid := fmt.Sprintf("NJ-PE-%02d", i)
+		devices = append(devices, connector.Resource{
+			Kind: "Device", ID: uid,
+			Properties: map[string]any{
+				"serial_number": uid, "hostname": uid, "vendor": "Huawei", "model": "CE6881", "status": "Up",
+			},
+		})
+		creds = append(creds, connector.DeviceCredentialRecord{
+			DeviceUID:      uid,
+			ConnectorName:  "ctrl-prod",
+			SSHPort:        22,
+			Username:       "netops",
+			AuthType:       "PASSWORD",
+			PlainSecret:    "SharedPass#2026",
+			PrivilegeLevel: "READ_ONLY",
+		})
+	}
+	creds = append(creds, connector.DeviceCredentialRecord{
+		DeviceUID:      "DEV-MANUAL",
+		ConnectorName:  "ctrl-prod",
+		SSHPort:        22,
+		Username:       "netops",
+		AuthType:       "PASSWORD",
+		PlainSecret:    "SharedPass#2026",
+		PrivilegeLevel: "READ_ONLY",
+	})
+
+	lock := snapshot.NewGraphLock()
+	lockWasFreeDuringFetch := false
+	credConn := &mockCredConnector{
+		mockConnector: &mockConnector{
+			name:        "ctrl-prod",
+			entityTypes: []string{"Device"},
+			resources:   map[string][]connector.Resource{"Device": devices},
+		},
+		creds: creds,
+		onFetch: func() {
+			// 验证 GraphLock 写锁已释放：能够立即获取 RLock() 绝不死锁
+			done := make(chan struct{})
+			go func() {
+				lock.RLock()
+				close(done)
+				lock.RUnlock()
+			}()
+			select {
+			case <-done:
+				lockWasFreeDuringFetch = true
+			case <-time.After(500 * time.Millisecond):
+				lockWasFreeDuringFetch = false
+			}
+		},
+	}
+
+	registry := connector.NewConnectorRegistry()
+	registry.Register(credConn)
+
+	svc := NewSyncService(
+		registry,
+		normalizer.NewNormalizer(reg),
+		assembler.NewGraphAssembler(reg),
+		&mockGraphDB{},
+		lock,
+		nopEventBus{},
+		nopEventBus{},
+		WithBastionCredentialSync(bastionRepo, aesKey),
+	)
+
+	res, err := svc.FullSync(context.Background())
+	if err != nil {
+		t.Fatalf("FullSync() error = %v", err)
+	}
+	if !lockWasFreeDuringFetch {
+		t.Fatal("GraphLock write lock must be released before syncDeviceCredentials runs")
+	}
+	if res.CredentialsSynced != 10 {
+		t.Errorf("CredentialsSynced = %d, want 10", res.CredentialsSynced)
+	}
+	if res.CredentialsSkippedManual != 1 {
+		t.Errorf("CredentialsSkippedManual = %d, want 1", res.CredentialsSkippedManual)
+	}
+
+	// 验证 10 台同账号密码设备去重为 1 条 controller_sync 凭据（加原本 1 条人工凭据 = 共 2 条）
+	allCreds, err := bastionRepo.ListCredentials(context.Background())
+	if err != nil {
+		t.Fatalf("ListCredentials failed: %v", err)
+	}
+	var syncedCred *repository.SSHCredential
+	syncedCount := 0
+	for _, c := range allCreds {
+		if c.CreatedBy == "controller_sync" {
+			syncedCount++
+			syncedCred = c
+		}
+	}
+	if syncedCount != 1 || syncedCred == nil {
+		t.Fatalf("expected exactly 1 deduplicated controller_sync credential, got %d (total=%d)", syncedCount, len(allCreds))
+	}
+	if !strings.HasPrefix(syncedCred.CredName, "sync:ctrl-prod:netops:") {
+		t.Errorf("unexpected credName = %q", syncedCred.CredName)
+	}
+	plain, err := crypto.DecryptAESGCM(aesKey, syncedCred.EncryptedSecret)
+	if err != nil || plain != "SharedPass#2026" {
+		t.Fatalf("DecryptAESGCM = (%q, %v), want SharedPass#2026", plain, err)
+	}
+
+	// 验证 10 台设备均绑定同一 syncedCred.ID，且 DEV-MANUAL 仍保留原 manualID
+	for i := 1; i <= 10; i++ {
+		uid := fmt.Sprintf("NJ-PE-%02d", i)
+		ext, gErr := bastionRepo.GetDeviceExtAttr(context.Background(), uid)
+		if gErr != nil || ext.SSHCredentialID == nil || *ext.SSHCredentialID != syncedCred.ID {
+			t.Fatalf("device %s binding = (%+v, %v), want credID=%d", uid, ext, gErr, syncedCred.ID)
+		}
+	}
+	manualExt, err := bastionRepo.GetDeviceExtAttr(context.Background(), "DEV-MANUAL")
+	if err != nil || manualExt.SSHCredentialID == nil || *manualExt.SSHCredentialID != manualID {
+		t.Fatalf("DEV-MANUAL binding must stay manualID=%d, got %+v, err=%v", manualID, manualExt, err)
+	}
+}
+
+func TestFullSync_CredentialSync_SkipWhenNoAESKeyDisabledOrFetchError(t *testing.T) {
+	reg := loadTestOntology(t)
+	aesKey := []byte("0123456789abcdef0123456789abcdef")
+
+	baseDevice := []connector.Resource{{
+		Kind: "Device", ID: "R1",
+		Properties: map[string]any{
+			"serial_number": "R1", "hostname": "R1", "vendor": "Huawei", "model": "NE40E", "status": "Up",
+		},
+	}}
+
+	// 1. 未配置 32 字节 AES Key -> 平滑跳过，FullSync 正常完成
+	t.Run("missing_aes_key", func(t *testing.T) {
+		bastionRepo := repository.NewMemBastionRepository()
+		registry := connector.NewConnectorRegistry()
+		registry.Register(&mockCredConnector{
+			mockConnector: &mockConnector{name: "c1", entityTypes: []string{"Device"}, resources: map[string][]connector.Resource{"Device": baseDevice}},
+			creds:         []connector.DeviceCredentialRecord{{DeviceUID: "R1", ConnectorName: "c1", Username: "u", PlainSecret: "p"}},
+		})
+		svc := NewSyncService(registry, normalizer.NewNormalizer(reg), assembler.NewGraphAssembler(reg), &mockGraphDB{}, snapshot.NewGraphLock(), nopEventBus{}, nopEventBus{},
+			WithBastionCredentialSync(bastionRepo, []byte("short-key")),
+		)
+		res, err := svc.FullSync(context.Background())
+		if err != nil {
+			t.Fatalf("FullSync error = %v", err)
+		}
+		if res.NodesCreated != 1 || res.CredentialsSynced != 0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		creds, _ := bastionRepo.ListCredentials(context.Background())
+		if len(creds) != 0 {
+			t.Fatalf("expected 0 credentials without valid AES key, got %d", len(creds))
+		}
+	})
+
+	// 2. 动态开关关闭 -> 跳过
+	t.Run("disabled_by_func", func(t *testing.T) {
+		bastionRepo := repository.NewMemBastionRepository()
+		registry := connector.NewConnectorRegistry()
+		registry.Register(&mockCredConnector{
+			mockConnector: &mockConnector{name: "c1", entityTypes: []string{"Device"}, resources: map[string][]connector.Resource{"Device": baseDevice}},
+			creds:         []connector.DeviceCredentialRecord{{DeviceUID: "R1", ConnectorName: "c1", Username: "u", PlainSecret: "p"}},
+		})
+		svc := NewSyncService(registry, normalizer.NewNormalizer(reg), assembler.NewGraphAssembler(reg), &mockGraphDB{}, snapshot.NewGraphLock(), nopEventBus{}, nopEventBus{},
+			WithBastionCredentialSync(bastionRepo, aesKey),
+			WithCredentialSyncFunc(func() bool { return false }),
+		)
+		res, err := svc.FullSync(context.Background())
+		if err != nil || res.CredentialsSynced != 0 {
+			t.Fatalf("unexpected result=(%+v, %v)", res, err)
+		}
+	})
+
+	// 3. 连接器拉取凭据失败 -> 降级 Warning，绝不阻断 FullSync
+	t.Run("fetch_error_non_blocking", func(t *testing.T) {
+		bastionRepo := repository.NewMemBastionRepository()
+		registry := connector.NewConnectorRegistry()
+		registry.Register(&mockCredConnector{
+			mockConnector: &mockConnector{name: "c-err", entityTypes: []string{"Device"}, resources: map[string][]connector.Resource{"Device": baseDevice}},
+			fetchErr:      errors.New("controller credential endpoint timeout"),
+		})
+		svc := NewSyncService(registry, normalizer.NewNormalizer(reg), assembler.NewGraphAssembler(reg), &mockGraphDB{}, snapshot.NewGraphLock(), nopEventBus{}, nopEventBus{},
+			WithBastionCredentialSync(bastionRepo, aesKey),
+		)
+		res, err := svc.FullSync(context.Background())
+		if err != nil {
+			t.Fatalf("FullSync must not fail on credential fetch error: %v", err)
+		}
+		foundWarn := false
+		for _, w := range res.Warnings {
+			if w.Type == "credential_sync_error" {
+				foundWarn = true
+			}
+		}
+		if !foundWarn {
+			t.Fatalf("expected credential_sync_error warning, got %+v", res.Warnings)
+		}
+	})
 }
