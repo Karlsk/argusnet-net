@@ -46,6 +46,24 @@ type DeviceConfigFetcher interface {
 	FetchCurrentConfig(ctx context.Context, peName string) (string, error)
 }
 
+// DeviceCredentialRecord 表示连接器采集到的单台设备 SSH 登录凭据。
+// PlainSecret 为明文密码或私钥，严禁写入日志、Resource.Properties 或 GraphDB。
+type DeviceCredentialRecord struct {
+	DeviceUID      string // 设备标识（serial_number / hostname / device:<uid>，落库前统一 NormalizeDeviceUID）
+	ConnectorName  string // 来源连接器名（如 "controller_prod"）
+	SSHPort        int    // 默认 22（<=0 或 >65535 时回退 22）
+	Username       string // 登录用户名（为空时跳过该条）
+	AuthType       string // "PASSWORD" | "PRIVATE_KEY"，留空默认 "PASSWORD"
+	PlainSecret    string // 明文密钥（为空时跳过该条）
+	PrivilegeLevel string // "READ_ONLY" | "READ_WRITE"，留空默认 "READ_ONLY"
+}
+
+// DeviceCredentialFetcher 可选扩展接口：支持在全量同步期间提取设备 SSH 凭据的连接器。
+// 与 DeviceConfigFetcher 一致，未实现的连接器在 FullSync 中自然跳过。
+type DeviceCredentialFetcher interface {
+	FetchDeviceCredentials(ctx context.Context) ([]DeviceCredentialRecord, error)
+}
+
 // ConnectorRegistry 连接器注册中心。
 // 以 Connector 的 Metadata().Name 为 key 存储连接器。
 type ConnectorRegistry struct {

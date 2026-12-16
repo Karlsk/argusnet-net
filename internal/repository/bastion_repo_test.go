@@ -666,3 +666,174 @@ func TestPGBastionRepository_AuditsSQLPaths(t *testing.T) {
 		t.Errorf("UpdateAudit(0 rows) = %v, want ErrBastionAuditNotFound", err)
 	}
 }
+
+func TestMemBastionRepository_SyncedCredentialAndManualProtection(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemBastionRepository()
+
+	// 1. UpsertSyncedCredential 创建并幂等更新 controller_sync 凭据
+	syncCred := &SSHCredential{
+		CredName:        "sync:ctrl-1:netops:aabbcc112233",
+		SSHPort:         22,
+		Username:        "netops",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: "enc-v1",
+		PrivilegeLevel:  "READ_ONLY",
+	}
+	if err := repo.UpsertSyncedCredential(ctx, syncCred); err != nil {
+		t.Fatalf("UpsertSyncedCredential create failed: %v", err)
+	}
+	if syncCred.ID <= 0 || syncCred.CreatedBy != "controller_sync" || !syncCred.HasSecret {
+		t.Fatalf("unexpected synced credential: %+v", syncCred)
+	}
+	firstID := syncCred.ID
+
+	syncCredUpdate := &SSHCredential{
+		CredName:        syncCred.CredName,
+		SSHPort:         2222,
+		Username:        "netops",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: "enc-v2",
+		PrivilegeLevel:  "READ_WRITE",
+	}
+	if err := repo.UpsertSyncedCredential(ctx, syncCredUpdate); err != nil {
+		t.Fatalf("UpsertSyncedCredential update failed: %v", err)
+	}
+	if syncCredUpdate.ID != firstID {
+		t.Fatalf("expected same ID %d on upsert, got %d", firstID, syncCredUpdate.ID)
+	}
+	gotCred, err := repo.GetCredential(ctx, firstID)
+	if err != nil || gotCred.SSHPort != 2222 || gotCred.EncryptedSecret != "enc-v2" {
+		t.Fatalf("expected updated controller_sync credential, got %+v, err=%v", gotCred, err)
+	}
+
+	// 2. 同名人工凭据严禁被 controller_sync 覆盖
+	manualCred := &SSHCredential{
+		CredName:        "sync:ctrl-1:manual:001122334455",
+		SSHPort:         22,
+		Username:        "ops-admin",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: "enc-manual-secret",
+		PrivilegeLevel:  "READ_ONLY",
+		CreatedBy:       "admin",
+	}
+	if err := repo.CreateCredential(ctx, manualCred); err != nil {
+		t.Fatalf("CreateCredential manual failed: %v", err)
+	}
+	conflictSync := &SSHCredential{
+		CredName:        manualCred.CredName,
+		SSHPort:         9999,
+		Username:        "attacker",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: "enc-overwrite",
+		PrivilegeLevel:  "READ_WRITE",
+	}
+	if err := repo.UpsertSyncedCredential(ctx, conflictSync); err != nil {
+		t.Fatalf("UpsertSyncedCredential conflict failed: %v", err)
+	}
+	stillManual, err := repo.GetCredential(ctx, manualCred.ID)
+	if err != nil || stillManual.EncryptedSecret != "enc-manual-secret" || stillManual.SSHPort != 22 || stillManual.CreatedBy != "admin" {
+		t.Fatalf("manual credential must not be overwritten: %+v, err=%v", stillManual, err)
+	}
+
+	// 3. BindSyncedDeviceCredential 首次绑定新建 controller_sync 记录
+	bound, err := repo.BindSyncedDeviceCredential(ctx, "device:NJ-PE-01", firstID)
+	if err != nil || !bound {
+		t.Fatalf("BindSyncedDeviceCredential(new) = (%v, %v), want (true, nil)", bound, err)
+	}
+	ext1, err := repo.GetDeviceExtAttr(ctx, "NJ-PE-01")
+	if err != nil || ext1.SSHCredentialID == nil || *ext1.SSHCredentialID != firstID || ext1.UpdatedBy != "controller_sync" {
+		t.Fatalf("unexpected ext1: %+v, err=%v", ext1, err)
+	}
+
+	// 4. 运维手工预填机房/责任人/管理 IP/标签但未绑定凭据（ssh_credential_id == nil）-> 无损补齐凭据，100% 保留原扩展字段
+	if err := repo.UpsertDeviceExtAttr(ctx, &DeviceExtAttr{
+		DeviceUID:      "NJ-PE-02",
+		MgmtIPOverride: "10.99.0.2",
+		SiteLocation:   "南京骨干机房 A3",
+		OwnerTeam:      "核心网团队",
+		CustomTags:     map[string]any{"tier": "core"},
+		UpdatedBy:      "ops-alice",
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr(partial) failed: %v", err)
+	}
+	bound2, err := repo.BindSyncedDeviceCredential(ctx, "NJ-PE-02", firstID)
+	if err != nil || !bound2 {
+		t.Fatalf("BindSyncedDeviceCredential(null cred) = (%v, %v), want (true, nil)", bound2, err)
+	}
+	ext2, err := repo.GetDeviceExtAttr(ctx, "NJ-PE-02")
+	if err != nil || ext2.SSHCredentialID == nil || *ext2.SSHCredentialID != firstID {
+		t.Fatalf("expected ssh_credential_id filled, got %+v, err=%v", ext2, err)
+	}
+	if ext2.MgmtIPOverride != "10.99.0.2" || ext2.SiteLocation != "南京骨干机房 A3" || ext2.OwnerTeam != "核心网团队" || ext2.CustomTags["tier"] != "core" {
+		t.Fatalf("manual ext fields must be preserved 100%%, got %+v", ext2)
+	}
+
+	// 5. 运维手工绑定凭据 manualCred -> 后续 FullSync 绝对不覆盖，返回 (false, nil)
+	manualID := manualCred.ID
+	if err := repo.UpsertDeviceExtAttr(ctx, &DeviceExtAttr{
+		DeviceUID:       "NJ-PE-03",
+		SSHCredentialID: &manualID,
+		SiteLocation:    "上海机房",
+		UpdatedBy:       "ops-bob",
+	}); err != nil {
+		t.Fatalf("UpsertDeviceExtAttr(manual bind) failed: %v", err)
+	}
+	bound3, err := repo.BindSyncedDeviceCredential(ctx, "NJ-PE-03", firstID)
+	if err != nil || bound3 {
+		t.Fatalf("BindSyncedDeviceCredential(manual bound) = (%v, %v), want (false, nil)", bound3, err)
+	}
+	ext3, err := repo.GetDeviceExtAttr(ctx, "NJ-PE-03")
+	if err != nil || ext3.SSHCredentialID == nil || *ext3.SSHCredentialID != manualID {
+		t.Fatalf("manual credential binding must remain intact, got %+v, err=%v", ext3, err)
+	}
+}
+
+func TestPGBastionRepository_SyncedCredentialSQLPaths(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	var capturedSQL string
+	pg := &bastionMockPG{
+		queryRowFn: func(sql string, _ ...any) pgx.Row {
+			capturedSQL = sql
+			if strings.Contains(sql, "INSERT INTO ssh_credentials") {
+				return &bastionMockRow{vals: []any{int64(77), now, now}}
+			}
+			if strings.Contains(sql, "INSERT INTO device_ext_attrs") {
+				return &bastionMockRow{vals: []any{"NJ-PE-01"}}
+			}
+			return &bastionMockRow{err: pgx.ErrNoRows}
+		},
+	}
+	repo := &pgBastionRepo{db: pg}
+
+	cred := &SSHCredential{
+		CredName:        "sync:ctrl:netops:1234567890ab",
+		SSHPort:         22,
+		Username:        "netops",
+		AuthType:        "PASSWORD",
+		EncryptedSecret: "enc-xyz",
+		PrivilegeLevel:  "READ_ONLY",
+	}
+	if err := repo.UpsertSyncedCredential(ctx, cred); err != nil {
+		t.Fatalf("PG UpsertSyncedCredential failed: %v", err)
+	}
+	if cred.ID != 77 || !strings.Contains(capturedSQL, "ON CONFLICT (cred_name) DO UPDATE") || !strings.Contains(capturedSQL, "controller_sync") {
+		t.Fatalf("unexpected PG UpsertSyncedCredential result/sql: id=%d sql=%s", cred.ID, capturedSQL)
+	}
+
+	bound, err := repo.BindSyncedDeviceCredential(ctx, "device:NJ-PE-01", 77)
+	if err != nil || !bound || !strings.Contains(capturedSQL, "WHERE device_ext_attrs.ssh_credential_id IS NULL") {
+		t.Fatalf("PG BindSyncedDeviceCredential(bound) = (%v, %v), sql=%s", bound, err, capturedSQL)
+	}
+
+	// pgx.ErrNoRows 表示命中人工绑定保护规则 -> 返回 (false, nil)
+	pg.queryRowFn = func(_ string, _ ...any) pgx.Row {
+		return &bastionMockRow{err: pgx.ErrNoRows}
+	}
+	boundManual, err := repo.BindSyncedDeviceCredential(ctx, "NJ-PE-01", 77)
+	if err != nil || boundManual {
+		t.Fatalf("PG BindSyncedDeviceCredential(manual protected) = (%v, %v), want (false, nil)", boundManual, err)
+	}
+}
