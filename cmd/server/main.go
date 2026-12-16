@@ -345,6 +345,21 @@ func main() {
 	// 所有外部数据源（包括拓扑变更流与监控告警流）已全面升级为 Keep 风格的 Data Providers 中台体系，
 	// 由下方 ProviderManager 从 data_providers 专表动态加载、按需拉起并统一调度生命周期。
 
+	// 7.0 前置初始化 BastionRepository（SSH 凭据与设备人工扩展属性），供 SyncService FullSync 凭据同步与下游服务复用
+	var bastionRepo repository.BastionRepository
+	if pgPool != nil {
+		bastionRepo = repository.NewPGBastionRepository(pgPool)
+		slog.Info("postgresql bastion repository enabled")
+	} else {
+		bastionRepo = repository.NewMemBastionRepository()
+		slog.Info("memory bastion repository enabled (fallback)")
+	}
+	if len(cfg.Bastion.AESKey) != 32 {
+		slog.Warn("bastion.aes_key is not configured or not 32 bytes; SSH credential writes and FullSync credential sync will be skipped",
+			"configured_len", len(cfg.Bastion.AESKey),
+		)
+	}
+
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
 	var deviceConfigRepo repository.DeviceConfigRepository
@@ -375,6 +390,10 @@ func main() {
 		}
 		return false
 	}))
+	if bastionRepo != nil && len(cfg.Bastion.AESKey) == 32 {
+		syncOpts = append(syncOpts, service.WithBastionCredentialSync(bastionRepo, []byte(cfg.Bastion.AESKey)))
+		slog.Info("fullsync device SSH credential sync enabled")
+	}
 
 	syncSvc := service.NewSyncService(
 		connRegistry, norm, asm, gdb, lock, publisher, consumer, syncOpts...,
@@ -428,21 +447,6 @@ func main() {
 	alertSvc := service.NewAlertService(alertAgg, alertRepo)
 	if err := alertSvc.InitFromRepo(ctx); err != nil {
 		slog.Warn("init alert service from repo failed", "error", err)
-	}
-
-	// 10.1.5 初始化 BastionRepository（SSH 凭据与设备人工扩展属性）并校验 AES-256 密钥长度
-	var bastionRepo repository.BastionRepository
-	if pgPool != nil {
-		bastionRepo = repository.NewPGBastionRepository(pgPool)
-		slog.Info("postgresql bastion repository enabled")
-	} else {
-		bastionRepo = repository.NewMemBastionRepository()
-		slog.Info("memory bastion repository enabled (fallback)")
-	}
-	if len(cfg.Bastion.AESKey) != 32 {
-		slog.Warn("bastion.aes_key is not configured or not 32 bytes; SSH credential writes will be rejected",
-			"configured_len", len(cfg.Bastion.AESKey),
-		)
 	}
 
 	// 10.2 初始化 AnalysisService (支持快照拓扑、时间轴聚合与设备人工扩展属性自动左联)

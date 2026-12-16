@@ -55,12 +55,12 @@
 | 9 | 告警与根因排障 | `internal/alert/`, `internal/sop/` | 告警归一化/去重/聚合/关联/静默防抖、事件收敛（Incident）、外部 SOP 流式 RCA 与 v5 `IncidentHandler`/Outbox |
 | 10 | 数据源与遥测 | `internal/provider/` | 外部数据源管理与 InfluxDB 时序指标查询 |
 | 11 | 认证与用户 | `internal/user/`, `pkg/auth/` | JWT、OAuth2、静态 API Key 与 RBAC 角色管理 |
-| 12 | 业务编排层 | `internal/service/` | `SyncService`/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
+| 12 | 业务编排层 | `internal/service/` | `SyncService`（含 `FullSync` 释放 `GraphLock` 后的可选 `DeviceCredentialFetcher` 凭据指纹去重同步与人工覆盖保护）/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
 | 13 | MCP Server | `internal/mcp/` | 8+ 个 MCP 工具注册（`NewNetworkTwinServer(..., opts ...MCPOption)`）与执行层，与 `internal/api/handlers/mcp.go` 元数据双端同步 |
 | 14 | Gin HTTP API | `internal/api/` | 路由注册、中间件链、`response` 统一信封与 6 位 `HHHMMX` 错误码、Batfish 导出与 SPA 路由兜底 |
 | 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化（含 `/bastion` 堡垒机凭据/审计与 `asciinema-player` 录像回放页、可复用 `<WebSSHTerminalDrawer />` 终端抽屉及拓扑详情“打开终端”入口）；`webfs` 内嵌 `all:dist` |
 | 16 | 可观测与配置 | `internal/observability/`, `internal/config/` | 彩色 slog、Prometheus 指标、OTel Tracing、Viper 配置加载与 env 覆盖 |
-| 17 | 受控 SSH 网关（v5） | `internal/bastion/` | 设备扩展属性、AES-256-GCM SSH 凭据、AI 专属只读 SSH 池（`1+8` 串行队列/白名单/脏 Shell 销毁）、独立直连 WebSSH + 一次性 Ticket + `.cast` 录像审计 |
+| 17 | 受控 SSH 网关（v5） | `internal/bastion/` | 设备扩展属性、AES-256-GCM SSH 凭据（支持 `FullSync` 无侵入自动同步去重且绝不覆盖运维手工绑定）、AI 专属只读 SSH 池（`1+8` 串行队列/白名单/脏 Shell 销毁）、独立直连 WebSSH + 一次性 Ticket + `.cast.gz` 录像审计 |
 
 ---
 

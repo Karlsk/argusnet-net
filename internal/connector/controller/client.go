@@ -30,6 +30,8 @@ type ControllerClient struct {
 
 	// API 路径配置（可从 YAML config.api_paths 覆盖）
 	apiPaths ControllerAPIPaths
+	// 可选凭据字段名映射（可从 YAML config.credential_field_map 覆盖）
+	credentialFieldMap map[string]string
 
 	// Token 管理
 	tokenURL     string
@@ -70,8 +72,9 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		desSecretKey = "9mng65v8jf4lxn93nabf981m" // 默认密钥
 	}
 
-	// 解析 api_paths 配置（未配置则使用默认值）
+	// 解析 api_paths 与可选 credential_field_map 配置
 	apiPaths := parseAPIPaths(cfg)
+	credFieldMap := parseStringMap(cfg, "credential_field_map")
 
 	slog.Info("NewControllerClient parsed config",
 		"name", name,
@@ -84,17 +87,36 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 	)
 
 	return &ControllerClient{
-		http:         client,
-		name:         name,
-		baseURL:      baseURL,
-		apiPaths:     apiPaths,
-		tokenURL:     tokenURL,
-		username:     username,
-		password:     password,
-		deviceID:     deviceID,
-		desSecretKey: desSecretKey,
-		cacheTTL:     5 * time.Minute,
+		http:               client,
+		name:               name,
+		baseURL:            baseURL,
+		apiPaths:           apiPaths,
+		credentialFieldMap: credFieldMap,
+		tokenURL:           tokenURL,
+		username:           username,
+		password:           password,
+		deviceID:           deviceID,
+		desSecretKey:       desSecretKey,
+		cacheTTL:           5 * time.Minute,
 	}
+}
+
+func parseStringMap(cfg map[string]any, key string) map[string]string {
+	raw, ok := cfg[key]
+	if !ok {
+		return nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			out[k] = strings.TrimSpace(s)
+		}
+	}
+	return out
 }
 
 // mapKeys 返回 map 的所有 key，用于调试日志。

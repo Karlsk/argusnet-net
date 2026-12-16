@@ -22,7 +22,11 @@ type ControllerConnector struct {
 }
 
 // 编译时接口满足检查
-var _ connector.Connector = (*ControllerConnector)(nil)
+var (
+	_ connector.Connector               = (*ControllerConnector)(nil)
+	_ connector.DeviceConfigFetcher     = (*ControllerConnector)(nil)
+	_ connector.DeviceCredentialFetcher = (*ControllerConnector)(nil)
+)
 
 // NewControllerConnector 创建 ControllerConnector 实例（注入 ControllerClient）。
 func NewControllerConnector(name string, client *ControllerClient, entityTypes []string, baseURL string) *ControllerConnector {
@@ -56,6 +60,26 @@ func (c *ControllerConnector) Ping(ctx context.Context) error {
 // FetchCurrentConfig 获取设备当前运行配置（委托给 ControllerClient，实现 DeviceConfigFetcher）。
 func (c *ControllerConnector) FetchCurrentConfig(ctx context.Context, peName string) (string, error) {
 	return c.client.FetchCurrentConfig(ctx, peName)
+}
+
+// FetchDeviceCredentials 从控制器独立凭据端点或设备列表内联字段提取设备 SSH 登录凭据（实现 DeviceCredentialFetcher）。
+// 严禁打印或向图节点写入任何明文密码/私钥。
+func (c *ControllerConnector) FetchDeviceCredentials(ctx context.Context) ([]connector.DeviceCredentialRecord, error) {
+	rawList, err := c.client.FetchDeviceCredentialsRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(rawList) == 0 {
+		return nil, nil
+	}
+
+	records := make([]connector.DeviceCredentialRecord, 0, len(rawList))
+	for _, raw := range rawList {
+		if rec, ok := extractDeviceCredential(c.name, raw, c.client.credentialFieldMap); ok {
+			records = append(records, rec)
+		}
+	}
+	return records, nil
 }
 
 // Collect 全量拉取指定实体类型的数据。

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"gitlab.com/pml/network-digital-twin/internal/connector"
@@ -582,6 +583,101 @@ func transformSegmentList(tunnelID string, pathIndex int, raw map[string]any) ma
 	props["hop_count"] = len(hops)
 
 	return props
+}
+
+// extractDeviceCredential 从控制器设备条目或独立凭据响应中提取单台设备的 SSH 凭据记录。
+// 仅在同时具备有效 deviceUID、username 和 plainSecret 时返回 ok=true；严禁输出至图节点属性或日志。
+func extractDeviceCredential(connectorName string, raw map[string]any, fieldMap map[string]string) (connector.DeviceCredentialRecord, bool) {
+	if raw == nil {
+		return connector.DeviceCredentialRecord{}, false
+	}
+
+	deviceUID := firstMappedString(raw, fieldMap["device_uid"], "name", "device_uid", "device-uid", "serial_number", "serial-number", "hostname")
+	username := firstMappedString(raw, fieldMap["username"], "ssh-username", "ssh_username", "username", "login-user")
+	if deviceUID == "" || username == "" {
+		return connector.DeviceCredentialRecord{}, false
+	}
+
+	privateKey := firstMappedString(raw, fieldMap["private_key"], "ssh-private-key", "ssh_private_key", "private_key", "private-key")
+	password := firstMappedString(raw, fieldMap["password"], "ssh-password", "ssh_password", "password", "login-password")
+
+	authType := "PASSWORD"
+	plainSecret := password
+	if privateKey != "" {
+		authType = "PRIVATE_KEY"
+		plainSecret = privateKey
+	}
+	if plainSecret == "" {
+		return connector.DeviceCredentialRecord{}, false
+	}
+
+	port := firstMappedInt(raw, fieldMap["ssh_port"], "ssh-port", "ssh_port", "port")
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+
+	priv := strings.ToUpper(firstMappedString(raw, fieldMap["privilege_level"], "privilege-level", "privilege_level"))
+	if priv != "READ_ONLY" && priv != "READ_WRITE" {
+		priv = "READ_ONLY"
+	}
+
+	return connector.DeviceCredentialRecord{
+		DeviceUID:      deviceUID,
+		ConnectorName:  connectorName,
+		SSHPort:        port,
+		Username:       username,
+		AuthType:       authType,
+		PlainSecret:    plainSecret,
+		PrivilegeLevel: priv,
+	}, true
+}
+
+func firstMappedString(raw map[string]any, customKey string, defaults ...string) string {
+	if customKey != "" {
+		if v, ok := raw[customKey].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	for _, k := range defaults {
+		if v, ok := raw[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func firstMappedInt(raw map[string]any, customKey string, defaults ...string) int {
+	check := func(k string) (int, bool) {
+		if k == "" {
+			return 0, false
+		}
+		val, exists := raw[k]
+		if !exists || val == nil {
+			return 0, false
+		}
+		switch v := val.(type) {
+		case int:
+			return v, true
+		case int64:
+			return int(v), true
+		case float64:
+			return int(v), true
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return n, true
+			}
+		}
+		return 0, false
+	}
+	if n, ok := check(customKey); ok {
+		return n
+	}
+	for _, k := range defaults {
+		if n, ok := check(k); ok {
+			return n
+		}
+	}
+	return 0
 }
 
 // 确保 connector.Resource 被引用

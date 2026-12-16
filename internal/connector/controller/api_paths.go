@@ -6,13 +6,14 @@ package controller
 // 默认路径内嵌在 defaultAPIPaths() 中，可通过 YAML config.api_paths 覆盖任意路径。
 type ControllerAPIPaths struct {
 	// ── 拓扑采集（Collect 管线使用）──
-	Devices      string // GET 设备全量列表
-	Links        string // GET 链路全量列表
-	Alarms       string // GET 告警列表
-	L3VPNs       string // GET L3VPN 分页列表
-	L2VPNs       string // GET L2VPN 分页列表
-	Tunnels      string // GET SR-TE 隧道全量列表
-	SegmentLists string // GET SR-TE 隧道策略分页列表（提取 Segment List）
+	Devices           string // GET 设备全量列表
+	Links             string // GET 链路全量列表
+	Alarms            string // GET 告警列表
+	L3VPNs            string // GET L3VPN 分页列表
+	L2VPNs            string // GET L2VPN 分页列表
+	Tunnels           string // GET SR-TE 隧道全量列表
+	SegmentLists      string // GET SR-TE 隧道策略分页列表（提取 Segment List）
+	DeviceCredentials string // GET 可选独立设备 SSH 凭据端点（留空时复用 Devices 列表内联字段）
 
 	// ── Restconf RPC（ISIS/BGP 采集 + 运维查询）──
 	ISISNeighbors string // POST ISIS 邻居查询
@@ -93,6 +94,9 @@ func applyAPIPathOverride(target *ControllerAPIPaths, override map[string]string
 	}
 	if v, ok := override["segment_lists"]; ok && v != "" {
 		target.SegmentLists = v
+	}
+	if v, ok := override["device_credentials"]; ok && v != "" {
+		target.DeviceCredentials = v
 	}
 
 	if v, ok := override["isis_neighbors"]; ok && v != "" {

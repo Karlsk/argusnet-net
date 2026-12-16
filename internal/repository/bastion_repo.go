@@ -66,6 +66,8 @@ type BastionRepository interface {
 	DeleteCredential(ctx context.Context, id int64, force bool) error
 	GetCredential(ctx context.Context, id int64) (*SSHCredential, error)
 	ListCredentials(ctx context.Context) ([]*SSHCredential, error)
+	UpsertSyncedCredential(ctx context.Context, cred *SSHCredential) error
+	BindSyncedDeviceCredential(ctx context.Context, deviceUID string, credID int64) (bound bool, err error)
 	UpsertDeviceExtAttr(ctx context.Context, attr *DeviceExtAttr) error
 	GetDeviceExtAttr(ctx context.Context, deviceUID string) (*DeviceExtAttr, error)
 	BatchGetDeviceExtAttrs(ctx context.Context, deviceUIDs []string) (map[string]*DeviceExtAttr, error)
@@ -327,6 +329,64 @@ func (r *pgBastionRepo) BatchGetDeviceExtAttrs(ctx context.Context, deviceUIDs [
 	return res, nil
 }
 
+const syncedCredentialOwner = "controller_sync"
+
+func (r *pgBastionRepo) UpsertSyncedCredential(ctx context.Context, cred *SSHCredential) error {
+	if cred == nil {
+		return errors.New("pg bastion repo: credential must not be nil")
+	}
+	err := r.db.QueryRow(ctx,
+		`INSERT INTO ssh_credentials
+		 (cred_name, ssh_port, username, auth_type, encrypted_secret, privilege_level, created_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'controller_sync')
+		 ON CONFLICT (cred_name) DO UPDATE SET
+		   ssh_port         = CASE WHEN ssh_credentials.created_by = 'controller_sync' THEN EXCLUDED.ssh_port ELSE ssh_credentials.ssh_port END,
+		   username         = CASE WHEN ssh_credentials.created_by = 'controller_sync' THEN EXCLUDED.username ELSE ssh_credentials.username END,
+		   auth_type        = CASE WHEN ssh_credentials.created_by = 'controller_sync' THEN EXCLUDED.auth_type ELSE ssh_credentials.auth_type END,
+		   encrypted_secret = CASE WHEN ssh_credentials.created_by = 'controller_sync' THEN EXCLUDED.encrypted_secret ELSE ssh_credentials.encrypted_secret END,
+		   privilege_level  = CASE WHEN ssh_credentials.created_by = 'controller_sync' THEN EXCLUDED.privilege_level ELSE ssh_credentials.privilege_level END,
+		   updated_at       = CURRENT_TIMESTAMP(3)
+		 RETURNING id, created_at, updated_at`,
+		cred.CredName, cred.SSHPort, cred.Username, cred.AuthType, cred.EncryptedSecret, cred.PrivilegeLevel,
+	).Scan(&cred.ID, &cred.CreatedAt, &cred.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("pg bastion repo: upsert synced credential %q: %w", cred.CredName, err)
+	}
+	cred.CreatedBy = syncedCredentialOwner
+	cred.HasSecret = cred.EncryptedSecret != ""
+	return nil
+}
+
+func (r *pgBastionRepo) BindSyncedDeviceCredential(ctx context.Context, deviceUID string, credID int64) (bool, error) {
+	uid := utils.NormalizeDeviceUID(deviceUID)
+	if uid == "" {
+		return false, errors.New("pg bastion repo: device_uid must not be empty")
+	}
+	var returnedUID string
+	err := r.db.QueryRow(ctx,
+		`INSERT INTO device_ext_attrs (device_uid, ssh_credential_id, updated_by)
+		 VALUES ($1, $2, 'controller_sync')
+		 ON CONFLICT (device_uid) DO UPDATE SET
+		   ssh_credential_id = EXCLUDED.ssh_credential_id,
+		   updated_by        = CASE
+		                         WHEN device_ext_attrs.updated_by = '' THEN 'controller_sync'
+		                         ELSE device_ext_attrs.updated_by
+		                       END,
+		   updated_at        = CURRENT_TIMESTAMP(3)
+		 WHERE device_ext_attrs.ssh_credential_id IS NULL
+		    OR device_ext_attrs.updated_by IN ('', 'controller_sync')
+		 RETURNING device_uid`,
+		uid, credID,
+	).Scan(&returnedUID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("pg bastion repo: bind synced device credential %q: %w", uid, err)
+	}
+	return true, nil
+}
+
 // ---------------------------------------------------------------------------
 // 内存实现（无 PG 时降级 & 单元测试）
 // ---------------------------------------------------------------------------
@@ -525,6 +585,77 @@ func (r *memBastionRepo) BatchGetDeviceExtAttrs(_ context.Context, deviceUIDs []
 		}
 	}
 	return res, nil
+}
+
+func (r *memBastionRepo) UpsertSyncedCredential(_ context.Context, cred *SSHCredential) error {
+	if cred == nil {
+		return errors.New("mem bastion repo: credential must not be nil")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	for _, existing := range r.creds {
+		if existing.CredName == cred.CredName {
+			if existing.CreatedBy == syncedCredentialOwner {
+				existing.SSHPort = cred.SSHPort
+				existing.Username = cred.Username
+				existing.AuthType = cred.AuthType
+				existing.EncryptedSecret = cred.EncryptedSecret
+				existing.HasSecret = cred.EncryptedSecret != ""
+				existing.PrivilegeLevel = cred.PrivilegeLevel
+				existing.UpdatedAt = now
+			}
+			*cred = *cloneSSHCredential(existing)
+			return nil
+		}
+	}
+
+	cred.ID = r.nextID
+	r.nextID++
+	cred.CreatedBy = syncedCredentialOwner
+	cred.CreatedAt = now
+	cred.UpdatedAt = now
+	cred.HasSecret = cred.EncryptedSecret != ""
+	r.creds[cred.ID] = cloneSSHCredential(cred)
+	return nil
+}
+
+func (r *memBastionRepo) BindSyncedDeviceCredential(_ context.Context, deviceUID string, credID int64) (bool, error) {
+	uid := utils.NormalizeDeviceUID(deviceUID)
+	if uid == "" {
+		return false, errors.New("mem bastion repo: device_uid must not be empty")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	existing, ok := r.extAttrs[uid]
+	if !ok {
+		cid := credID
+		r.extAttrs[uid] = &DeviceExtAttr{
+			DeviceUID:       uid,
+			SSHCredentialID: &cid,
+			CustomTags:      map[string]any{},
+			UpdatedBy:       syncedCredentialOwner,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		return true, nil
+	}
+
+	// 运维手工绑定了凭据（ssh_credential_id != nil 且 updated_by 非 controller_sync）时绝不覆盖
+	if existing.SSHCredentialID != nil && existing.UpdatedBy != "" && existing.UpdatedBy != syncedCredentialOwner {
+		return false, nil
+	}
+
+	cid := credID
+	existing.SSHCredentialID = &cid
+	if existing.UpdatedBy == "" {
+		existing.UpdatedBy = syncedCredentialOwner
+	}
+	existing.UpdatedAt = now
+	return true, nil
 }
 
 // ---------------------------------------------------------------------------
