@@ -123,9 +123,29 @@ func (g *pgMemoryGraph) pgBulkCreate(ctx context.Context, db string, nodes []ass
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// 幂等清理目标逻辑 DB 的历史残留行，防止旧 YAML 重载或并发恢复触发 graph_nodes_pkey (23505) 主键冲突
+	if _, err := tx.Exec(ctx, `DELETE FROM graph_relations WHERE db_name = $1`, db); err != nil {
+		return fmt.Errorf("clear graph_relations before bulk create: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM graph_nodes WHERE db_name = $1`, db); err != nil {
+		return fmt.Errorf("clear graph_nodes before bulk create: %w", err)
+	}
+
 	if len(nodes) > 0 {
-		nodeRows := make([][]any, 0, len(nodes))
+		// 对同一批写入按 URI 去重（保留最后一条），兼容历史 Neo4j 导出的 YAML 快照偶发重复节点
+		seenNodes := make(map[string]int, len(nodes))
+		dedupNodes := make([]assembler.Node, 0, len(nodes))
 		for _, n := range nodes {
+			if idx, dup := seenNodes[n.URI]; dup {
+				dedupNodes[idx] = n
+				continue
+			}
+			seenNodes[n.URI] = len(dedupNodes)
+			dedupNodes = append(dedupNodes, n)
+		}
+
+		nodeRows := make([][]any, 0, len(dedupNodes))
+		for _, n := range dedupNodes {
 			propsJSON, err := marshalProps(n.Props)
 			if err != nil {
 				return fmt.Errorf("marshal node props %q: %w", n.URI, err)
@@ -147,8 +167,24 @@ func (g *pgMemoryGraph) pgBulkCreate(ctx context.Context, db string, nodes []ass
 	}
 
 	if len(rels) > 0 {
-		relRows := make([][]any, 0, len(rels))
+		// 对同一批关系按 (Type, From, To) 去重，防止历史 Neo4j 导出的重复关系触发 graph_relations_pkey 冲突
+		type relKey struct {
+			typ, from, to string
+		}
+		seenRels := make(map[relKey]int, len(rels))
+		dedupRels := make([]assembler.Relation, 0, len(rels))
 		for _, r := range rels {
+			k := relKey{typ: r.Type, from: r.From, to: r.To}
+			if idx, dup := seenRels[k]; dup {
+				dedupRels[idx] = r
+				continue
+			}
+			seenRels[k] = len(dedupRels)
+			dedupRels = append(dedupRels, r)
+		}
+
+		relRows := make([][]any, 0, len(dedupRels))
+		for _, r := range dedupRels {
 			propsJSON, err := marshalProps(r.Props)
 			if err != nil {
 				return fmt.Errorf("marshal rel props %s:%s->%s: %w", r.Type, r.From, r.To, err)

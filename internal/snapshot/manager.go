@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/singleflight"
 )
 
 // SnapshotMeta 快照元数据。
@@ -86,6 +87,7 @@ type SnapshotManager struct {
 	repo           repository.SnapshotRepository // V2-06: 元数据持久化（nil 时走 metaCache）
 	activeSnapshot string                        // 当前恢复应用中的快照名称
 	activeMu       sync.RWMutex                  // 保护 activeSnapshot 读写
+	loadGroup      singleflight.Group            // 按快照名防并发重复加载（避免并发 Device+Link 查询双写 BulkCreate）
 }
 
 // Option SnapshotManager 可选依赖注入（V2-06）。
@@ -665,6 +667,7 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 
 // EnsureLoaded 确保快照已加载到图数据库逻辑 DB。
 // 优先从 PG Repository 的 compressed_graph_blob 解压恢复，若为空再回退至本地 YAML 归档导入。
+// 内部通过 singleflight 按快照名归并并发加载，防止同一快照的并发查询（如 Device + Link）重复 BulkCreate 导致主键冲突或节点双写。
 func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error {
 	exists, err := sm.graph.HasDB(ctx, name)
 	if err != nil {
@@ -679,42 +682,72 @@ func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error 
 		return nil
 	}
 
-	var nodes []assembler.Node
-	var rels []assembler.Relation
-	loadedFromBlob := false
+	ch := sm.loadGroup.DoChan(name, func() (any, error) {
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 
-	// 1. 优先从 Repository 的 Gzip Blob 恢复
-	if sm.repo != nil {
-		rec, repoErr := sm.repo.GetByName(ctx, name)
-		if repoErr == nil && rec != nil && len(rec.CompressedGraphBlob) > 0 {
-			nodes, rels, err = decompressGraphModel(rec.CompressedGraphBlob)
-			if err != nil {
-				return fmt.Errorf("decompress snapshot blob %q: %w", name, err)
+		// Double-check：前一个归并批次刚加载完时直接命中，避免重复导入与 BulkCreate
+		alreadyExists, checkErr := sm.graph.HasDB(loadCtx, name)
+		if checkErr != nil {
+			return nil, fmt.Errorf("has db: %w", checkErr)
+		}
+		if alreadyExists {
+			sm.mu.Lock()
+			sm.lastAccess[name] = time.Now()
+			sm.mu.Unlock()
+			return nil, nil
+		}
+
+		var nodes []assembler.Node
+		var rels []assembler.Relation
+		loadedFromBlob := false
+
+		// 1. 优先从 Repository 的 Gzip Blob 恢复
+		if sm.repo != nil {
+			rec, repoErr := sm.repo.GetByName(loadCtx, name)
+			if repoErr == nil && rec != nil && len(rec.CompressedGraphBlob) > 0 {
+				var decErr error
+				nodes, rels, decErr = decompressGraphModel(rec.CompressedGraphBlob)
+				if decErr != nil {
+					return nil, fmt.Errorf("decompress snapshot blob %q: %w", name, decErr)
+				}
+				loadedFromBlob = true
+			} else if repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
+				slog.Warn("repo get snapshot blob failed, falling back to yaml", "snapshot", name, "error", repoErr)
 			}
-			loadedFromBlob = true
-		} else if repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
-			slog.Warn("repo get snapshot blob failed, falling back to yaml", "snapshot", name, "error", repoErr)
 		}
-	}
 
-	// 2. Blob 为空时回退至本地 YAML 归档导入
-	if !loadedFromBlob {
-		if sm.snapDir == "" {
-			return fmt.Errorf("load snapshot %q: %w", name, repository.ErrSnapshotNotFound)
+		// 2. Blob 为空时回退至本地 YAML 归档导入
+		if !loadedFromBlob {
+			if sm.snapDir == "" {
+				return nil, fmt.Errorf("load snapshot %q: %w", name, repository.ErrSnapshotNotFound)
+			}
+			filePath := filepath.Join(sm.snapDir, name+".yaml")
+			var impErr error
+			nodes, rels, _, impErr = importFromYAML(filePath)
+			if impErr != nil {
+				return nil, fmt.Errorf("import yaml: %w", impErr)
+			}
 		}
-		filePath := filepath.Join(sm.snapDir, name+".yaml")
-		nodes, rels, _, err = importFromYAML(filePath)
-		if err != nil {
-			return fmt.Errorf("import yaml: %w", err)
+
+		if err := sm.graph.BulkCreate(loadCtx, name, nodes, rels); err != nil {
+			return nil, fmt.Errorf("bulk create: %w", err)
 		}
-	}
 
-	if err := sm.graph.BulkCreate(ctx, name, nodes, rels); err != nil {
-		return fmt.Errorf("bulk create: %w", err)
-	}
+		sm.mu.Lock()
+		sm.lastAccess[name] = time.Now()
+		sm.mu.Unlock()
 
-	sm.cleanup(ctx)
-	return nil
+		sm.cleanup(loadCtx)
+		return nil, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
 
 // Diff 通过强类型 GraphDB.DiffDBs 对比两个快照，返回 b 相对于 a 的节点与关系属性级差异。

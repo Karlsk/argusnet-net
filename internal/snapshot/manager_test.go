@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2619,6 +2620,73 @@ func TestSnapshotManager_CreateFromData_NoYAMLDir(t *testing.T) {
 	}
 	if err := mgr.UpdateDescription(ctx, "nonexistent-snap", "x"); err == nil {
 		t.Fatal("UpdateDescription(nonexistent) should return error")
+	}
+}
+
+type countingBulkGraphDB struct {
+	graph.GraphDB
+	bulkCount *atomic.Int32
+}
+
+func (c *countingBulkGraphDB) BulkCreate(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
+	c.bulkCount.Add(1)
+	time.Sleep(30 * time.Millisecond)
+	return c.GraphDB.BulkCreate(ctx, db, nodes, rels)
+}
+
+// TestSnapshotManager_EnsureLoaded_ConcurrentSingleflight 验证同一快照的并发 EnsureLoaded（如前端同时查 Device+Link）
+// 通过 singleflight 归并为单次 BulkCreate，彻底杜绝 PGMemoryGraph 主键冲突 (23505) 与 Neo4j 静默节点双写。
+func TestSnapshotManager_EnsureLoaded_ConcurrentSingleflight(t *testing.T) {
+	ctx := context.Background()
+	snapDir := t.TempDir()
+	meta := SnapshotMeta{
+		Name:        "snap-concurrent",
+		Description: "concurrent load test",
+		CreatedAt:   time.Now().UTC(),
+		NodeCount:   1,
+		RelCount:    0,
+	}
+	if err := exportToYAML(
+		filepath.Join(snapDir, "snap-concurrent.yaml"),
+		meta,
+		[]assembler.Node{{Labels: []string{"Resource", "Device"}, URI: "device:R1", Props: map[string]any{"hostname": "R1"}}},
+		nil,
+	); err != nil {
+		t.Fatalf("exportToYAML() error = %v", err)
+	}
+
+	baseDB, err := graph.NewPGMemoryGraph(ctx, nil, 5)
+	if err != nil {
+		t.Fatalf("NewPGMemoryGraph() error = %v", err)
+	}
+	var bulkCount atomic.Int32
+	gdb := &countingBulkGraphDB{GraphDB: baseDB, bulkCount: &bulkCount}
+
+	mgr := NewSnapshotManager(gdb, NewGraphLock(), snapDir, 5)
+
+	const workers = 10
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- mgr.EnsureLoaded(ctx, "snap-concurrent")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent EnsureLoaded() error = %v", err)
+		}
+	}
+	if got := bulkCount.Load(); got != 1 {
+		t.Fatalf("expected BulkCreate to be called exactly once under concurrent EnsureLoaded, got %d", got)
 	}
 }
 

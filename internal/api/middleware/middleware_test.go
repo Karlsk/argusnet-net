@@ -81,7 +81,7 @@ func TestCircuitBreaker_RecordSuccess_Closed(t *testing.T) {
 	cb.recordSuccess()
 
 	assert.Equal(t, StateClosed, cb.state, "Closed 状态下 recordSuccess 不应改变状态")
-	assert.Equal(t, 2, cb.failures, "Closed 状态下 recordSuccess 不应重置 failures")
+	assert.Equal(t, 0, cb.failures, "Closed 状态下 recordSuccess 应清零连续失败计数，确保仅连续 5xx 才熔断")
 }
 
 func TestCircuitBreaker_RecordSuccess_HalfOpen(t *testing.T) {
@@ -267,6 +267,40 @@ func TestCircuitBreaker_Middleware_SkipGlobalCB_AndHalfOpenRelease(t *testing.T)
 	SharedCB.Reset()
 	assert.Equal(t, StateClosed, SharedCB.State())
 	SharedCB.ReleaseHalfOpen()
+}
+
+func TestCircuitBreaker_ClosedSuccessResetsFailureStreak(t *testing.T) {
+	engine := gin.New()
+	engine.Use(CircuitBreaker(3, time.Second))
+
+	engine.GET("/fail", func(c *gin.Context) {
+		c.JSON(http.StatusInternalServerError, gin.H{})
+	})
+	engine.GET("/ok", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	// 交替出现 5 次“失败-失败-成功”：虽累计 10 次 500，但从未连续 3 次失败，绝不能触发熔断
+	for range 5 {
+		for range 2 {
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fail", nil))
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+		assert.Equal(t, http.StatusOK, w.Code)
+	}
+
+	// 连续 3 次 500 才触发熔断 -> 第 4 次被拦返回 503
+	for range 3 {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fail", nil))
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	}
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 // --- RateLimit 中间件测试 ---

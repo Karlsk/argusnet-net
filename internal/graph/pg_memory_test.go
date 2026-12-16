@@ -1141,3 +1141,45 @@ func TestHelpers_MarshalUnmarshalAndNumericNormalization(t *testing.T) {
 		t.Error("nil comparison semantics broken")
 	}
 }
+
+// TestPGMemoryGraph_BulkCreate_IdempotentAndDedup 验证 pgBulkCreate 先清空目标逻辑 DB 并按主键去重，
+// 防止旧 Neo4j 导出 YAML 含重复节点/边或重载同快照时撞 graph_nodes_pkey (23505)。
+func TestPGMemoryGraph_BulkCreate_IdempotentAndDedup(t *testing.T) {
+	ctx := context.Background()
+	st := &fakePGStore{}
+	g, err := newPGMemoryGraphWithStore(ctx, st, 5)
+	if err != nil {
+		t.Fatalf("newPGMemoryGraphWithStore() error: %v", err)
+	}
+
+	tx := &fakePGTx{copyPayloads: make(map[string][][]any)}
+	st.tx = tx
+
+	err = g.BulkCreate(ctx, "snap-dup",
+		[]assembler.Node{
+			{Labels: []string{"Device"}, URI: "device:R1", Props: map[string]any{"hostname": "R1-old"}},
+			{Labels: []string{"Device"}, URI: "device:R1", Props: map[string]any{"hostname": "R1-new"}},
+		},
+		[]assembler.Relation{
+			{Type: "CONNECTS_TO", From: "device:R1", To: "device:R2", Props: map[string]any{"bw": 10}},
+			{Type: "CONNECTS_TO", From: "device:R1", To: "device:R2", Props: map[string]any{"bw": 100}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("BulkCreate() error: %v", err)
+	}
+	if !tx.committed {
+		t.Fatal("expected BulkCreate tx to commit")
+	}
+	// 验证同事务先清理目标 db_name 残留行
+	if len(tx.execCalls) != 2 || !strings.Contains(tx.execCalls[0], "DELETE FROM graph_relations") || !strings.Contains(tx.execCalls[1], "DELETE FROM graph_nodes") {
+		t.Fatalf("expected DELETE graph_relations/graph_nodes before CopyFrom, got %+v", tx.execCalls)
+	}
+	// 验证 CopyFrom 批次内已按唯一键去重（各仅 1 行）
+	if got := len(tx.copyPayloads[pgx.Identifier{"graph_nodes"}.Sanitize()]); got != 1 {
+		t.Fatalf("expected 1 deduped graph_nodes row, got %d (keys=%v)", got, tx.copyTables)
+	}
+	if got := len(tx.copyPayloads[pgx.Identifier{"graph_relations"}.Sanitize()]); got != 1 {
+		t.Fatalf("expected 1 deduped graph_relations row, got %d (keys=%v)", got, tx.copyTables)
+	}
+}

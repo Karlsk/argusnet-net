@@ -65,6 +65,8 @@ func (cb *circuitBreaker) allow() bool {
 }
 
 // recordSuccess 记录成功请求。
+// 在 Closed 态重置连续失败计数，确保仅“连续”达到 threshold 次 5xx 才触发熔断；
+// 在 HalfOpen 态探测成功则恢复 Closed。
 func (cb *circuitBreaker) recordSuccess() {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -73,6 +75,10 @@ func (cb *circuitBreaker) recordSuccess() {
 		cb.state = StateClosed
 		cb.failures = 0
 		cb.halfOpenPending = false
+		return
+	}
+	if cb.state == StateClosed && cb.failures > 0 {
+		cb.failures = 0
 	}
 }
 
