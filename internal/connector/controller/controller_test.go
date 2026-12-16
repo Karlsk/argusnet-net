@@ -880,3 +880,166 @@ func TestExtractSegmentLists_MultiPathUnique(t *testing.T) {
 	assert.Equal(t, 1, resources[1].Properties["hop_count"])
 	assert.NotEqual(t, resources[0].ID, resources[1].ID, "主备路径必须具有不同 ID 以免 URI 冲突")
 }
+
+func TestControllerConnector_FetchDeviceCredentials_InlineAndZeroLeakToGraph(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+		case "/api/no/config/terra-pe:peInfos/peInfos":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"peInfo": [
+					{
+						"id": "dev-1",
+						"name": "NJ-PE-01",
+						"vendor-id": "Huawei",
+						"management-ip": "10.0.0.1",
+						"ssh-username": "netops",
+						"ssh-password": "SuperSecretPassword!",
+						"ssh-port": 2222
+					},
+					{
+						"id": "dev-2",
+						"name": "NJ-PE-02",
+						"vendor-id": "Huawei",
+						"management-ip": "10.0.0.2",
+						"ssh_username": "keyops",
+						"private_key": "-----BEGIN RSA PRIVATE KEY-----\nMOCK\n-----END RSA PRIVATE KEY-----",
+						"privilege_level": "READ_WRITE"
+					},
+					{
+						"id": "dev-3",
+						"name": "NJ-PE-03",
+						"vendor-id": "Huawei",
+						"management-ip": "10.0.0.3"
+					}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	httpClient := connector.NewHTTPClient(connector.WithBaseURL(srv.URL))
+	client := NewControllerClient("ctrl-prod", httpClient, map[string]any{
+		"base_url": srv.URL,
+		"username": "u",
+		"password": "p",
+	})
+	conn := NewControllerConnector("ctrl-prod", client, []string{"Device"}, srv.URL)
+
+	// 1. Collect("Device") 严禁向 Resource.Properties 泄漏任何明文密码或私钥
+	resources, err := conn.Collect(context.Background(), "Device")
+	require.NoError(t, err)
+	require.Len(t, resources, 3)
+	for _, res := range resources {
+		rawJSON, mErr := json.Marshal(res.Properties)
+		require.NoError(t, mErr)
+		assert.NotContains(t, string(rawJSON), "SuperSecretPassword!")
+		assert.NotContains(t, string(rawJSON), "BEGIN RSA PRIVATE KEY")
+		assert.NotContains(t, string(rawJSON), "ssh_password")
+		assert.NotContains(t, string(rawJSON), "ssh-password")
+	}
+
+	// 2. FetchDeviceCredentials 准确提取 2 条有效凭据，跳过无凭据设备 dev-3
+	var fetcher connector.DeviceCredentialFetcher = conn
+	creds, err := fetcher.FetchDeviceCredentials(context.Background())
+	require.NoError(t, err)
+	require.Len(t, creds, 2)
+
+	assert.Equal(t, connector.DeviceCredentialRecord{
+		DeviceUID:      "NJ-PE-01",
+		ConnectorName:  "ctrl-prod",
+		SSHPort:        2222,
+		Username:       "netops",
+		AuthType:       "PASSWORD",
+		PlainSecret:    "SuperSecretPassword!",
+		PrivilegeLevel: "READ_ONLY",
+	}, creds[0])
+
+	assert.Equal(t, "NJ-PE-02", creds[1].DeviceUID)
+	assert.Equal(t, 22, creds[1].SSHPort)
+	assert.Equal(t, "keyops", creds[1].Username)
+	assert.Equal(t, "PRIVATE_KEY", creds[1].AuthType)
+	assert.Contains(t, creds[1].PlainSecret, "BEGIN RSA PRIVATE KEY")
+	assert.Equal(t, "READ_WRITE", creds[1].PrivilegeLevel)
+}
+
+func TestControllerConnector_FetchDeviceCredentials_DedicatedEndpointAndFieldMap(t *testing.T) {
+	dedicatedCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+		case "/api/custom/device-creds":
+			dedicatedCalled = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"data": [
+					{"dev_code": "SH-CR-01", "acct": "ro_user", "pwd": "Pwd#2026", "tcp_port": "2200"}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	httpClient := connector.NewHTTPClient(connector.WithBaseURL(srv.URL))
+	client := NewControllerClient("ctrl-custom", httpClient, map[string]any{
+		"base_url": srv.URL,
+		"username": "u",
+		"password": "p",
+		"api_paths": map[string]any{
+			"device_credentials": "/api/custom/device-creds",
+		},
+		"credential_field_map": map[string]any{
+			"device_uid": "dev_code",
+			"username":   "acct",
+			"password":   "pwd",
+			"ssh_port":   "tcp_port",
+		},
+	})
+	conn := NewControllerConnector("ctrl-custom", client, []string{"Device"}, srv.URL)
+
+	creds, err := conn.FetchDeviceCredentials(context.Background())
+	require.NoError(t, err)
+	assert.True(t, dedicatedCalled, "should call dedicated device_credentials endpoint")
+	require.Len(t, creds, 1)
+	assert.Equal(t, "SH-CR-01", creds[0].DeviceUID)
+	assert.Equal(t, "ro_user", creds[0].Username)
+	assert.Equal(t, "Pwd#2026", creds[0].PlainSecret)
+	assert.Equal(t, 2200, creds[0].SSHPort)
+}
+
+func TestControllerConnector_FetchDeviceCredentials_EmptyWhenNoCredFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+		case "/api/no/config/terra-pe:peInfos/peInfos":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"peInfo":[{"id":"1","name":"R1","management-ip":"10.0.0.1"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	httpClient := connector.NewHTTPClient(connector.WithBaseURL(srv.URL))
+	client := NewControllerClient("ctrl-empty", httpClient, map[string]any{
+		"base_url": srv.URL,
+		"username": "u",
+		"password": "p",
+	})
+	conn := NewControllerConnector("ctrl-empty", client, []string{"Device"}, srv.URL)
+
+	creds, err := conn.FetchDeviceCredentials(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, creds)
+}

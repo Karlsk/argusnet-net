@@ -31,6 +31,15 @@ connectors:
         # l2vpns: "/api/no/config/ietf-l2vpn-svc:l2vpn-svc/page"
         # tunnels: "/api/sr/config/terra-te-svc:te-policy-instance/all"
         # segment_lists: "/api/sr/config/terra-te-svc:te-policy-instance/ByPage"
+        # device_credentials: "/api/no/config/terra-pe:peInfos/credentials" # 可选独立设备 SSH 凭据端点（留空时从 devices 列表内联提取）
+      # 可选：自定义控制器设备 SSH 凭据响应字段映射（默认兼容 ssh-username/ssh_username/username、ssh-password/ssh_password/password、ssh-port/ssh_port、ssh-private-key/private_key）
+      # credential_field_map:
+      #   device_uid: "name"
+      #   username: "ssh-username"
+      #   password: "ssh-password"
+      #   private_key: "ssh-private-key"
+      #   ssh_port: "ssh-port"
+      #   privilege_level: "privilege-level"
         # ── Restconf RPC（ISIS/BGP 等设备配置查询）──
         # isis_neighbors: "/restconf/operations/oper-rpc:isis-neighbor"
         # bgp_peers: "/restconf/operations/oper-rpc:bgp-peer-config"

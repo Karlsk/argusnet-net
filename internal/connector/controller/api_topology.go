@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -36,6 +37,70 @@ func (c *ControllerClient) FetchDevices(ctx context.Context) ([]map[string]any, 
 		return nil, fmt.Errorf("decode devices response: %w", err)
 	}
 	return devResp.PeInfo, nil
+}
+
+// FetchDeviceCredentialsRaw 拉取用于提取设备 SSH 凭据的原始记录列表。
+// 优先调用可选的独立凭据端点 api_paths.device_credentials；未配置时复用 FetchDevices 列表。
+func (c *ControllerClient) FetchDeviceCredentialsRaw(ctx context.Context) ([]map[string]any, error) {
+	if strings.TrimSpace(c.apiPaths.DeviceCredentials) == "" {
+		return c.FetchDevices(ctx)
+	}
+	if err := c.ensureToken(ctx); err != nil {
+		return nil, fmt.Errorf("fetch device credentials: %w", err)
+	}
+
+	resp, err := c.http.Get(ctx, c.apiPaths.DeviceCredentials)
+	if err != nil {
+		return nil, fmt.Errorf("fetch device credentials: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch device credentials: status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	if err != nil {
+		return nil, fmt.Errorf("read device credentials response: %w", err)
+	}
+
+	return decodeRawRecordList(body)
+}
+
+func decodeRawRecordList(body []byte) ([]map[string]any, error) {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []map[string]any
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, fmt.Errorf("decode device credentials array: %w", err)
+		}
+		return list, nil
+	}
+
+	var envelope struct {
+		PeInfo      []map[string]any `json:"peInfo"`
+		PeInfoKebab []map[string]any `json:"pe-info"`
+		Data        []map[string]any `json:"data"`
+		Items       []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, fmt.Errorf("decode device credentials object: %w", err)
+	}
+	switch {
+	case len(envelope.Data) > 0:
+		return envelope.Data, nil
+	case len(envelope.PeInfo) > 0:
+		return envelope.PeInfo, nil
+	case len(envelope.PeInfoKebab) > 0:
+		return envelope.PeInfoKebab, nil
+	case len(envelope.Items) > 0:
+		return envelope.Items, nil
+	default:
+		return nil, nil
+	}
 }
 
 // FetchDevicesPaged 分页获取设备列表。
