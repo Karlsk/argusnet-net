@@ -12,145 +12,7 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j/auth"
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
-	"gitlab.com/pml/network-digital-twin/internal/config"
-	"gitlab.com/pml/network-digital-twin/internal/observability"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 )
-
-// driverFactory 是 driver 创建函数的抽象点，默认指向官方实现。
-// 测试时替换为返回 mock driver 的函数，以实现无外部依赖的单元测试。
-var driverFactory = neo4j.NewDriverWithContext
-
-// session 抽象 Neo4j session 的核心操作。
-// neo4j.SessionWithContext 通过 sessionWrapper 适配满足此接口。
-// 定义此接口是因为 SessionWithContext 含未导出方法，无法在包外 mock。
-type session interface {
-	Run(ctx context.Context, cypher string, params map[string]any, configurers ...func(*neo4j.TransactionConfig)) (result, error)
-	Close(ctx context.Context) error
-}
-
-// result 抽象 Neo4j 结果游标的核心操作。
-// neo4j.ResultWithContext 满足此接口（鸭子类型）。
-type result interface {
-	Next(ctx context.Context) bool
-	Record() *neo4j.Record
-	Err() error
-}
-
-// sessionWrapper 将 neo4j.SessionWithContext 适配为内部 session 接口。
-// 同时将 ResultWithContext 适配为 result 接口。
-type sessionWrapper struct {
-	inner neo4j.SessionWithContext
-}
-
-func (w *sessionWrapper) Run(ctx context.Context, cypher string, params map[string]any, configurers ...func(*neo4j.TransactionConfig)) (result, error) {
-	r, err := w.inner.Run(ctx, cypher, params, configurers...)
-	if err != nil {
-		return nil, err
-	}
-	return r, nil // ResultWithContext 满足 result 接口
-}
-
-func (w *sessionWrapper) Close(ctx context.Context) error {
-	return w.inner.Close(ctx)
-}
-
-// sessionFactory 是 session 创建函数的抽象点。
-// 生产环境：通过 sessionWrapper 包装 driver.NewSession。
-// 测试环境：替换为返回 mockSession 的函数。
-var sessionFactory func(ctx context.Context, driver neo4j.DriverWithContext, cfg neo4j.SessionConfig) session = func(ctx context.Context, d neo4j.DriverWithContext, cfg neo4j.SessionConfig) session {
-	return &sessionWrapper{inner: d.NewSession(ctx, cfg)}
-}
-
-// neo4jClient 实现 GraphDB 接口。
-// 持有 Neo4j 驱动实例和默认逻辑 DB 名。
-type neo4jClient struct {
-	driver    neo4j.DriverWithContext
-	defaultDB string
-}
-
-// NewNeo4jClient 根据配置创建 Neo4j 客户端。
-// 注意：创建时不会实际建立网络连接，需调用 Ping 验证连通性。
-func NewNeo4jClient(cfg config.Neo4JConfig) (GraphDB, error) {
-	driver, err := driverFactory(
-		cfg.URI,
-		neo4j.BasicAuth(cfg.User, cfg.Password, ""),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create neo4j driver: %w", err)
-	}
-
-	slog.Info("neo4j client created", "uri", cfg.URI, "defaultDB", cfg.DefaultDB)
-
-	return &neo4jClient{
-		driver:    driver,
-		defaultDB: cfg.DefaultDB,
-	}, nil
-}
-
-// Ping 验证与 Neo4j 的连接连通性。
-// 实际建立网络连接并确认服务端可达。
-func (c *neo4jClient) Ping(ctx context.Context) error {
-	if err := c.driver.VerifyConnectivity(ctx); err != nil {
-		return fmt.Errorf("neo4j ping: %w", err)
-	}
-	return nil
-}
-
-// Close 关闭 Neo4j 驱动及其所有底层连接。
-// 使用 context.Background() 确保关闭操作不被外部 context 取消。
-func (c *neo4jClient) Close() error {
-	if err := c.driver.Close(context.Background()); err != nil {
-		return fmt.Errorf("neo4j close: %w", err)
-	}
-	slog.Info("neo4j client closed")
-	return nil
-}
-
-// Query 执行 Cypher 查询（驱动层自动注入 $_db）。
-// 创建 params 的副本并注入 _db，避免修改调用方的原始 map。
-func (c *neo4jClient) Query(ctx context.Context, db string, cypher string, params map[string]any) ([]map[string]any, error) {
-	// V2-16: OpenTelemetry 手动 Span
-	tracer := otel.Tracer(observability.TracerName)
-	ctx, span := tracer.Start(ctx, "graph.query",
-		trace.WithAttributes(
-			attribute.String("db.name", db),
-			attribute.String("db.system", "neo4j"),
-		),
-	)
-	defer span.End()
-
-	merged := make(map[string]any, len(params)+1)
-	for k, v := range params {
-		merged[k] = v
-	}
-	merged["_db"] = db
-
-	sess := sessionFactory(ctx, c.driver, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
-	defer sess.Close(ctx)
-
-	res, err := sess.Run(ctx, cypher, merged)
-	if err != nil {
-		return nil, fmt.Errorf("run cypher: %w", err)
-	}
-
-	var records []map[string]any
-	for res.Next(ctx) {
-		record := res.Record()
-		row := make(map[string]any, len(record.Keys))
-		for _, key := range record.Keys {
-			val, _ := record.Get(key)
-			row[key] = val
-		}
-		records = append(records, row)
-	}
-	if err := res.Err(); err != nil {
-		return records, fmt.Errorf("iterate result: %w", err)
-	}
-	return records, nil
-}
 
 // ClearDB 清空指定逻辑 DB 的所有节点和关联关系。
 func (c *neo4jClient) ClearDB(ctx context.Context, db string) error {
@@ -214,67 +76,6 @@ func (c *neo4jClient) HasDB(ctx context.Context, db string) (bool, error) {
 // 确保 driverFactory 类型签名与 neo4j.NewDriverWithContext 一致。
 // 这是编译时类型安全的文档性注释。
 var _ func(string, auth.TokenManager, ...func(*neo4j.Config)) (neo4j.DriverWithContext, error) = driverFactory //nolint:staticcheck // neo4j.Config 将在 6.0 废弃
-
-// groupNodesByLabels 按 MostSpecificLabel 分组节点。
-// 用于 BulkCreate/Upsert 将相同最具体 Label 的节点合并到同一条 UNWIND Cypher 中。
-func groupNodesByLabels(nodes []assembler.Node) map[string][]assembler.Node {
-	groups := make(map[string][]assembler.Node)
-	for _, n := range nodes {
-		groups[n.MostSpecificLabel()] = append(groups[n.MostSpecificLabel()], n)
-	}
-	return groups
-}
-
-// joinLabels 将标签列表拼接为 Cypher 多标签格式。
-// 例如 ["Resource", "Device"] -> ":Resource:Device"
-func joinLabels(labels []string) string {
-	if len(labels) == 0 {
-		return ""
-	}
-	return ":" + strings.Join(labels, ":")
-}
-
-// relGroupKey 定义关系分组复合键 (RelType, FromLabel, ToLabel)。
-// 用于将相同类型和端点标签的关系聚合到一条 UNWIND Cypher 中，
-// 使得 Cypher 能够显式携带 Label（如 a:Device, b:Interface），精准命中 (_db, uri) 复合索引。
-type relGroupKey struct {
-	RelType   string
-	FromLabel string
-	ToLabel   string
-}
-
-// groupRelsByLabels 按 (RelType, FromLabel, ToLabel) 分组关系。
-// 若 r.FromLabel 或 r.ToLabel 为空，尝试从 uriToLabel 查找补充。
-func groupRelsByLabels(rels []assembler.Relation, uriToLabel map[string]string) map[relGroupKey][]assembler.Relation {
-	groups := make(map[relGroupKey][]assembler.Relation)
-	for _, r := range rels {
-		fromLabel := r.FromLabel
-		if fromLabel == "" && uriToLabel != nil {
-			fromLabel = uriToLabel[r.From]
-		}
-		toLabel := r.ToLabel
-		if toLabel == "" && uriToLabel != nil {
-			toLabel = uriToLabel[r.To]
-		}
-		key := relGroupKey{
-			RelType:   r.Type,
-			FromLabel: fromLabel,
-			ToLabel:   toLabel,
-		}
-		groups[key] = append(groups[key], r)
-	}
-	return groups
-}
-
-// groupRelsByType 按关系类型分组。
-// 用于保持向后兼容。
-func groupRelsByType(rels []assembler.Relation) map[string][]assembler.Relation {
-	groups := make(map[string][]assembler.Relation)
-	for _, r := range rels {
-		groups[r.Type] = append(groups[r.Type], r)
-	}
-	return groups
-}
 
 // BulkCreate 批量 CREATE（全量同步）。
 // 按 Label 分组节点执行 UNWIND + CREATE，按 (RelType, FromLabel, ToLabel) 分组关系执行 UNWIND + MATCH + CREATE。
@@ -504,86 +305,6 @@ func (c *neo4jClient) DeleteRelations(ctx context.Context, db string, rels []ass
 	return nil
 }
 
-// groupCloneNodesByLabels 将 Query 返回的节点记录按完整 labels 列表分组。
-// 多标签节点使用 ":Label1:Label2" 拼接形式作为分组键。
-func groupCloneNodesByLabels(nodes []map[string]any) map[string][]map[string]any {
-	groups := make(map[string][]map[string]any)
-	for _, n := range nodes {
-		// 尝试 []string
-		labels, ok := n["labels"].([]string)
-		if !ok || len(labels) == 0 {
-			// 尝试 []any（Neo4j 驱动可能返回此类型）
-			if anyLabels, ok := n["labels"].([]any); ok && len(anyLabels) > 0 {
-				var strLabels []string
-				for _, l := range anyLabels {
-					if s, ok := l.(string); ok {
-						strLabels = append(strLabels, s)
-					}
-				}
-				if len(strLabels) > 0 {
-					key := strings.Join(strLabels, ":")
-					n["_labels"] = strLabels
-					groups[key] = append(groups[key], n)
-				}
-			}
-			continue
-		}
-		key := strings.Join(labels, ":")
-		n["_labels"] = labels
-		groups[key] = append(groups[key], n)
-	}
-	return groups
-}
-
-func extractSpecificLabel(val any) string {
-	switch v := val.(type) {
-	case []string:
-		if len(v) > 0 {
-			return v[len(v)-1]
-		}
-	case []any:
-		if len(v) > 0 {
-			if s, ok := v[len(v)-1].(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-// groupCloneRelsByLabels 将 Query 返回的关系记录按 (type, from_label, to_label) 分组。
-func groupCloneRelsByLabels(rels []map[string]any) map[relGroupKey][]map[string]any {
-	groups := make(map[relGroupKey][]map[string]any)
-	for _, r := range rels {
-		relType, _ := r["type"].(string)
-		if relType == "" {
-			continue
-		}
-		fromLabel := extractSpecificLabel(r["from_labels"])
-		toLabel := extractSpecificLabel(r["to_labels"])
-		key := relGroupKey{
-			RelType:   relType,
-			FromLabel: fromLabel,
-			ToLabel:   toLabel,
-		}
-		groups[key] = append(groups[key], r)
-	}
-	return groups
-}
-
-// groupCloneRelsByType 将 Query 返回的关系记录按 type 分组。
-func groupCloneRelsByType(rels []map[string]any) map[string][]map[string]any {
-	groups := make(map[string][]map[string]any)
-	for _, r := range rels {
-		relType, _ := r["type"].(string)
-		if relType == "" {
-			continue
-		}
-		groups[relType] = append(groups[relType], r)
-	}
-	return groups
-}
-
 // CloneDB 将一个逻辑 DB 完整复制到另一个（用于快照恢复）。
 // 两阶段实现：
 //  1. 读阶段：通过 Query 读取源 DB 的所有节点和关系
@@ -803,30 +524,6 @@ func (c *neo4jClient) EnsureIndexes(ctx context.Context, labels []string) error 
 
 var validCypherLabelRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func extractLabelsSlice(val any) []string {
-	switch v := val.(type) {
-	case []string:
-		out := make([]string, len(v))
-		copy(out, v)
-		return out
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func extractNodeProps(val any) map[string]any {
-	m, _ := val.(map[string]any)
-	return cloneProps(m)
-}
-
 // GetNodeByURI 按 URI 精确查询单个节点；未找到返回 (nil, nil)，返回属性剥离内部 _db 并深拷贝。
 func (c *neo4jClient) GetNodeByURI(ctx context.Context, db string, uri string) (*assembler.Node, error) {
 	rows, err := c.Query(ctx, db,
@@ -1010,4 +707,44 @@ func (c *neo4jClient) DiffDBs(ctx context.Context, dbA, dbB string) (*GraphDiff,
 		return nil, fmt.Errorf("diff dbs load %q: %w", dbB, err)
 	}
 	return diffGraphModels(graphA, graphB), nil
+}
+
+// replaceBatches runs every statement inside the caller's single write transaction.
+func replaceBatches(db string, nodes []assembler.Node, rels []assembler.Relation, run func(string, map[string]any) error) error {
+	if err := run("MATCH (n {_db: $_db}) DETACH DELETE n", map[string]any{"_db": db}); err != nil {
+		return fmt.Errorf("clear graph: %w", err)
+	}
+	groups := map[string][]map[string]any{}
+	for _, n := range nodes {
+		for _, label := range n.Labels {
+			if !validCypherLabelRe.MatchString(label) {
+				return fmt.Errorf("invalid node label %q", label)
+			}
+		}
+		labels := joinLabels(n.Labels)
+		props := cloneProps(n.Props)
+		delete(props, "uri")
+		delete(props, "_db")
+		groups[labels] = append(groups[labels], map[string]any{"uri": n.URI, "props": props})
+	}
+	for labels, rows := range groups {
+		q := "UNWIND $rows AS n CREATE (x" + labels + " {_db: $_db, uri: n.uri}) SET x += n.props"
+		if err := runChunks(db, q, rows, run); err != nil {
+			return fmt.Errorf("create replacement nodes: %w", err)
+		}
+	}
+	for typ, group := range groupRelsByType(rels) {
+		if !validCypherLabelRe.MatchString(typ) {
+			return fmt.Errorf("invalid relation type %q", typ)
+		}
+		rows := make([]map[string]any, 0, len(group))
+		for _, r := range group {
+			rows = append(rows, map[string]any{"from": r.From, "to": r.To, "props": r.Props})
+		}
+		q := "UNWIND $rows AS r MATCH (a {_db: $_db, uri: r.from}) MATCH (b {_db: $_db, uri: r.to}) CREATE (a)-[e:" + typ + "]->(b) SET e += r.props"
+		if err := runChunks(db, q, rows, run); err != nil {
+			return fmt.Errorf("create replacement edges: %w", err)
+		}
+	}
+	return nil
 }

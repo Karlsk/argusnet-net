@@ -55,7 +55,7 @@ coverage:
 
 # Swagger doc generation
 swagger:
-	swag init -g cmd/server/main.go -o docs/swagger
+	swag init --parseDependencyLevel 1 --parseInternal -g cmd/server/main.go -o docs/swagger
 
 # Docker compose 编排（默认 PG17 + Go 内存图，可选 Neo4j 回退对比）
 docker-up: docker-up-pg

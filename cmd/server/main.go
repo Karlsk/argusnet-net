@@ -362,6 +362,12 @@ func main() {
 
 	// 7.1 初始化 SyncService
 	var syncOpts []service.SyncOption
+	var manualRepo, purgeRepo repository.ManualCMDBRepository
+	if pgPool != nil {
+		manualRepo = repository.NewPGManualCMDBRepository(pgPool)
+		purgeRepo = repository.NewPGManualCMDBRepository(pgPool, true)
+		syncOpts = append(syncOpts, service.WithManualCMDBRepository(manualRepo))
+	}
 	var deviceConfigRepo repository.DeviceConfigRepository
 	if pgPool != nil {
 		syncOpts = append(syncOpts, service.WithSyncLogRepository(
@@ -586,7 +592,8 @@ func main() {
 	// 12. 创建 Gin HTTP API Server（V2-11）
 	apiServer := api.NewServer()
 	apiServer.RegisterRoutes(&api.HandlerDeps{
-		SyncSvc:            syncSvc,
+		SyncSvc:        syncSvc,
+		ManualCMDBRepo: manualRepo, ManualCMDBPurge: purgeRepo,
 		SnapshotSvc:        snapshotSvc,
 		AnalysisSvc:        analysisSvc,
 		DeviceSvc:          deviceSvc,

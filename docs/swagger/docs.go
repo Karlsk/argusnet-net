@@ -15,6 +15,346 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/api/v1/alerts/batch-dismiss": {
+            "post": {
+                "description": "批量将指定告警实例或指纹标记为 Dismissed",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "批量软屏蔽告警",
+                "parameters": [
+                    {
+                        "description": "待批量忽略的告警标识列表",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.BatchAlertActionReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/batch-restore": {
+            "post": {
+                "description": "批量取消指定告警实例或指纹的 Dismissed 标记",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "批量恢复已屏蔽告警",
+                "parameters": [
+                    {
+                        "description": "待批量恢复的告警标识列表",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.BatchAlertActionReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/config": {
+            "get": {
+                "description": "获取指纹关键字段、忽略标签、去重窗口和聚合窗口配置",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "获取告警治理与去重规则配置",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.AggregatorConfig"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "热重载更新指纹计算字段、去重时间窗口等参数",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "动态更新告警治理与去重规则配置",
+                "parameters": [
+                    {
+                        "description": "告警治理配置",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.AggregatorConfig"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.AggregatorConfig"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/feed": {
+            "get": {
+                "description": "实时查询来自所有 Provider 的归一化告警列表，支持分页、级别、Provider、关键词、震荡状态多维过滤",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "查询全量归一化告警流 (Feed)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "当前页码 (默认 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数 (默认 50)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数兼容参数",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "级别过滤 (critical/major/minor/warning/info)",
+                        "name": "severity",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "来源 Provider 名称过滤",
+                        "name": "provider_name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "来源 Provider ID 过滤",
+                        "name": "provider_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "搜索关键词 (告警名称/URI/指纹/描述)",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "是否仅查看震荡告警 (true/false)",
+                        "name": "flapping",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "起始时间 RFC3339 格式",
+                        "name": "start_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "结束时间 RFC3339 格式",
+                        "name": "end_time",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.AlertPageResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/ingest": {
+            "post": {
+                "description": "接收 Prometheus / Controller / Zabbix 等外部告警 Webhook，执行指纹去重并聚合为 Incident",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "接收监控告警并执行去重与事件化收敛",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Incident"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/{id}/dismiss": {
+            "post": {
+                "description": "将指定 ID 或指纹的告警标记为 Dismissed，使其不再出现在默认 Feed 视图中。操作可逆，通过 RestoreAlert 恢复",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "软屏蔽指定告警",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "告警实例唯一 ID 或指纹 (SHA256)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "操作人标识",
+                        "name": "by",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/alerts/{id}/restore": {
+            "post": {
+                "description": "取消指定 ID 或指纹告警的 Dismissed 标记，使其重新出现在默认 Feed 视图中",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "恢复已屏蔽告警",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "告警实例唯一 ID 或指纹 (SHA256)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/audit": {
             "get": {
                 "description": "查询快照操作审计日志",
@@ -49,7 +389,529 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/bastion/audits": {
+            "get": {
+                "description": "按 trace_id、device_uid、actor_type、exec_status 过滤并分页查询 ssh_exec_audits",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "分页查询 SSH 执行审计日志",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "链路追踪 ID",
+                        "name": "trace_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "设备 UID（自动剥离 device: 前缀）",
+                        "name": "device_uid",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "执行主体类型 (AI_AGENT | HUMAN_WEBSSH)",
+                        "name": "actor_type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "执行状态",
+                        "name": "exec_status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页数量（默认 50，最大 500）",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "偏移量（默认 0）",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.PageResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/bastion/audits/{id}/cast": {
+            "get": {
+                "description": "校验审计记录对应的 .cast 文件路径安全性后，以 text/plain 流式返回 Asciinema v2 录像",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "下载 WebSSH 审计录像 (.cast)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "审计记录 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Asciinema v2 JSONL cast content",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/bastion/credentials": {
+            "get": {
+                "description": "返回所有已配置的 SSH 凭据元数据，严禁返回明文或密文，仅返回 has_secret 标记",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "查询 SSH 凭据列表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "使用 AES-256-GCM 加密 SSH 密码或私钥后持久化存储，响应不返回任何密钥字段",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "创建 SSH 凭据",
+                "parameters": [
+                    {
+                        "description": "SSH 凭据信息",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.credentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/bastion/credentials/{id}": {
+            "put": {
+                "description": "更新凭据配置，当 secret 为空时保留数据库原密文不覆盖",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "更新 SSH 凭据",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "凭据 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "更新内容",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.credentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "删除指定 SSH 凭据，若已被设备绑定需传 force=true 强制删除并解除设备外键绑定",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "删除 SSH 凭据",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "凭据 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "是否强制删除已被设备绑定的凭据",
+                        "name": "force",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/config": {
+            "get": {
+                "description": "返回系统当前的限流、熔断、同步周期及快照 TTL 配置",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "config"
+                ],
+                "summary": "获取系统动态配置",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "提交新的配置，写入数据库并实时热更新系统所有组件参数",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "config"
+                ],
+                "summary": "更新并应用系统配置",
+                "parameters": [
+                    {
+                        "description": "配置请求",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_service.DynamicConfig"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/connectors": {
+            "get": {
+                "description": "从数据库获取所有已注册的适配器连接配置及状态",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "connector"
+                ],
+                "summary": "获取连接器列表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/connectors/{name}": {
+            "put": {
+                "description": "修改指定连接器的属性与认证 Token，完成保存并动态重新实例化生效",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "connector"
+                ],
+                "summary": "更新连接器配置并重载",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "连接器名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "更新字段",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.UpdateConnectorRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/connectors/{name}/status": {
+            "patch": {
+                "description": "动态启用或停用指定连接器，停用时从运行注册表中注销并停止采集",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "connector"
+                ],
+                "summary": "启用/停用连接器",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "连接器名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "启停参数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.ToggleStatusRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/connectors/{name}/test": {
+            "post": {
+                "description": "临时建立物理网络请求 Ping 测试数据源，返回可达性校验结果",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "connector"
+                ],
+                "summary": "测试数据源连通性",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "连接器名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "测试配置",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.TestConnectorRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -91,25 +953,488 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "501": {
                         "description": "Not Implemented",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/devices/{uid}/ext": {
+            "get": {
+                "description": "查询 PG17 中独立于控制器全量同步的设备扩展属性（机房、责任人、凭据绑定与自定义标签）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "获取设备人工扩展属性",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设备唯一标识（自动剥离 device: 前缀）",
+                        "name": "uid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "持久化保存设备的 SSH 凭据绑定、管理 IP 覆写、机房位置、责任人与自定义标签",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "更新设备人工扩展属性",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设备唯一标识（自动剥离 device: 前缀）",
+                        "name": "uid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "扩展属性内容",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.deviceExtRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/exec/readonly-cli": {
+            "post": {
+                "description": "通过 AI 专属 SSH 长连接池、单设备 1+8 有界串行队列、15s 缓存与白名单硬拦截安全执行只读命令，返回二元清晰降级输出",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "执行受控只读华为 CLI 命令",
+                "parameters": [
+                    {
+                        "description": "只读命令执行请求",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.execReadonlyCLIRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_bastion.ExecResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents": {
+            "get": {
+                "description": "查询系统收敛产生的事件列表，支持分页、状态、严重级别、关键字及时间范围过滤",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "查询聚合事件 (Incidents) 列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "当前页码 (默认 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数 (默认 50)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数兼容参数",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "状态过滤 (open/analyzing/resolved)",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "严重级别过滤 (critical/major/minor/warning/info)",
+                        "name": "severity",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "首要故障源 URI",
+                        "name": "primary_uri",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "关键字搜索",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "起始时间 RFC3339 格式",
+                        "name": "start_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "结束时间 RFC3339 格式",
+                        "name": "end_time",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.IncidentPageResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/stats": {
+            "get": {
+                "description": "统计当前未关闭活跃事件总数、严重级别分布、关联原始告警总量与降噪比",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "获取事件宏观统计与降噪比",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.IncidentStats"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/{id}": {
+            "get": {
+                "description": "获取包含全部关联告警和受影响实体的 Incident 详情",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "获取单个 Incident 详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Incident ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Incident"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "物理删除指定的 Incident 及其关联的告警绑定和 RCA 报告",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "删除 Incident 聚合事件",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Incident ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/{id}/resolve": {
+            "post": {
+                "description": "解决并关闭指定的 Incident 聚合事件",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Alerts"
+                ],
+                "summary": "标记 Incident 为已解决",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Incident ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/mcp/tools": {
+            "get": {
+                "description": "返回系统对外暴露的 9 个 MCP 工具元数据与 Streamable HTTP 客户端配置示例",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MCP"
+                ],
+                "summary": "获取 MCP 工具清单与客户端接入配置",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_api_handlers.MCPToolsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/metrics/query": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Metrics"
+                ],
+                "summary": "查询网络实体时序遥测指标",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "目标节点标识或名称 (例如 CORE-01 或 device:CORE-01)",
+                        "name": "target",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "指标类型: cpu, memory, traffic, loss, temp (默认 cpu)",
+                        "name": "metric",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "时间范围: 15m, 1h, 6h, 24h (默认 1h)",
+                        "name": "range",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_api_handlers.MetricQueryResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -175,34 +1500,385 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "501": {
                         "description": "Not Implemented",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
+            }
+        },
+        "/api/v1/providers": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "获取数据源提供商列表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.DataProvider"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "新建数据源",
+                "parameters": [
+                    {
+                        "description": "创建参数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.CreateProviderRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.DataProvider"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/providers/{id}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "获取单个数据源详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.DataProvider"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "更新数据源配置",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "更新参数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.CreateProviderRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.DataProvider"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "删除数据源",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/providers/{id}/test": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Providers"
+                ],
+                "summary": "测试数据源连通性",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/rca/analyze/cancel": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "取消正在运行中的 Incident 排障任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "待取消的 Incident ID",
+                        "name": "incident_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/rca/analyze/stream": {
+            "get": {
+                "description": "通过 SSE (Server-Sent Events) 逐步实时推送每个 SOP 节点的执行进度、诊断指标与最终报告",
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "流式执行 Incident 根因分析",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "待排查的 Incident ID",
+                        "name": "incident_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/rca/reports": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "查询 Incident 历史排障版本列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "事件 ID",
+                        "name": "incident_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/rca/reports/{id}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "查询历史排障版本详情",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "排障报告 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/rca/reports/{id}/feedback": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "提交 RCA 报告运维评价与评分 (1~5星)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "排障报告 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "评分与反馈内容",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/rca/stats": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "RCA"
+                ],
+                "summary": "获取全网 RCA 排障成效统计",
+                "responses": {}
             }
         },
         "/api/v1/snapshot": {
@@ -219,13 +1895,13 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -246,19 +1922,19 @@ const docTemplate = `{
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -294,19 +1970,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -329,25 +2005,76 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
             }
         },
         "/api/v1/snapshot/{name}": {
+            "put": {
+                "description": "根据快照名称修改其描述/备注信息",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshot"
+                ],
+                "summary": "修改快照描述",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "snapshot name",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "description body",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.UpdateSnapshotDescriptionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
             "delete": {
                 "description": "根据名称删除指定快照",
                 "produces": [
@@ -370,13 +2097,13 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -399,19 +2126,47 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/handlers.SyncResponse"
+                            "$ref": "#/definitions/internal_api_handlers.SyncResponse"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/sync/logs": {
+            "get": {
+                "description": "获取系统近期全量和增量同步的历史执行记录",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync"
+                ],
+                "summary": "获取同步日志列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "获取记录最大上限，默认 50 条",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -434,19 +2189,19 @@ const docTemplate = `{
                     "202": {
                         "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "503": {
                         "description": "Service Unavailable",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -454,7 +2209,7 @@ const docTemplate = `{
         },
         "/api/v1/topology": {
             "get": {
-                "description": "从 Neo4j 查询图数据库拓扑数据",
+                "description": "从 Neo4j 查询图数据库拓扑数据，支持通过 snapshot 参数查询指定历史快照，支持 limit/offset 节点级精准分页",
                 "produces": [
                     "application/json"
                 ],
@@ -474,19 +2229,168 @@ const docTemplate = `{
                         "description": "max items",
                         "name": "limit",
                         "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "offset items",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "snapshot name (optional)",
+                        "name": "snapshot",
+                        "in": "query"
                     }
                 ],
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/topology/blast-radius": {
+            "get": {
+                "description": "基于多层网络依赖关系（物理层、控制面、传输/切片业务层）自动化推导故障影响面、单点故障（SPOF）风险及爆炸半径等级",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "topology"
+                ],
+                "summary": "评估故障爆炸半径",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "source node URI (e.g. device:core-01, link:xxx)",
+                        "name": "uri",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "BFS search depth (default 3, max 5)",
+                        "name": "depth",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "snapshot name (optional, defaults to default)",
+                        "name": "snapshot",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/topology/layout": {
+            "get": {
+                "description": "返回持久化的全局设备节点空间坐标字典",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "topology"
+                ],
+                "summary": "查询拓扑坐标",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "view name (default: 'default')",
+                        "name": "view",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "批量保存设备节点在视图中的空间坐标",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "topology"
+                ],
+                "summary": "保存拓扑坐标",
+                "parameters": [
+                    {
+                        "description": "layout positions payload",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.SaveLayoutRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -515,19 +2419,291 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/response.Response"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/topology/timeline": {
+            "get": {
+                "description": "返回有序快照列表与相关告警/故障事件打点",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "topology"
+                ],
+                "summary": "查询拓扑时间轴",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "start time in RFC3339",
+                        "name": "start_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "end time in RFC3339",
+                        "name": "end_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "max timeline snapshots",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/webssh/tickets": {
+            "post": {
+                "description": "为已认证用户签发绑定目标设备的 30 秒一次性随机票据，用于 WebSocket 升级鉴权，避免长效 JWT 暴露在 URL Query 中",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bastion"
+                ],
+                "summary": "签发 WebSSH 一次性连接票据",
+                "parameters": [
+                    {
+                        "description": "票据签发请求",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.issueWebSSHTicketRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_api_handlers.issueWebSSHTicketResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/cmdb/devices": {
+            "get": {
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "分页查询设备资产",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ALL, CONTROLLER, MANUAL",
+                        "name": "source_mode",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.PageResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "新增手工设备",
+                "parameters": [
+                    {
+                        "description": "设备及可选扩展",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.manualRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/cmdb/devices/import": {
+            "post": {
+                "consumes": [
+                    "multipart/form-data",
+                    "application/json"
+                ],
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "预览或提交设备批次",
+                "parameters": [
+                    {
+                        "type": "boolean",
+                        "description": "仅预览",
+                        "name": "dry_run",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "覆盖手工记录",
+                        "name": "overwrite",
+                        "in": "query"
+                    },
+                    {
+                        "type": "file",
+                        "description": "CSV 文件",
+                        "name": "file",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/cmdb/devices/import-template": {
+            "get": {
+                "produces": [
+                    "text/csv"
+                ],
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "下载设备导入模板",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    }
+                }
+            }
+        },
+        "/cmdb/devices/{device_uid}": {
+            "put": {
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "更新手工设备及字段保护",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设备标识",
+                        "name": "device_uid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "设备",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_handlers.manualRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "CMDB"
+                ],
+                "summary": "删除手工设备记录",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设备标识",
+                        "name": "device_uid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.Response"
                         }
                     }
                 }
@@ -547,7 +2723,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/handlers.HealthResponse"
+                            "$ref": "#/definitions/internal_api_handlers.HealthResponse"
                         }
                     }
                 }
@@ -555,43 +2731,496 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "handlers.HealthResponse": {
+        "gitlab_com_pml_network-digital-twin_internal_alert.AggregatorConfig": {
             "type": "object",
             "properties": {
+                "filter_rules": {
+                    "description": "前置过滤与静默黑名单规则集 (alert_filter_rules)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.FilterRule"
+                    }
+                },
+                "provider_dedup_rules": {
+                    "description": "数据源专属去重与指纹策略集 (alert_dedup_rules)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.ProviderDedupRule"
+                    }
+                },
+                "rules": {
+                    "description": "自定义场景关联收敛规则集 (alert_correlation_rules)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.CorrelationRule"
+                    }
+                },
+                "unmatched_alert_strategy": {
+                    "description": "未匹配关联规则时的兜底策略: \"fallback_incident\" (默认) | \"ignore\"",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.UnmatchedAlertStrategy"
+                        }
+                    ]
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.AlertPageResult": {
+            "type": "object",
+            "properties": {
+                "active_total": {
+                    "description": "当前活跃（未忽略）总数",
+                    "type": "integer"
+                },
+                "dismissed_total": {
+                    "description": "当前已忽略总数",
+                    "type": "integer"
+                },
+                "items": {
+                    "description": "当前页告警列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.NormalizedAlert"
+                    }
+                },
+                "page": {
+                    "description": "当前页码",
+                    "type": "integer"
+                },
+                "page_size": {
+                    "description": "每页大小",
+                    "type": "integer"
+                },
+                "total": {
+                    "description": "当前过滤条件下的总记录数",
+                    "type": "integer"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.CorrelationRule": {
+            "type": "object",
+            "properties": {
+                "alert_names": {
+                    "description": "匹配的告警名集合 (如 [\"LinkDown\", \"ISISAdjacencyLoss\", \"BGPSessionFlap\"])",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "description": {
+                    "description": "规则描述",
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "是否启用",
+                    "type": "boolean"
+                },
+                "group_by": {
+                    "description": "聚合维度: \"device\" (同设备合并) / \"interface\" (同端口合并) / \"slice\" (同切片合并) / \"topology\" (同拓扑域)",
+                    "type": "string"
+                },
+                "id": {
+                    "description": "规则唯一标识",
+                    "type": "string"
+                },
+                "incident_prefix": {
+                    "description": "事件标题前缀 (如 \"[骨干风暴]\", \"[切片劣化]\")",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "规则名称",
+                    "type": "string"
+                },
+                "provider_ids": {
+                    "description": "适用的 Provider ID 列表 (留空表示跨所有数据源全局聚合)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "window_minutes": {
+                    "description": "场景专属聚合时间窗口 (分钟)，留空或0表示继承全局默认窗口",
+                    "type": "integer"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.FilterRule": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "description": "处理动作: \"drop\" (直接丢弃不产生事件) / \"silence\" (静默)",
+                    "type": "string"
+                },
+                "alert_names": {
+                    "description": "匹配的告警名集合 (如 [\"TestPingFail\", \"HeartbeatLost\"])",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "description": {
+                    "description": "规则描述",
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "是否启用",
+                    "type": "boolean"
+                },
+                "entity_pattern": {
+                    "description": "实体名称/URI包含匹配 (如 \"test-\", \"lab-\")",
+                    "type": "string"
+                },
+                "id": {
+                    "description": "规则唯一标识",
+                    "type": "string"
+                },
+                "label_match": {
+                    "description": "标签键值完全匹配 (如 {\"env\": \"test\", \"stage\": \"dev\"})",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "description": "规则名称",
+                    "type": "string"
+                },
+                "provider_ids": {
+                    "description": "适用的 Provider ID 列表 (留空表示全部数据源通用)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "severities": {
+                    "description": "匹配的严重级别 (如 [\"info\"])",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Severity"
+                    }
+                },
+                "sources": {
+                    "description": "匹配的数据源技术标识 (如 [\"prometheus\", \"controller\"])",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.Incident": {
+            "type": "object",
+            "properties": {
+                "affected_uris": {
+                    "description": "受影响的所有实体 URI 集合",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "alerts": {
+                    "description": "聚合收敛的归一化告警列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.NormalizedAlert"
+                    }
+                },
+                "created_at": {
+                    "description": "事件生成时间",
+                    "type": "string"
+                },
+                "group_key": {
+                    "description": "动态计算的收敛聚合唯一键 (用于 O(1) 分桶收敛)",
+                    "type": "string"
+                },
+                "has_rca_report": {
+                    "description": "是否已有 RCA 排障诊断报告",
+                    "type": "boolean"
+                },
+                "id": {
+                    "description": "事件 UUID",
+                    "type": "string"
+                },
+                "primary_uri": {
+                    "description": "首要疑似故障源 URI",
+                    "type": "string"
+                },
+                "rca_report_count": {
+                    "description": "关联的 RCA 排障报告总数",
+                    "type": "integer"
+                },
+                "rule_id": {
+                    "description": "命中的关联收敛规则 ID",
+                    "type": "string"
+                },
+                "severity": {
+                    "description": "聚合后的最高告警级别",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Severity"
+                        }
+                    ]
+                },
                 "status": {
+                    "description": "open / analyzing / resolved",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.IncidentStatus"
+                        }
+                    ]
+                },
+                "title": {
+                    "description": "事件摘要",
                     "type": "string"
                 },
-                "timestamp": {
+                "updated_at": {
+                    "description": "最近更新时间",
                     "type": "string"
                 },
-                "version": {
+                "window_end": {
+                    "description": "聚合窗口结束时间",
+                    "type": "string"
+                },
+                "window_start": {
+                    "description": "聚合窗口起始时间",
                     "type": "string"
                 }
             }
         },
-        "handlers.SyncResponse": {
+        "gitlab_com_pml_network-digital-twin_internal_alert.IncidentPageResult": {
             "type": "object",
             "properties": {
-                "duration": {
-                    "type": "string"
+                "items": {
+                    "description": "当前页事件列表",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Incident"
+                    }
                 },
-                "nodes_created": {
+                "page": {
+                    "description": "当前页码",
                     "type": "integer"
                 },
-                "orphan_edges_skipped": {
+                "page_size": {
+                    "description": "每页大小",
                     "type": "integer"
                 },
-                "relations_created": {
+                "total": {
+                    "description": "符合条件的总记录数",
                     "type": "integer"
                 }
             }
         },
-        "response.ErrorCode": {
+        "gitlab_com_pml_network-digital-twin_internal_alert.IncidentStats": {
+            "type": "object",
+            "properties": {
+                "critical_count": {
+                    "description": "Critical 等级活跃事件数",
+                    "type": "integer"
+                },
+                "info_count": {
+                    "description": "Info 等级活跃事件数",
+                    "type": "integer"
+                },
+                "major_count": {
+                    "description": "Major 等级活跃事件数",
+                    "type": "integer"
+                },
+                "noise_reduction_rate": {
+                    "description": "告警收敛降噪百分比 (0.0 ~ 100.0)",
+                    "type": "number"
+                },
+                "total_open": {
+                    "description": "当前未关闭活跃事件总数",
+                    "type": "integer"
+                },
+                "total_raw_alerts": {
+                    "description": "关联收敛的原始/归一化告警总数",
+                    "type": "integer"
+                },
+                "warning_count": {
+                    "description": "Warning 等级活跃事件数",
+                    "type": "integer"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.IncidentStatus": {
+            "type": "string",
+            "enum": [
+                "open",
+                "analyzing",
+                "mitigating",
+                "resolved"
+            ],
+            "x-enum-varnames": [
+                "IncidentStatusOpen",
+                "IncidentStatusAnalyzing",
+                "IncidentStatusMitigating",
+                "IncidentStatusResolved"
+            ]
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.NormalizedAlert": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "description": "窗口期内重复触发次数",
+                    "type": "integer"
+                },
+                "description": {
+                    "description": "描述",
+                    "type": "string"
+                },
+                "dismissed_at": {
+                    "description": "Dismiss 软屏蔽字段（零值表示未 Dismiss）",
+                    "type": "string"
+                },
+                "dismissed_by": {
+                    "description": "操作人",
+                    "type": "string"
+                },
+                "entity_type": {
+                    "description": "Device / Interface / Link / ISIS / BGP",
+                    "type": "string"
+                },
+                "entity_uri": {
+                    "description": "映射生成的统一图节点 URI (如 device:pe-01)",
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "description": "SHA256 指纹 (由 source+name+entity_uri+key_labels 派生)",
+                    "type": "string"
+                },
+                "flap_count": {
+                    "description": "状态翻转/震荡频次",
+                    "type": "integer"
+                },
+                "id": {
+                    "description": "告警实例唯一全局标识 (UUID)",
+                    "type": "string"
+                },
+                "incident_id": {
+                    "description": "所属聚合事件 ID (如已聚合收敛)",
+                    "type": "string"
+                },
+                "incident_title": {
+                    "description": "所属聚合事件摘要 (如已聚合收敛)",
+                    "type": "string"
+                },
+                "labels": {
+                    "description": "归一化标签集",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "last_seen_at": {
+                    "description": "最近一次收到时间",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "告警名",
+                    "type": "string"
+                },
+                "provider_id": {
+                    "description": "关联 Provider 实例 ID",
+                    "type": "string"
+                },
+                "provider_name": {
+                    "description": "关联 Provider 友好名称",
+                    "type": "string"
+                },
+                "severity": {
+                    "description": "级别",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_alert.Severity"
+                        }
+                    ]
+                },
+                "source": {
+                    "description": "来源",
+                    "type": "string"
+                },
+                "started_at": {
+                    "description": "首次发生时间",
+                    "type": "string"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.ProviderDedupRule": {
+            "type": "object",
+            "properties": {
+                "dedup_window_minutes": {
+                    "description": "该数据源专属去重窗口 (分钟)",
+                    "type": "integer"
+                },
+                "description": {
+                    "description": "场景说明",
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "是否启用",
+                    "type": "boolean"
+                },
+                "fingerprint_fields": {
+                    "description": "该数据源专属指纹字段",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "description": "规则唯一标识",
+                    "type": "string"
+                },
+                "ignored_labels": {
+                    "description": "该数据源专属忽略标签",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "provider_id": {
+                    "description": "绑定的数据源 Provider ID",
+                    "type": "string"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.Severity": {
+            "type": "string",
+            "enum": [
+                "critical",
+                "major",
+                "minor",
+                "warning",
+                "info"
+            ],
+            "x-enum-varnames": [
+                "SeverityCritical",
+                "SeverityMajor",
+                "SeverityMinor",
+                "SeverityWarning",
+                "SeverityInfo"
+            ]
+        },
+        "gitlab_com_pml_network-digital-twin_internal_alert.UnmatchedAlertStrategy": {
+            "type": "string",
+            "enum": [
+                "fallback_incident",
+                "ignore"
+            ],
+            "x-enum-varnames": [
+                "StrategyFallbackIncident",
+                "StrategyIgnore"
+            ]
+        },
+        "gitlab_com_pml_network-digital-twin_internal_api_response.ErrorCode": {
             "type": "integer",
             "enum": [
                 0,
                 400001,
                 401001,
+                403001,
                 404001,
                 429001,
                 500001,
@@ -608,14 +3237,40 @@ const docTemplate = `{
                 501041,
                 400051,
                 404051,
-                501051
+                501051,
+                400065,
+                404065,
+                409065,
+                400061,
+                400062,
+                401061,
+                403062,
+                403063,
+                404061,
+                404062,
+                404063,
+                429061,
+                429062,
+                500061
             ],
             "x-enum-comments": {
                 "CodeBadRequest": "请求参数错误",
+                "CodeBastionCastNotFound": ".cast 录像文件不存在或已过期清理",
+                "CodeBastionCastPathForbidden": ".cast 录像文件路径越界穿越防护触发",
+                "CodeBastionCommandBlocked": "命令命中非白名单/危险关键字/大表无过滤保护",
+                "CodeBastionCredentialInUse": "SSH 凭据已被设备绑定，需 force=true 强制删除",
+                "CodeBastionCredentialNotFound": "SSH 凭据不存在或设备未绑定凭据",
+                "CodeBastionDeviceBusy": "单设备有界队列已满或排队等待超时",
+                "CodeBastionDeviceOrIPNotFound": "目标设备不存在或未解析到可用管理 IP",
+                "CodeBastionPrivilegeDenied": "凭据权限不满足只读约束",
+                "CodeBastionSSHFailed": "SSH 连接失败或命令执行超时（须设 skip_global_cb）",
+                "CodeBastionTicketInvalid": "WebSSH 一次性票据缺失、过期、已消费或与设备不匹配",
+                "CodeBastionWebSSHLimitExceeded": "单设备并发 WebSSH 会话数达到上限",
                 "CodeCircuitBreakOpen": "服务不可用（熔断）",
                 "CodeDeviceBadRequest": "设备请求参数错误",
                 "CodeDeviceNotFound": "Connector 未找到",
                 "CodeDeviceUnsupported": "设备操作不支持",
+                "CodeForbidden": "权限不足，拒绝访问",
                 "CodeInternalError": "服务内部错误",
                 "CodeMonitorBadRequest": "监控请求参数错误",
                 "CodeMonitorNotFound": "监控 Connector 未找到",
@@ -636,6 +3291,7 @@ const docTemplate = `{
                 "成功",
                 "请求参数错误",
                 "未认证",
+                "权限不足，拒绝访问",
                 "资源未找到",
                 "请求限流",
                 "服务内部错误",
@@ -652,12 +3308,27 @@ const docTemplate = `{
                 "设备操作不支持",
                 "监控请求参数错误",
                 "监控 Connector 未找到",
-                "监控操作不支持"
+                "监控操作不支持",
+                "",
+                "",
+                "",
+                "命令命中非白名单/危险关键字/大表无过滤保护",
+                "SSH 凭据已被设备绑定，需 force=true 强制删除",
+                "WebSSH 一次性票据缺失、过期、已消费或与设备不匹配",
+                "凭据权限不满足只读约束",
+                ".cast 录像文件路径越界穿越防护触发",
+                "SSH 凭据不存在或设备未绑定凭据",
+                "目标设备不存在或未解析到可用管理 IP",
+                ".cast 录像文件不存在或已过期清理",
+                "单设备有界队列已满或排队等待超时",
+                "单设备并发 WebSSH 会话数达到上限",
+                "SSH 连接失败或命令执行超时（须设 skip_global_cb）"
             ],
             "x-enum-varnames": [
                 "CodeSuccess",
                 "CodeBadRequest",
                 "CodeUnauthorized",
+                "CodeForbidden",
                 "CodeNotFound",
                 "CodeRateLimitExceed",
                 "CodeInternalError",
@@ -674,17 +3345,46 @@ const docTemplate = `{
                 "CodeDeviceUnsupported",
                 "CodeMonitorBadRequest",
                 "CodeMonitorNotFound",
-                "CodeMonitorUnsupported"
+                "CodeMonitorUnsupported",
+                "CodeManualCMDBBadRequest",
+                "CodeManualCMDBNotFound",
+                "CodeManualCMDBConflict",
+                "CodeBastionCommandBlocked",
+                "CodeBastionCredentialInUse",
+                "CodeBastionTicketInvalid",
+                "CodeBastionPrivilegeDenied",
+                "CodeBastionCastPathForbidden",
+                "CodeBastionCredentialNotFound",
+                "CodeBastionDeviceOrIPNotFound",
+                "CodeBastionCastNotFound",
+                "CodeBastionDeviceBusy",
+                "CodeBastionWebSSHLimitExceeded",
+                "CodeBastionSSHFailed"
             ]
         },
-        "response.Response": {
+        "gitlab_com_pml_network-digital-twin_internal_api_response.PageResponse": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.ErrorCode"
+                },
+                "data": {},
+                "message": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_api_response.Response": {
             "type": "object",
             "properties": {
                 "code": {
                     "description": "业务错误码，0 = 成功",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/response.ErrorCode"
+                            "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_api_response.ErrorCode"
                         }
                     ]
                 },
@@ -694,6 +3394,759 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_bastion.ExecResponse": {
+            "type": "object",
+            "properties": {
+                "ai_hint": {
+                    "type": "string"
+                },
+                "audit_id": {
+                    "type": "integer"
+                },
+                "cached": {
+                    "type": "boolean"
+                },
+                "command": {
+                    "type": "string"
+                },
+                "cost_ms": {
+                    "type": "integer"
+                },
+                "device_uid": {
+                    "type": "string"
+                },
+                "output_format": {
+                    "description": "\"json\" | \"text\"",
+                    "type": "string"
+                },
+                "raw_output": {
+                    "type": "string"
+                },
+                "structured_output": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "total_lines": {
+                    "type": "integer"
+                },
+                "truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_provider.DataProvider": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.ProviderCategory"
+                },
+                "config": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_sync_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "provider_type": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.ProviderType"
+                },
+                "status": {
+                    "description": "\"HEALTHY\", \"ERROR\", \"DISCONNECTED\", \"IDLE\"",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_provider.MetricDataPoint": {
+            "type": "object",
+            "properties": {
+                "time": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "number"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_provider.ProviderCategory": {
+            "type": "string",
+            "enum": [
+                "alert",
+                "topology",
+                "metric"
+            ],
+            "x-enum-comments": {
+                "CategoryAlert": "监控告警流",
+                "CategoryMetric": "性能指标流",
+                "CategoryTopology": "拓扑变更流"
+            },
+            "x-enum-descriptions": [
+                "监控告警流",
+                "拓扑变更流",
+                "性能指标流"
+            ],
+            "x-enum-varnames": [
+                "CategoryAlert",
+                "CategoryTopology",
+                "CategoryMetric"
+            ]
+        },
+        "gitlab_com_pml_network-digital-twin_internal_provider.ProviderType": {
+            "type": "string",
+            "enum": [
+                "kafka",
+                "influxdb",
+                "prometheus",
+                "webhook",
+                "zabbix"
+            ],
+            "x-enum-comments": {
+                "ProviderTypeInfluxDB": "InfluxDB 遥测时序数据库 (兼容 1.x 与 2.x)",
+                "ProviderTypePrometheus": "预留",
+                "ProviderTypeWebhook": "预留",
+                "ProviderTypeZabbix": "预留"
+            },
+            "x-enum-descriptions": [
+                "",
+                "InfluxDB 遥测时序数据库 (兼容 1.x 与 2.x)",
+                "预留",
+                "预留",
+                "预留"
+            ],
+            "x-enum-varnames": [
+                "ProviderTypeKafka",
+                "ProviderTypeInfluxDB",
+                "ProviderTypePrometheus",
+                "ProviderTypeWebhook",
+                "ProviderTypeZabbix"
+            ]
+        },
+        "gitlab_com_pml_network-digital-twin_internal_repository.DeviceExtAttr": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "custom_tags": {
+                    "description": "出口始终为非 nil map ({})",
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "device_uid": {
+                    "type": "string"
+                },
+                "mgmt_ip_override": {
+                    "type": "string"
+                },
+                "owner_team": {
+                    "type": "string"
+                },
+                "site_location": {
+                    "type": "string"
+                },
+                "ssh_credential_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "updated_by": {
+                    "type": "string"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_repository.Position": {
+            "type": "object",
+            "properties": {
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
+                }
+            }
+        },
+        "gitlab_com_pml_network-digital-twin_internal_service.DynamicConfig": {
+            "type": "object",
+            "properties": {
+                "alert_kafka_brokers": {
+                    "description": "逗号分隔",
+                    "type": "string"
+                },
+                "alert_kafka_enabled": {
+                    "description": "告警流 Kafka 数据源 (Alert Stream Layer) —— 从外部系统接收监控告警事件",
+                    "type": "boolean"
+                },
+                "alert_kafka_group_id": {
+                    "description": "Consumer Group ID",
+                    "type": "string"
+                },
+                "alert_kafka_topic": {
+                    "description": "外部告警 Topic",
+                    "type": "string"
+                },
+                "auto_checkpoint": {
+                    "type": "boolean"
+                },
+                "cb_cooldown_seconds": {
+                    "type": "integer"
+                },
+                "cb_failure_threshold": {
+                    "type": "integer"
+                },
+                "channel_buffer": {
+                    "type": "integer"
+                },
+                "device_config_sync_enabled": {
+                    "description": "全量同步时是否采集并保存设备运行配置 (Running-Config)",
+                    "type": "boolean"
+                },
+                "event_bus_kafka_brokers": {
+                    "description": "EventBus Kafka 配置 —— 当 event_bus_mode=\"kafka\" 时生效，修改后需重启生效",
+                    "type": "string"
+                },
+                "event_bus_kafka_group_id": {
+                    "type": "string"
+                },
+                "event_bus_kafka_topic": {
+                    "type": "string"
+                },
+                "event_bus_mode": {
+                    "type": "string"
+                },
+                "kafka_brokers": {
+                    "description": "逗号分隔，如 \"broker1:9092,broker2:9092\"",
+                    "type": "string"
+                },
+                "kafka_enabled": {
+                    "description": "Kafka 数据源 (DataSource Layer) —— 从外部系统接收变更事件，修改后需重启生效",
+                    "type": "boolean"
+                },
+                "kafka_group_id": {
+                    "description": "Consumer Group ID",
+                    "type": "string"
+                },
+                "kafka_topic": {
+                    "description": "外部事件 Topic",
+                    "type": "string"
+                },
+                "rate_limit_burst": {
+                    "type": "integer"
+                },
+                "rate_limit_rps": {
+                    "description": "API 安全及高可用 (RateLimit \u0026 CircuitBreaker)",
+                    "type": "number"
+                },
+                "rca_auto_analyze": {
+                    "description": "智能排障与 RCA 策略 (AIOps \u0026 Root Cause Analysis)",
+                    "type": "boolean"
+                },
+                "rca_max_concurrent_tasks": {
+                    "description": "最大并发后台排查任务数",
+                    "type": "integer"
+                },
+                "rca_strategy": {
+                    "description": "排查策略模式: \"sop\" (标准SOP) | \"ai\" (纯AI) | \"hybrid\" (混合研判)",
+                    "type": "string"
+                },
+                "rca_timeout_seconds": {
+                    "description": "排查超时时间 (秒)",
+                    "type": "integer"
+                },
+                "rca_trigger_severity": {
+                    "description": "自动排查触发等级: \"all\" | \"critical_only\" | \"high_critical\"",
+                    "type": "string"
+                },
+                "snapshot_max_active": {
+                    "type": "integer"
+                },
+                "snapshot_retention_days": {
+                    "description": "快照管理 (Snapshot)",
+                    "type": "integer"
+                },
+                "sync_enabled": {
+                    "description": "同步调度 (Sync)",
+                    "type": "boolean"
+                },
+                "sync_interval": {
+                    "description": "支持 \"1h\", \"30m\" 等 Duration 字符串解析",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/time.Duration"
+                        }
+                    ]
+                }
+            }
+        },
+        "internal_api_handlers.BatchAlertActionReq": {
+            "type": "object",
+            "required": [
+                "identifiers"
+            ],
+            "properties": {
+                "by": {
+                    "type": "string"
+                },
+                "identifiers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "internal_api_handlers.CreateProviderRequest": {
+            "type": "object",
+            "required": [
+                "category",
+                "name",
+                "provider_type"
+            ],
+            "properties": {
+                "category": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.ProviderCategory"
+                },
+                "config": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "provider_type": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.ProviderType"
+                }
+            }
+        },
+        "internal_api_handlers.HealthResponse": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string"
+                },
+                "timestamp": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.MCPParameter": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "example": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.MCPToolItem": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "example_usage": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_handlers.MCPParameter"
+                    }
+                },
+                "risk_level": {
+                    "description": "\"low\" | \"medium\" | \"high\"",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "\"read_only\" | \"write\"",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.MCPToolsResponse": {
+            "type": "object",
+            "properties": {
+                "client_configs": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "read_only_count": {
+                    "type": "integer"
+                },
+                "tools": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_handlers.MCPToolItem"
+                    }
+                },
+                "total_tools": {
+                    "type": "integer"
+                },
+                "write_count": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_handlers.MetricQueryResponse": {
+            "type": "object",
+            "properties": {
+                "average": {
+                    "type": "number"
+                },
+                "latest": {
+                    "type": "number"
+                },
+                "metric": {
+                    "type": "string"
+                },
+                "peak": {
+                    "type": "number"
+                },
+                "series": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_provider.MetricDataPoint"
+                    }
+                },
+                "source": {
+                    "description": "\"influxdb\" | \"mock\"",
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "unit": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.SaveLayoutRequest": {
+            "type": "object",
+            "required": [
+                "positions"
+            ],
+            "properties": {
+                "positions": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_repository.Position"
+                    }
+                },
+                "view": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.SyncResponse": {
+            "type": "object",
+            "properties": {
+                "duration": {
+                    "type": "string"
+                },
+                "nodes_created": {
+                    "type": "integer"
+                },
+                "orphan_edges_skipped": {
+                    "type": "integer"
+                },
+                "relations_created": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_handlers.TestConnectorRequest": {
+            "type": "object",
+            "required": [
+                "config",
+                "type"
+            ],
+            "properties": {
+                "config": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "entity_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.ToggleStatusRequest": {
+            "type": "object",
+            "required": [
+                "enabled"
+            ],
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_api_handlers.UpdateConnectorRequest": {
+            "type": "object",
+            "required": [
+                "config",
+                "entity_types"
+            ],
+            "properties": {
+                "config": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "entity_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "priority": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_handlers.UpdateSnapshotDescriptionRequest": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.credentialRequest": {
+            "type": "object",
+            "properties": {
+                "auth_type": {
+                    "type": "string"
+                },
+                "cred_name": {
+                    "type": "string"
+                },
+                "privilege_level": {
+                    "type": "string"
+                },
+                "secret": {
+                    "type": "string"
+                },
+                "ssh_port": {
+                    "type": "integer"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.deviceExtRequest": {
+            "type": "object",
+            "properties": {
+                "custom_tags": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "mgmt_ip_override": {
+                    "type": "string"
+                },
+                "owner_team": {
+                    "type": "string"
+                },
+                "site_location": {
+                    "type": "string"
+                },
+                "ssh_credential_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_handlers.execReadonlyCLIRequest": {
+            "type": "object",
+            "properties": {
+                "caller_id": {
+                    "type": "string"
+                },
+                "command": {
+                    "type": "string"
+                },
+                "device_uid": {
+                    "type": "string"
+                },
+                "trace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.issueWebSSHTicketRequest": {
+            "type": "object",
+            "properties": {
+                "device_uid": {
+                    "type": "string"
+                },
+                "trace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.issueWebSSHTicketResponse": {
+            "type": "object",
+            "properties": {
+                "expires_in_sec": {
+                    "type": "integer"
+                },
+                "ticket": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_handlers.manualRequest": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "device_ext_attrs": {
+                    "$ref": "#/definitions/gitlab_com_pml_network-digital-twin_internal_repository.DeviceExtAttr"
+                },
+                "device_type": {
+                    "type": "string"
+                },
+                "device_uri": {
+                    "type": "string"
+                },
+                "extra_props_jsonb": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_manual_locked": {
+                    "type": "boolean"
+                },
+                "locked_fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "management_ip": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "os_version": {
+                    "type": "string"
+                },
+                "serial_number": {
+                    "type": "string"
+                },
+                "source_mode": {
+                    "type": "string"
+                },
+                "ssh_credential_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "vendor": {
+                    "type": "string"
+                }
+            }
+        },
+        "time.Duration": {
+            "type": "integer",
+            "format": "int64",
+            "enum": [
+                -9223372036854775808,
+                9223372036854775807,
+                1,
+                1000,
+                1000000,
+                1000000000,
+                60000000000,
+                3600000000000
+            ],
+            "x-enum-varnames": [
+                "minDuration",
+                "maxDuration",
+                "Nanosecond",
+                "Microsecond",
+                "Millisecond",
+                "Second",
+                "Minute",
+                "Hour"
+            ]
         }
     }
 }`

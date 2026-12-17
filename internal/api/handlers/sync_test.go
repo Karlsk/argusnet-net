@@ -232,3 +232,17 @@ func TestWebhook_QueueFull(t *testing.T) {
 	assert.Equal(t, response.CodeSyncQueueFull, resp.Code)
 	assert.Contains(t, resp.Message, "event queue full")
 }
+
+type testUpstreamFailure struct{ error }
+
+func (testUpstreamFailure) ExternalFailure() bool { return true }
+func TestSyncExternalFailureIsolation(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/api/v1/sync", nil)
+	h := NewSyncHandler(&mockSyncService{fullSyncErr: testUpstreamFailure{errors.New("sensitive detail")}})
+	h.FullSync(c)
+	require.Equal(t, 500, w.Code)
+	require.True(t, c.GetBool("skip_global_cb"))
+	require.NotContains(t, w.Body.String(), "sensitive detail")
+}

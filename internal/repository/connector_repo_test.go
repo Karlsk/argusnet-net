@@ -103,9 +103,9 @@ func TestPGConnectorList(t *testing.T) {
 	ctx := context.Background()
 
 	records := []repository.ConnectorConfigRecord{
-		{Name: "zebra", Type: "mock", Status: "active"},
-		{Name: "alpha", Type: "netbox", Status: "active"},
-		{Name: "middle", Type: "controller", Status: "disabled"},
+		{Config: []byte(`{}`), EntityTypes: []byte(`[]`), Name: "zebra", Type: "mock", Status: "active"},
+		{Config: []byte(`{}`), EntityTypes: []byte(`[]`), Name: "alpha", Type: "netbox", Status: "active"},
+		{Config: []byte(`{}`), EntityTypes: []byte(`[]`), Name: "middle", Type: "controller", Status: "disabled"},
 	}
 	for _, rec := range records {
 		err := repo.Upsert(ctx, rec)
@@ -142,6 +142,7 @@ func TestPGConnectorUpdateStatus(t *testing.T) {
 	ctx := context.Background()
 
 	rec := repository.ConnectorConfigRecord{
+		Config: []byte(`{}`), EntityTypes: []byte(`[]`),
 		Name:   "status-test",
 		Type:   "mock",
 		Status: "active",
@@ -176,6 +177,7 @@ func TestPGConnectorUpdateLastPing(t *testing.T) {
 	ctx := context.Background()
 
 	rec := repository.ConnectorConfigRecord{
+		Config: []byte(`{}`), EntityTypes: []byte(`[]`),
 		Name:   "ping-test",
 		Type:   "mock",
 		Status: "active",
@@ -213,6 +215,7 @@ func TestPGConnectorDelete(t *testing.T) {
 	ctx := context.Background()
 
 	rec := repository.ConnectorConfigRecord{
+		Config: []byte(`{}`), EntityTypes: []byte(`[]`),
 		Name:   "to-delete",
 		Type:   "mock",
 		Status: "active",

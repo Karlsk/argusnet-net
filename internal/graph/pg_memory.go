@@ -661,3 +661,30 @@ func (g *pgMemoryGraph) evictLRULocked(exclude ...string) {
 		slog.Info("pg_memory evicted lru logical db", "db", name)
 	}
 }
+
+// ReplaceGraph publishes a fresh index only after the persistent transaction commits.
+func (g *pgMemoryGraph) ReplaceGraph(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
+	next := newMemDB()
+	for _, n := range nodes {
+		next.putNode(cloneNode(n))
+	}
+	for _, r := range rels {
+		next.putRelation(cloneRelation(r))
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.store != nil {
+		if err := g.pgBulkCreate(ctx, db, nodes, rels); err != nil {
+			return fmt.Errorf("replace graph %q: %w", db, err)
+		}
+	}
+	g.dbs[db] = next
+	g.touchLRU(db)
+	if g.store != nil {
+		g.evictLRULocked(db)
+	}
+	return nil
+}

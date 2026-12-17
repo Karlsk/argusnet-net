@@ -16,6 +16,7 @@ import (
 
 // mockGraphDB 实现 GraphDB 接口，支持注入错误和记录调用参数。
 type mockGraphDB struct {
+	replaceCalls int
 	// 注入错误
 	clearDBErr         error
 	bulkCreateErr      error
@@ -183,3 +184,13 @@ func (m *mockConnector) Stream(_ context.Context, _ string) (<-chan connector.Re
 }
 
 func (m *mockConnector) Ping(_ context.Context) error { return nil }
+
+func (m *mockGraphDB) ReplaceGraph(_ context.Context, _ string, nodes []assembler.Node, rels []assembler.Relation) error {
+	m.replaceCalls++
+	if m.clearDBErr != nil {
+		return m.clearDBErr
+	}
+	m.bulkCreateNodes = nodes
+	m.bulkCreateRels = rels
+	return m.bulkCreateErr
+}

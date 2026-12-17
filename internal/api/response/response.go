@@ -61,6 +61,9 @@ const (
 
 // Bastion / 手动 CMDB 模块错误码 (MM=06)。
 const (
+	CodeManualCMDBBadRequest       ErrorCode = 400065
+	CodeManualCMDBNotFound         ErrorCode = 404065
+	CodeManualCMDBConflict         ErrorCode = 409065
 	CodeBastionCommandBlocked      ErrorCode = 400061 // 命令命中非白名单/危险关键字/大表无过滤保护
 	CodeBastionCredentialInUse     ErrorCode = 400062 // SSH 凭据已被设备绑定，需 force=true 强制删除
 	CodeBastionTicketInvalid       ErrorCode = 401061 // WebSSH 一次性票据缺失、过期、已消费或与设备不匹配
