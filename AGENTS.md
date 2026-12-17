@@ -27,7 +27,7 @@
 | HTTP API | Gin v1.12 (`internal/api/`) | REST API + 中间件链（CORS/RequestID/Logger/Tracing/Metrics/RateLimit/CircuitBreaker/Auth）+ Swagger (`swaggo`) |
 | 前端 UI | React 19 + TypeScript 6 + Vite 8 + Ant Design 6 + Cytoscape + Three.js + Zustand (`web/`) | `oxlint` 校验，生产构建产物由 `internal/webfs/` (`//go:embed all:dist`) 嵌入 Go 二进制 |
 | 本体定义 | YAML Schema Registry (`ontology/`, `gopkg.in/yaml.v3`) | K8s CRD 风格单一数据源，支持 `Extends` 继承，新增实体/关系零代码 |
-| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000021`+） |
+| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000024`+） |
 | 图数据库引擎 | `GraphDB` 接口双驱动：`PGMemoryGraph`（默认 `graph.driver: pg_memory`，PG17 + Go `RWMutex` 内存邻接图）/ Neo4j CE（可选 `graph.driver: neo4j`，支持 `GRAPH_DRIVER` 覆盖） | 逻辑多 DB 隔离（`db_name` / `_db`），强类型 `GraphDB` 查询（`GetNodeByURI`/`ListNodes`/`GetNeighbors`/`GetFullGraph`/`DiffDBs`），v5 起业务代码零原始 Cypher |
 | 事件总线 | 两层架构：DataSource (Webhook/Kafka) + EventBus (`channel` / `IBM/sarama` Kafka) | 支持 Kafka 不可用自动降级内存 Channel |
 | 时序监控 | InfluxDB Provider (`internal/provider/`) | 动态数据接入与骨干语义模板查询 |
@@ -50,15 +50,15 @@
 | 4 | 图数据库驱动 | `internal/graph/` | `GraphDB` 强类型接口 + 双驱动（v5 默认 `PGMemoryGraph` + `Neo4jClient` 兼容）、逻辑多 DB 隔离与属性级 Diff |
 | 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比（基于强类型 `GetFullGraph`/`DiffDBs`）、PG17 Gzip Blob + `graph_hash` 与 YAML 双源归档、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
 | 6 | 事件总线 | `internal/events/` | 两层事件架构：Webhook/Kafka DataSource 与 Channel/Kafka EventBus（含自动降级） |
-| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000021`+）及各领域 PG/内存仓储实现 |
+| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000024`+）及各领域 PG/内存仓储实现 |
 | 8 | 分析与仿真引擎 | `internal/engine/` | 只读图分析：爆炸半径（`ImpactEngine`）、SPOF 与主备冗余评估、RCA/Simulation 扩展 |
 | 9 | 告警与根因排障 | `internal/alert/`, `internal/sop/` | 告警归一化/去重/聚合/关联/静默防抖、事件收敛（Incident）、外部 SOP 流式 RCA 与 v5 `IncidentHandler`/Outbox |
 | 10 | 数据源与遥测 | `internal/provider/` | 外部数据源管理与 InfluxDB 时序指标查询 |
 | 11 | 认证与用户 | `internal/user/`, `pkg/auth/` | JWT、OAuth2、静态 API Key 与 RBAC 角色管理 |
-| 12 | 业务编排层 | `internal/service/` | `SyncService`（含 `FullSync` 释放 `GraphLock` 后的可选 `DeviceCredentialFetcher` 凭据指纹去重同步与人工覆盖保护）/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
+| 12 | 业务编排层 | `internal/service/` | `SyncService`（含手工 CMDB 台账融合、CSV/JSON 导入及 `FullSync` 释放 `GraphLock` 后的可选 `DeviceCredentialFetcher` 凭据指纹去重同步与人工覆盖保护）/`SnapshotService`/`AnalysisService`/`DeviceService`/`AlertService`/`RCAService`/`AuthService`/`ConfigManager`/`ConnectorService`/`ProviderManager`/`Scheduler` |
 | 13 | MCP Server | `internal/mcp/` | 8+ 个 MCP 工具注册（`NewNetworkTwinServer(..., opts ...MCPOption)`）与执行层，与 `internal/api/handlers/mcp.go` 元数据双端同步 |
 | 14 | Gin HTTP API | `internal/api/` | 路由注册、中间件链、`response` 统一信封与 6 位 `HHHMMX` 错误码、Batfish 导出与 SPA 路由兜底 |
-| 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化（含 `/bastion` 堡垒机凭据/审计与 `asciinema-player` 录像回放页、可复用 `<WebSSHTerminalDrawer />` 终端抽屉及拓扑详情“打开终端”入口）；`webfs` 内嵌 `all:dist` |
+| 15 | 内嵌前端与 Web UI | `internal/webfs/`, `web/` | React 19 管理台与大屏可视化（含 `/cmdb/devices` 设备资产页与批量导入、 `/bastion` 堡垒机凭据/审计与 `asciinema-player` 录像回放页、可复用 `<WebSSHTerminalDrawer />` 终端抽屉及拓扑详情“打开终端”入口）；`webfs` 内嵌 `all:dist` |
 | 16 | 可观测与配置 | `internal/observability/`, `internal/config/` | 彩色 slog、Prometheus 指标、OTel Tracing、Viper 配置加载与 env 覆盖 |
 | 17 | 受控 SSH 网关（v5） | `internal/bastion/` | 设备扩展属性、AES-256-GCM SSH 凭据（支持 `FullSync` 无侵入自动同步去重且绝不覆盖运维手工绑定）、AI 专属只读 SSH 池（`1+8` 串行队列/白名单/脏 Shell 销毁）、独立直连 WebSSH + 一次性 Ticket + `.cast.gz` 录像审计 |
 
@@ -90,7 +90,7 @@ network-digital-twin/
 │   ├── provider/                    # 外部时序/数据源适配器 (InfluxDB 等)
 │   ├── user/                        # 用户与角色领域模型
 │   ├── bastion/                     # [v5] AES 凭据、AI 只读 SSH 池、VRPv8 解析器、WebSSH Ticket & .cast
-│   ├── repository/                  # PG17 连接池、migrations/000001~000022+ 与各域 PG/Mem Repository（含 bastion_repo.go）
+│   ├── repository/                  # PG17 连接池、migrations/000001~000024+ 与各域 PG/Mem Repository（含 bastion_repo.go 和 manual_cmdb_repo.go）
 │   ├── service/                     # 业务编排 Service 层
 │   ├── mcp/                         # MCP Server 注册中心与工具实现
 │   ├── api/                         # Gin HTTP API (server.go, response/, middleware/, handlers/)
@@ -141,7 +141,7 @@ HTTP API (Gin) / MCP Server (/mcp/*path) → Service 层 → Engine / GraphDB / 
 **调用规则**:
 1. **HTTP API / MCP → Service**: Handler 与 MCP 层只做参数解析、鉴权上下文提取与响应封装，**不包含业务逻辑**，统一通过 `HandlerDeps` 或 `MCPOption` 注入 Service/Gateway
 2. **Service → 下层**: Service 是编排层，组合 Connector、Normalizer、Assembler、GraphDB、SnapshotManager、Repository 等接口
-3. **共享 GraphLock**: `SyncService`、`SnapshotManager` 与 Batfish 导出共享同一个 `GraphLock` 实例，保证 `FullSync`/`IncrementalSync`/`Restore` 三个写操作互斥
+3. **共享 GraphLock**: `SyncService`、`SnapshotManager` 与 Batfish 导出共享同一个 `GraphLock` 实例，保证 `FullSync` 发布、`IncrementalSync`、`Restore` 和手工设备写图互斥
 4. **Connector 不调用 Normalizer**: Connector 只输出 `Resource`，由 `SyncService` 串联管线
 5. **GraphDB 不知道 Schema**: GraphDB 只接收 `GraphModel` 与强类型查询参数；**除 `internal/graph/neo4j.go` 内部外，v5 业务代码严禁拼接原始 `MATCH (` Cypher 字符串**
 6. **Engine 层只读**: `ImpactEngine`/分析引擎只通过 `GraphDB` 强类型只读方法读取图，不写入
@@ -170,12 +170,20 @@ type GraphLock struct {
 | 操作 | 锁类型 | 说明 |
 |------|--------|------|
 | `Restore` | 写锁 `Lock()` | ClearDB + CloneDB 期间禁止其他写入 |
-| `FullSync` | 写锁 `Lock()` | ClearDB + BulkCreate 期间禁止增量写入 |
+| `FullSync` | 写锁 `Lock()` | 锁外采集，锁内校验基准、合并台账、组装并调用 ReplaceGraph 原子替换 |
+| 手工 CMDB 变更 | 写锁 `Lock()` | 锁内复核图和台账，写入失败时补偿恢复 |
 | `IncrementalSync` | 写锁 `Lock()` | Upsert/DeleteByURIs 期间禁止其他写入 |
 | 拓扑查询 / 爆炸半径 / MCP 只读查询 | 读锁 `RLock()` | 允许并发读，阻塞写 |
 | `Snapshot.Create` / Batfish 导出 | 读锁 `RLock()` | 导出期间允许并发读 |
 
 **规则**: 必须使用 `defer lock.Unlock()` / `defer lock.RUnlock()`，禁止在锁内执行不可控外部网络阻塞 I/O。
+
+### V3 手工 CMDB 与同步合并（Spec16）
+
+- `000024_manual_cmdb_devices` 保存人工台账。控制器沿用 `name → serial_number`，与手工设备仅按完整 `device:<serial_number>` 融合。禁止根据 IP 或展示名猜测身份。CSV 和 JSON 单批至多 2000 行，预检不写库，错误整批拒绝。
+- `FullSync` 在锁外采集。控制器采集失败或图基准过期时保留当前图。锁内读取最新台账，手工设备通过 Normalizer 进入组装管线。双源以控制器为准，`locked_fields` 指定人工优先字段。仅启用整机锁时保护管理 IP、主机名、厂商及型号，状态仍由控制器更新。
+- 当前合并顺序为设备去重和字段保护 → Assemble → 双驱动单次 ReplaceGraph。后续在组装后、发布前依次接入 Spec10 业务融合和 Spec17 锁定拓扑层。两者尚未实现。
+- 两类设备共用 `device_ext_attrs` 绑定已有 SSH 凭据，键为去前缀 UID。Spec04b 自动同步在图锁外执行，保留非空人工绑定。双源撤销人工记录保留控制器及扩展，纯手工删除同时移除扩展和绑定，凭据实体及审计保留。
 
 ### 事件总线防丢
 
@@ -241,7 +249,7 @@ type Response struct {
 ### PostgreSQL 17 规范（主持久化库）
 
 - 驱动与迁移：`jackc/pgx/v5`（`pgxpool`）+ `golang-migrate/migrate/v4`
-- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000021`），**必须成对编写且可逆执行**
+- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000024`），**必须成对编写且可逆执行**
 - 字段约定：时间列统一 `TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`；JSON 结构使用 `JSONB NOT NULL DEFAULT '{}'::jsonb` 或 `'[]'::jsonb`（API 出口严禁 `null`）
 - 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`；快照归档在 `snapshots.{graph_hash,compressed_graph_blob}` 持久化 Gzip 压缩 JSON（`pgSnapshotRepo.List()` 严禁 `SELECT compressed_graph_blob`，仅 `GetByName` 读取；`EnsureLoaded` 优先从 PG Blob 解压恢复，空时回退本地 YAML）
 - 装配顺序红线（v5 `spec_05` 起）：`pgPool` 初始化与 `RunMigrations` 须前置至 `GraphDB` 初始化之前，确保 `PGMemoryGraph` 启动即可预热 `default` 逻辑库
@@ -261,7 +269,7 @@ type Response struct {
   - 格式化与静态检查：`gofmt -l .`、`go vet ./...`、`golangci-lint run --timeout=5m`（`make lint`）
   - 单元测试与竞态检测：`go test -race ./...`、`go test -race -cover ./internal/<pkg>/...`
   - 集成测试与 E2E：`make test-integration`（`-tags=integration`，需 Docker）、`make test-e2e`（`-tags=e2e`）
-  - Swagger 文档更新：`make swagger`（`swag init -g cmd/server/main.go -o docs/swagger`）
+  - Swagger 文档更新：`make swagger`（`swag init --parseDependencyLevel 1 --parseInternal -g cmd/server/main.go -o docs/swagger`）
   - 前端检查与构建：`cd web && npm run lint && npm run build`
 - **部署架构**：`deploy/docker-compose.yml` 默认以 `GRAPH_DRIVER=pg_memory` 运行（Go 单二进制内嵌前端 + PostgreSQL 17 + Kafka），**本地开发与默认部署仅依赖 PostgreSQL 17，无需启动 Neo4j**；Neo4j 已迁入 `profiles: ["neo4j"]` 可选组，仅在需要回退 Neo4j 驱动时通过 `--profile neo4j` 按需启用。
 
@@ -340,7 +348,7 @@ return fmt.Errorf("normalize resource %s/%s: %w", resource.Kind, resource.ID, er
 | URI 不可变 | 由 `identity.stableKeys` + `uriTemplate` 生成，禁止使用 hostname/IP 等可变属性 |
 | 新增实体/关系零代码 | 优先通过 `ontology/*.yaml` + `relations.yaml` 扩展 |
 | GraphDB 不读 Schema | 只接收 `GraphModel` 与强类型查询参数；v5 业务层禁写原始 `MATCH (` Cypher |
-| 写操作互斥 | `FullSync` / `IncrementalSync` / `Restore` 共享 `GraphLock` 写锁互斥 |
+| 写操作互斥 | `FullSync` / `IncrementalSync` / `Restore` / 手工设备写图共享 `GraphLock` 写锁互斥 |
 | 统一响应与错误码 | REST API 统一走 `internal/api/response` + 6 位 `HHHMMX`（`MM=00`~`08`） |
 | 凭据强制脱敏 | AES-256-GCM 密文落盘、`json:"-"`、日志与响应零明文 |
 | WebSSH 与 AI SSH 隔离 | AI 专属连接池（`1+8` 队列 + 脏 Shell 销毁）与人工 WebSSH 独立直连 100% 物理隔离 |

@@ -103,7 +103,7 @@ flowchart LR
 
 | 状态 | 建议顺序 | 篇号 | PR 编号 | 迁移号 | Spec 文件 | 预估工时 | 前置依赖 |
 | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
-| `[ ]` | **W3-1** | 16 | `V3-1A` | **`000024`** | [P2_spec_16_manual_cmdb_device_and_batch_import.md](./v3/P2_spec_16_manual_cmdb_device_and_batch_import.md) | 1.5 人天 | `spec_01`, `spec_07`, `spec_02`（按迁移号承接 `000023`；**前置打通浏览器 CMDB+WebSSH 闭环**） |
+| `[x]` | **W3-1** | 16 | `V3-1A` | **`000024`** | [P2_spec_16_manual_cmdb_device_and_batch_import.md](./v3/P2_spec_16_manual_cmdb_device_and_batch_import.md) | 1.5 人天 | `spec_01`, `spec_07`, `spec_02`（按迁移号承接 `000023`；**前置打通浏览器 CMDB+WebSSH 闭环**） |
 | `[ ]` | **W3-2** | 17 | `V3-1B` | — | [P2_spec_17_topo_json_import_and_manual_canvas.md](./v3/P2_spec_17_topo_json_import_and_manual_canvas.md) | 1.5 人天 | `spec_07`, `spec_16`（统一 `SyncService.FullSync` 4 阶段融合流水线，0 新迁移） |
 | `[ ]` | W6-1 | 18 | `V3-1C` | — | [P2_spec_18_config_change_auto_backup_loop.md](./v3/P2_spec_18_config_change_auto_backup_loop.md) | 1.0 人天 | `spec_02`, `spec_05`, `spec_08`, `spec_09` |
 | `[ ]` | W6-2 | 19 | `V3-1D` | — | [P2_spec_19_controller_decouple_lldp_and_snmp_connector.md](./v3/P2_spec_19_controller_decouple_lldp_and_snmp_connector.md) | 1.5 人天 | `spec_01`, `spec_02`, `spec_03`, `spec_16`, `spec_17` |
