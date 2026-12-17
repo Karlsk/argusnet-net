@@ -58,6 +58,8 @@ type SyncEvent struct {
 // 编排 Connector → Normalizer → GraphAssembler → GraphDB 的完整数据流。
 // 通过 GraphLock 与 SnapshotManager 共享并发保护。
 type SyncService struct {
+	manual               repository.ManualCMDBRepository
+	fullGate             chan struct{}
 	registry             *connector.ConnectorRegistry
 	normalizer           *normalizer.Normalizer
 	assembler            *assembler.GraphAssembler
@@ -151,6 +153,7 @@ func NewSyncService(
 	opts ...SyncOption,
 ) *SyncService {
 	s := &SyncService{
+		fullGate:             make(chan struct{}, 1),
 		registry:             registry,
 		normalizer:           norm,
 		assembler:            asm,
@@ -168,8 +171,7 @@ func NewSyncService(
 	return s
 }
 
-// FullSync 全量同步：持有写锁 → ClearDB → 全量拉取 → Normalizer → Assembler → BulkCreate。
-// 单个 Connector/Normalizer 失败不阻断整个同步（容错策略）。
+// FullSync serializes collectors while allowing users to read and update the active graph.
 func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
@@ -180,78 +182,18 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 
 	start := time.Now()
 
-	// 1. 持有写锁（显式追踪状态，确保 BulkCreate 完成后立即释放，避免持锁做锁外凭据同步/HTTP/PG I/O）
-	s.lock.Lock()
-	lockHeld := true
-	defer func() {
-		if lockHeld {
-			s.lock.Unlock()
-		}
-	}()
-
-	// 2. ClearDB
-	if err := s.graph.ClearDB(ctx, "default"); err != nil {
-		observability.SyncOperationsTotal.WithLabelValues("full", "error").Inc()
-		s.recordSyncLog(ctx, "full", "failed", nil, start, err)
-		return nil, fmt.Errorf("clear db: %w", err)
+	select {
+	case s.fullGate <- struct{}{}:
+		defer func() { <-s.fullGate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-
-	// 3. 全量拉取所有 Connector 的所有实体
-	var allResources []connector.Resource
-	var collectWarnings []assembler.ValidationWarning
-	for _, meta := range s.registry.List() {
-		conn, err := s.registry.Get(meta.Name)
-		if err != nil {
-			slog.Error("get connector failed", "connector", meta.Name, "error", err)
-			collectWarnings = append(collectWarnings, assembler.ValidationWarning{
-				Type:   "collect_error",
-				Detail: fmt.Sprintf("connector %s: get failed: %v", meta.Name, err),
-			})
-			continue
-		}
-		for _, et := range meta.EntityTypes {
-			resources, err := conn.Collect(ctx, et)
-			if err != nil {
-				slog.Error("collect failed", "connector", meta.Name, "entityType", et, "error", err)
-				collectWarnings = append(collectWarnings, assembler.ValidationWarning{
-					Type:   "collect_error",
-					Detail: fmt.Sprintf("connector %s: collect %s failed: %v", meta.Name, et, err),
-				})
-				continue // 单个 Connector 失败不阻断其他
-			}
-			allResources = append(allResources, resources...)
-		}
-	}
-
-	// 4. 归一化
-	var allNormalized []normalizer.NormalizedResource
-	for _, r := range allResources {
-		norm, err := s.normalizer.Normalize(r)
-		if err != nil {
-			slog.Warn("normalize failed", "kind", r.Kind, "id", r.ID, "error", err)
-			continue
-		}
-		allNormalized = append(allNormalized, *norm)
-	}
-
-	// 5. 组装图模型
-	model, warnings, err := s.assembler.Assemble(allNormalized)
+	model, warnings, collectWarnings, err := s.buildAndPublish(ctx)
 	if err != nil {
 		observability.SyncOperationsTotal.WithLabelValues("full", "error").Inc()
-		return nil, fmt.Errorf("assemble graph: %w", err)
-	}
-
-	// 6. 批量写入图库
-	if err := s.graph.BulkCreate(ctx, "default", model.Nodes, model.Relations); err != nil {
-		observability.SyncOperationsTotal.WithLabelValues("full", "error").Inc()
 		s.recordSyncLog(ctx, "full", "failed", nil, start, err)
-		return nil, fmt.Errorf("bulk create: %w", err)
+		return nil, err
 	}
-
-	// GraphLock 红线：图写入与内存数据捕获完毕立即释放写锁，不阻塞并发拓扑/爆炸半径查询
-	lockHeld = false
-	s.lock.Unlock()
-
 	result := &SyncResult{
 		NodesCreated:       len(model.Nodes),
 		RelationsCreated:   len(model.Relations),
@@ -285,7 +227,6 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 
 	var snapshotName string
 	if s.snapshotMgr != nil {
-		s.snapshotMgr.SetActiveSnapshot("")
 		if s.autoCheckpointFunc() {
 			snapshotName = fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
 			if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations, "全量同步自动快照"); snapErr != nil {

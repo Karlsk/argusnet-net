@@ -23,6 +23,7 @@ import {
   LoadingOutlined,
   ReloadOutlined,
   CodeOutlined,
+  DatabaseOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { checkHealth } from '../../api/health';
@@ -101,6 +102,11 @@ const menuItems = [
     key: '/sync',
     icon: <SyncOutlined />,
     label: '同步控制',
+  },
+  {
+    key: '/cmdb/devices',
+    icon: <DatabaseOutlined />,
+    label: '设备资产',
   },
   {
     key: '/bastion',

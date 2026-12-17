@@ -72,9 +72,9 @@ func TestPGSchemaVersionLatest(t *testing.T) {
 	now := time.Now()
 
 	records := []repository.SchemaVersionRecord{
-		{Version: 1, AppliedAt: now.Add(-2 * time.Hour), Description: "v1"},
-		{Version: 3, AppliedAt: now, Description: "v3"},
-		{Version: 2, AppliedAt: now.Add(-1 * time.Hour), Description: "v2"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 1, AppliedAt: now.Add(-2 * time.Hour), Description: "v1"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 3, AppliedAt: now, Description: "v3"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 2, AppliedAt: now.Add(-1 * time.Hour), Description: "v2"},
 	}
 	for i := range records {
 		err := repo.Create(ctx, &records[i])
@@ -108,9 +108,9 @@ func TestPGSchemaVersionList(t *testing.T) {
 	now := time.Now()
 
 	records := []repository.SchemaVersionRecord{
-		{Version: 1, AppliedAt: now, Description: "v1"},
-		{Version: 5, AppliedAt: now, Description: "v5"},
-		{Version: 3, AppliedAt: now, Description: "v3"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 1, AppliedAt: now, Description: "v1"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 5, AppliedAt: now, Description: "v5"},
+		{EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 3, AppliedAt: now, Description: "v3"},
 	}
 	for i := range records {
 		err := repo.Create(ctx, &records[i])
@@ -148,14 +148,14 @@ func TestPGSchemaVersionCreateDuplicate(t *testing.T) {
 	now := time.Now()
 
 	rec1 := &repository.SchemaVersionRecord{
-		Version:   1,
+		EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 1,
 		AppliedAt: now,
 	}
 	err := repo.Create(ctx, rec1)
 	require.NoError(t, err)
 
 	rec2 := &repository.SchemaVersionRecord{
-		Version:   1, // 重复版本号
+		EntityTypes: []byte(`[]`), RelationTypes: []byte(`[]`), Version: 1, // 重复版本号
 		AppliedAt: now,
 	}
 	err = repo.Create(ctx, rec2)

@@ -73,6 +73,8 @@ func (s *Server) V1() *gin.RouterGroup { return s.router }
 
 // HandlerDeps 注入 Service 层依赖。
 type HandlerDeps struct {
+	ManualCMDBRepo     repository.ManualCMDBRepository
+	ManualCMDBPurge    repository.ManualCMDBRepository
 	SyncSvc            *service.SyncService
 	SnapshotSvc        *service.SnapshotService
 	AnalysisSvc        *service.AnalysisService
@@ -205,6 +207,10 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 		s.router.GET("/devices/config/snapshot-diff", devCfgH.SnapshotDiffConfigs)
 	}
 
+	if deps.ManualCMDBRepo != nil && deps.SyncSvc != nil {
+		cmdb := service.NewCMDBImportService(deps.SyncSvc, deps.ManualCMDBRepo, deps.ManualCMDBPurge, deps.BastionRepo)
+		handlers.NewManualCMDBHandler(cmdb).Register(s.router)
+	}
 	// Bastion 凭据与设备人工扩展属性 (v5 spec_01)
 	if deps.BastionRepo != nil {
 		devExtH := handlers.NewDeviceExtHandler(deps.BastionRepo, deps.BastionConfig)

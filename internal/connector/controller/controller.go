@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -213,15 +214,9 @@ func (c *ControllerConnector) collectVPNs(ctx context.Context) ([]connector.Reso
 		slog.Warn("controller l2vpn fetch failed", "error", err2)
 	}
 
-	if len(l3) == 0 && len(l2) == 0 {
-		if err != nil {
-			return nil, err
-		}
-		if err2 != nil {
-			return nil, err2
-		}
+	if e := errors.Join(err, err2); e != nil {
+		return nil, fmt.Errorf("collect vpn: %w", e)
 	}
-
 	var resources []connector.Resource
 	for _, raw := range l3 {
 		props := transformVPN(raw, "L3")
@@ -291,6 +286,14 @@ func (c *ControllerConnector) collectISIS(ctx context.Context) ([]connector.Reso
 
 	var resources []connector.Resource
 	var mu sync.Mutex
+	var failure error
+	failed := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failure == nil {
+			failure = fmt.Errorf("partial neighbor collection: %w", err)
+		}
+	}
 
 	// 使用 goroutine 并发采集，最大并发数 5
 	sem := make(chan struct{}, 5)
@@ -309,12 +312,14 @@ func (c *ControllerConnector) collectISIS(ctx context.Context) ([]connector.Reso
 			text, err := c.client.FetchISISNeighbors(ctx, d.Name)
 			if err != nil {
 				slog.Warn("isis fetch failed", "device", d.Name, "error", err)
+				failed(err)
 				return
 			}
 
 			peers, err := ParseISISText(d.Vendor, text)
 			if err != nil {
 				slog.Warn("isis parse failed", "device", d.Name, "vendor", d.Vendor, "error", err)
+				failed(err)
 				return
 			}
 
@@ -334,7 +339,7 @@ func (c *ControllerConnector) collectISIS(ctx context.Context) ([]connector.Reso
 	wg.Wait()
 
 	slog.Info("controller isis collected", "count", len(resources), "devices", len(devices))
-	return resources, nil
+	return resources, failure
 }
 
 // collectBGP 编排：client.getDevices() + client.FetchBGPPeers() → transformBGPPeer()
@@ -346,6 +351,14 @@ func (c *ControllerConnector) collectBGP(ctx context.Context) ([]connector.Resou
 
 	var resources []connector.Resource
 	var mu sync.Mutex
+	var failure error
+	failed := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failure == nil {
+			failure = fmt.Errorf("partial neighbor collection: %w", err)
+		}
+	}
 
 	sem := make(chan struct{}, 5)
 	var wg sync.WaitGroup
@@ -363,12 +376,14 @@ func (c *ControllerConnector) collectBGP(ctx context.Context) ([]connector.Resou
 			text, err := c.client.FetchBGPPeers(ctx, d.Name)
 			if err != nil {
 				slog.Warn("bgp fetch failed", "device", d.Name, "error", err)
+				failed(err)
 				return
 			}
 
 			peers, err := ParseBGPText(d.Vendor, text)
 			if err != nil {
 				slog.Warn("bgp parse failed", "device", d.Name, "vendor", d.Vendor, "error", err)
+				failed(err)
 				return
 			}
 
@@ -388,7 +403,7 @@ func (c *ControllerConnector) collectBGP(ctx context.Context) ([]connector.Resou
 	wg.Wait()
 
 	slog.Info("controller bgp collected", "count", len(resources), "devices", len(devices))
-	return resources, nil
+	return resources, failure
 }
 
 // ──────────────────────────────

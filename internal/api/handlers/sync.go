@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -73,6 +74,9 @@ func (h *SyncHandler) FullSync(c *gin.Context) {
 
 	result, err := h.svc.FullSync(c.Request.Context())
 	if err != nil {
+		if externalFailure(c, err) {
+			return
+		}
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
@@ -153,4 +157,14 @@ func (h *SyncHandler) GetSyncLogs(c *gin.Context) {
 	}
 
 	response.OK(c, gin.H{"logs": logs, "count": len(logs)})
+}
+
+func externalFailure(c *gin.Context, err error) bool {
+	var upstream interface{ ExternalFailure() bool }
+	if !errors.As(err, &upstream) || !upstream.ExternalFailure() {
+		return false
+	}
+	c.Set("skip_global_cb", true)
+	response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "控制器采集失败，已保留当前拓扑")
+	return true
 }

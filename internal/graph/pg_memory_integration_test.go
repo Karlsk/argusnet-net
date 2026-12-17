@@ -111,6 +111,27 @@ func TestPGMemoryGraph_Integration(t *testing.T) {
 	require.Empty(t, diff.AddedRels)
 	require.Empty(t, diff.RemovedRels)
 	require.Empty(t, diff.ChangedRels)
+	repl := g2.(interface {
+		ReplaceGraph(context.Context, string, []assembler.Node, []assembler.Relation) error
+	})
+	bad := assembler.NewNode("Device", "bad", map[string]any{"invalid": make(chan int)})
+	require.Error(t, repl.ReplaceGraph(ctx, "default", []assembler.Node{bad}, nil))
+	prior, err := g2.GetNodeByURI(ctx, "default", "device:PE1")
+	require.NoError(t, err)
+	require.NotNil(t, prior)
+	g3, err := graph.NewPGMemoryGraph(ctx, pool, 2)
+	require.NoError(t, err)
+	defer g3.Close()
+	prior, err = g3.GetNodeByURI(ctx, "default", "device:PE1")
+	require.NoError(t, err)
+	require.NotNil(t, prior)
+	require.NoError(t, repl.ReplaceGraph(ctx, "default", nil, nil))
+	g4, err := graph.NewPGMemoryGraph(ctx, pool, 2)
+	require.NoError(t, err)
+	defer g4.Close()
+	prior, err = g4.GetNodeByURI(ctx, "default", "device:PE1")
+	require.NoError(t, err)
+	require.Nil(t, prior)
 }
 
 func verifyGraphMigration(ctx context.Context, t *testing.T, connStr string, pool *pgxpool.Pool) {
