@@ -4,7 +4,7 @@
 
 本记录不改变原始 Spec 的合入状态。9 篇已合入：05、06、07、01、02、04、04b、04c、16。Spec03 尚未实施，`cmd/server/main.go:482` 的解析器注入为 nil，不能用 04c 的终端命令摘要替代设备回显 JSON 解析。其余未合入项见看板。
 
-**证据边界**：初次审计为只读静态审查，未重新构建、跑测试、执行迁移、连接真机或测量性能。未勾选的项目均待处理；“代码差异”表示能从代码读出行为，不代表已在生产复现；“待决策”表示需统一契约；“待验证”不是已确认缺陷。P0 优先核实数据、安全和审计风险，P1 补齐可靠性，P2 处理兼容性与体验。优先级不是线上事故评级。2026-12-21 增补的 05-5 至 05-15、06-4 至 06-8 以及 05-1~05-4、06-4、06-7 的“本地进展”均针对含这些修复的代码，即提交 `d23d308` 与 `3c8821c`（在本地 `main` 上，未推送），不是 `648f75c` 原样代码。05-12、05-15、06-5、06-9、06-10 的“本地进展”针对同日的后续提交 `e1b8126` 与 `56914b6`（同样在本地 `main` 上，未推送）。06-1 的 S2 修复与 06-11 的风险分析基于 `35ff46a` 之后的本地工作区，尚未提交。带测试、基准、探针或 lint 证据的条目在正文注明，含义见 Spec05 与 Spec06 小节说明。
+**证据边界**：初次审计为只读静态审查，未重新构建、跑测试、执行迁移、连接真机或测量性能。未勾选的项目均待处理；“代码差异”表示能从代码读出行为，不代表已在生产复现；“待决策”表示需统一契约；“待验证”不是已确认缺陷。P0 优先核实数据、安全和审计风险，P1 补齐可靠性，P2 处理兼容性与体验。优先级不是线上事故评级。2026-12-21 增补的 05-5 至 05-15、06-4 至 06-8 以及 05-1~05-4、06-4、06-7 的“本地进展”均针对含这些修复的代码，即提交 `d23d308` 与 `3c8821c`（在本地 `main` 上，未推送），不是 `648f75c` 原样代码。05-12、05-15、06-5、06-9、06-10 的“本地进展”针对同日的后续提交 `e1b8126` 与 `56914b6`（同样在本地 `main` 上，未推送）。06-1 的 S2 修复对应提交 `fd6bea1`。提交 `1245580` 记录了验证结果及 06-11 的风险分析。两者均在本地 `main` 上，尚未推送。带测试、基准、探针或 lint 证据的条目在正文注明，含义见 Spec05 与 Spec06 小节说明。
 
 ## 1. 图、快照及分析
 
@@ -46,7 +46,7 @@
 ### [Spec06：Snapshot / Batfish](spec/v1/P2_spec_06_migrate_snapshot_and_batfish_from_cypher.md)
 
 - [x] **06-1 / P0 / 实测**：`35ff46a` 中，创建快照先写 YAML 和缓存，PG 写失败只记告警。即使两个存储都未配置也返回成功。重名创建可能覆盖旧 YAML，描述更新和删除失败后，缓存、文件与 PG 记录可能不一致。
-  - 本地进展（2026-12-21，S2，工作区未提交）：[创建](../../internal/snapshot/persistence.go#L41)、[改描述](../../internal/snapshot/persistence.go#L109)和[删除](../../internal/snapshot/persistence.go#L162)以配置的仓储为准。PG 写失败返回错误，不先改缓存和 YAML。PG 提交后，YAML 副本写入或删除后的图库清理失败只告警。[列表](../../internal/snapshot/manager.go#L386)查询 PG 失败不再返回部分缓存。未配置仓储时，以 [YAML 原子发布](../../internal/snapshot/exporter.go#L60)为准，新建通过同目录临时文件和硬链接防止覆盖，更新使用重命名。两种存储都未配置时创建失败。
+  - 本地进展（2026-12-21，S2，提交 `fd6bea1`）：[创建](../../internal/snapshot/persistence.go#L41)、[改描述](../../internal/snapshot/persistence.go#L109)和[删除](../../internal/snapshot/persistence.go#L162)以配置的仓储为准。PG 写失败返回错误，不先改缓存和 YAML。PG 提交后，YAML 副本写入或删除后的图库清理失败只告警。[列表](../../internal/snapshot/manager.go#L386)查询 PG 失败不再返回部分缓存。未配置仓储时，以 [YAML 原子发布](../../internal/snapshot/exporter.go#L60)为准，新建通过同目录临时文件和硬链接防止覆盖，更新使用重命名。两种存储都未配置时创建失败。
   - 接口与调用方：[重名返回 400 `400021`，恢复、改描述和 Diff 找不到快照返回 404 `404021`](../../internal/api/handlers/snapshot_name_test.go#L22)。[迁移工具重复执行](../../cmd/migrate-data/main_test.go#L195)仍跳过已有快照。[全量同步自动归档失败](../../internal/service/snapshot_service_test.go#L433)不回滚已发布图，设备配置备份不再关联失败的快照名。
   - 加载校验：[读取归档](../../internal/snapshot/persistence.go#L233)时优先使用非空 Blob。[解压](../../internal/snapshot/archive_blob.go#L79)读到 Gzip 末尾并按原始 JSON 字节核对 SHA-256，旧记录哈希为空时跳过比对。写入和加载时未压缩 JSON [上限为 256 MiB](../../internal/snapshot/archive_blob.go#L21)，存量超限 Blob 也会被拒绝。非空 Blob 损坏、超限、哈希不符或 PG 查询故障均不回退 YAML。空 Blob 可回退，PG 查无记录时仅兼容未标记为仓储副本的历史 YAML，见 06-11。
   - 失败与重试用例：[仓储故障、重试和重建管理器](../../internal/snapshot/persistence_test.go#L53)、[存储禁用与 YAML 写失败](../../internal/snapshot/persistence_test.go#L98)、[列表失败](../../internal/snapshot/coverage_test.go#L54)、[冷缓存改描述](../../internal/snapshot/persistence_test.go#L348)、[重名保留原归档](../../internal/snapshot/persistence_test.go#L122)、[纯 YAML 并发创建](../../internal/snapshot/persistence_test.go#L147)、[仓储并发创建](../../internal/snapshot/persistence_test.go#L323)。
@@ -77,7 +77,7 @@
 - [ ] **06-11 / P1 / 待验证**：旧版 YAML 删除失败后，重启可能重新加载已删除的快照（S2 审查发现，读码结论）。PG 已删除记录、本地旧文件删除失败时，[删除失败记录](../../internal/snapshot/persistence.go#L162)仅保存在当前管理器内。重启后，旧版 YAML 没有 `repository_replica` 标记，可能被当作[未登记的历史归档](../../internal/snapshot/importer.go#L135)再次加载。[新副本删除后不可恢复及同名重建](../../internal/snapshot/persistence_test.go#L245)和[保护旧归档不被覆盖](../../internal/snapshot/persistence_test.go#L289)已有用例，均未覆盖上述故障组合。
   - 验收：注入旧 YAML 删除失败，确认 PG 记录已删除，重建管理器后 `EnsureLoaded` 与 `Restore` 仍拒绝该快照，在线图不变。另验证未登记且从未删除的合法旧 YAML 仍能加载。持久化删除标记或迁移旧副本标识的方案待决策。
 
-**Spec06 说明（2026-12-21）**：06-4、06-7 对应 `3c8821c`（图驱动侧 `d23d308`），06-5、06-9、06-10 对应 `56914b6`（06-5 驱动侧 `e1b8126`）。上述提交在本地 `main` 上，尚未推送。06-1 的勾选表示 S2 在工作区已修复原问题并通过列出的验证，修复版本待提交后补填。行号锚点以 S2 工作区为准。06-11 单独跟踪旧归档删除风险。06-7 最初的证据是一次性探针，用例现已留在仓库里。06-8 是修复 06-4 时的读码结论，尚未处理。06-2 的锚点因删除 `manager_test.go` 中的旧用例而行号前移，已重新指向该测试函数。
+**Spec06 说明（2026-12-21）**：06-4、06-7 对应 `3c8821c`（图驱动侧 `d23d308`），06-5、06-9、06-10 对应 `56914b6`（06-5 驱动侧 `e1b8126`）。上述提交在本地 `main` 上，尚未推送。06-1 的勾选表示 S2 已在提交 `fd6bea1` 中修复原问题并通过列出的验证。代码和测试的行号锚点以 `fd6bea1` 为准。06-11 单独跟踪旧归档删除风险。06-7 最初的证据是一次性探针，用例现已留在仓库里。06-8 是修复 06-4 时的读码结论，尚未处理。06-2 的锚点因删除 `manager_test.go` 中的旧用例而行号前移，已重新指向该测试函数。
 
 ### [Spec07：Analysis / Impact](spec/v1/P2_spec_07_migrate_analysis_and_impact_engine.md)
 
