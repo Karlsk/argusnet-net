@@ -24,7 +24,8 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 )
 
-func setupPG17(t *testing.T) (string, func()) {
+// setupPG17 启动 postgres:17-alpine 测试容器，返回连接串与清理函数；测试与基准共用。
+func setupPG17(t testing.TB) (string, func()) {
 	t.Helper()
 	ctx := context.Background()
 

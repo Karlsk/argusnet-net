@@ -105,33 +105,16 @@ func (g *pgMemoryGraph) EnsureIndexes(_ context.Context, _ []string) error {
 	return nil
 }
 
-// BulkCreate 批量创建节点与关系（PG17 单事务先提交，再更新内存图）。
+// BulkCreate 按完整批次重建目标库。pgBulkCreate 会清除旧行，内存索引也必须整体替换。
 func (g *pgMemoryGraph) BulkCreate(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if g.store != nil {
-		if err := g.pgBulkCreate(ctx, db, nodes, rels); err != nil {
-			return err
-		}
-	}
-
-	mdb := g.getOrCreateMemDBLocked(db)
-	for _, n := range nodes {
-		mdb.putNode(n)
-	}
-	for _, r := range rels {
-		mdb.putRelation(r)
-	}
-	g.touchLRU(db)
-	if g.store != nil {
-		g.evictLRULocked(db)
-	}
-	return nil
+	return g.ReplaceGraph(ctx, db, nodes, rels)
 }
 
 // Upsert 增量合并节点与关系属性（PG17 ON CONFLICT ... DO UPDATE jsonb || 先提交，再更新内存图）。
 func (g *pgMemoryGraph) Upsert(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
+	if err := validatePropBatch(nodes, rels); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -146,6 +129,7 @@ func (g *pgMemoryGraph) Upsert(ctx context.Context, db string, nodes []assembler
 			}
 		}
 		if err := g.pgUpsert(ctx, db, nodes, rels); err != nil {
+			g.invalidateOnUnknownCommit(err, db)
 			return err
 		}
 	}
@@ -175,6 +159,7 @@ func (g *pgMemoryGraph) DeleteRelations(ctx context.Context, db string, rels []a
 
 	if g.store != nil {
 		if err := g.pgDeleteRelations(ctx, db, rels); err != nil {
+			g.invalidateOnUnknownCommit(err, db)
 			return err
 		}
 	}
@@ -184,7 +169,7 @@ func (g *pgMemoryGraph) DeleteRelations(ctx context.Context, db string, rels []a
 			mdb.deleteRelationKey(relKey{Type: r.Type, From: r.From, To: r.To})
 		}
 		if mdb.isEmpty() {
-			delete(g.dbs, db)
+			g.dropMemDBLocked(db)
 		}
 	}
 	return nil
@@ -201,6 +186,7 @@ func (g *pgMemoryGraph) DeleteByURIs(ctx context.Context, db string, uris []stri
 
 	if g.store != nil {
 		if err := g.pgDeleteByURIs(ctx, db, uris); err != nil {
+			g.invalidateOnUnknownCommit(err, db)
 			return err
 		}
 	}
@@ -208,7 +194,7 @@ func (g *pgMemoryGraph) DeleteByURIs(ctx context.Context, db string, uris []stri
 	if mdb, ok := g.dbs[db]; ok {
 		mdb.deleteByURIs(uris)
 		if mdb.isEmpty() {
-			delete(g.dbs, db)
+			g.dropMemDBLocked(db)
 		}
 	}
 	return nil
@@ -221,14 +207,12 @@ func (g *pgMemoryGraph) ClearDB(ctx context.Context, db string) error {
 
 	if g.store != nil {
 		if err := g.pgClearDB(ctx, db); err != nil {
+			g.invalidateOnUnknownCommit(err, db)
 			return err
 		}
 	}
 
-	delete(g.dbs, db)
-	g.lruMu.Lock()
-	delete(g.lastAccess, db)
-	g.lruMu.Unlock()
+	g.dropMemDBLocked(db)
 	return nil
 }
 
@@ -257,12 +241,13 @@ func (g *pgMemoryGraph) CloneDB(ctx context.Context, from, to string) error {
 
 	if g.store != nil {
 		if err := g.pgCloneDB(ctx, from, to); err != nil {
+			g.invalidateOnUnknownCommit(err, to)
 			return err
 		}
 	}
 
 	if src == nil || src.isEmpty() {
-		delete(g.dbs, to)
+		g.dropMemDBLocked(to)
 	} else {
 		g.dbs[to] = src.clone()
 		g.touchLRU(from)
@@ -343,15 +328,13 @@ func (g *pgMemoryGraph) HasDB(ctx context.Context, db string) (bool, error) {
 
 // GetNodeByURI 按 URI 精确查找节点；未找到返回 (nil, nil)，返回的 Props/Labels 均为副本。
 func (g *pgMemoryGraph) GetNodeByURI(ctx context.Context, db string, uri string) (*assembler.Node, error) {
-	if err := g.ensureLoaded(ctx, db); err != nil {
+	mdb, guard, err := g.acquireRead(ctx, db)
+	if err != nil {
 		return nil, err
 	}
+	defer guard.release()
 
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	mdb, ok := g.dbs[db]
-	if !ok {
+	if mdb == nil {
 		return nil, nil
 	}
 	n, exists := mdb.nodes[uri]
@@ -365,15 +348,13 @@ func (g *pgMemoryGraph) GetNodeByURI(ctx context.Context, db string, uri string)
 // ListNodes 按标签（支持继承链所有标签，空 label 返回全部节点）按 URI 升序返回节点与总数；
 // limit <= 0 返回 offset 后的全量不截断。
 func (g *pgMemoryGraph) ListNodes(ctx context.Context, db string, label string, offset, limit int) ([]assembler.Node, int, error) {
-	if err := g.ensureLoaded(ctx, db); err != nil {
+	mdb, guard, err := g.acquireRead(ctx, db)
+	if err != nil {
 		return nil, 0, err
 	}
+	defer guard.release()
 
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	mdb, ok := g.dbs[db]
-	if !ok || len(mdb.nodes) == 0 {
+	if mdb == nil || len(mdb.nodes) == 0 {
 		return []assembler.Node{}, 0, nil
 	}
 
@@ -420,10 +401,6 @@ func (g *pgMemoryGraph) ListNodes(ctx context.Context, db string, label string, 
 
 // GetNeighbors 返回指定节点的一跳相邻边与对端节点；direction 默认 DirectionBoth。
 func (g *pgMemoryGraph) GetNeighbors(ctx context.Context, db string, uri string, relTypes []string, direction string) ([]NeighborEdge, error) {
-	if err := g.ensureLoaded(ctx, db); err != nil {
-		return nil, err
-	}
-
 	if direction == "" {
 		direction = DirectionBoth
 	}
@@ -435,11 +412,13 @@ func (g *pgMemoryGraph) GetNeighbors(ctx context.Context, db string, uri string,
 		}
 	}
 
-	g.mu.RLock()
-	defer g.mu.RUnlock()
+	mdb, guard, err := g.acquireRead(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	defer guard.release()
 
-	mdb, ok := g.dbs[db]
-	if !ok {
+	if mdb == nil {
 		return []NeighborEdge{}, nil
 	}
 
@@ -502,15 +481,13 @@ func (g *pgMemoryGraph) GetNeighbors(ctx context.Context, db string, uri string,
 
 // GetFullGraph 读取逻辑 DB 完整图模型（全部节点与关系的深拷贝）。
 func (g *pgMemoryGraph) GetFullGraph(ctx context.Context, db string) (*assembler.GraphModel, error) {
-	if err := g.ensureLoaded(ctx, db); err != nil {
+	mdb, guard, err := g.acquireRead(ctx, db)
+	if err != nil {
 		return nil, err
 	}
+	defer guard.release()
 
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	mdb, ok := g.dbs[db]
-	if !ok {
+	if mdb == nil {
 		return &assembler.GraphModel{
 			Nodes:     []assembler.Node{},
 			Relations: []assembler.Relation{},
@@ -544,132 +521,50 @@ func (g *pgMemoryGraph) GetFullGraph(ctx context.Context, db string) (*assembler
 }
 
 // DiffDBs 纯内存 O(N) 对比两个逻辑 DB（dbA 为旧基线，dbB 为新目标），返回节点与关系的属性级 Diff。
+// 两个目标都已驻留时在读锁下直接对比；否则把懒加载与对比放进同一把写锁：
+// 容量紧张时并发写会持续触发 LRU 淘汰，基线若在加载之后、对比之前被清出内存，就会被错误地当成空库。
 func (g *pgMemoryGraph) DiffDBs(ctx context.Context, dbA, dbB string) (*GraphDiff, error) {
-	if err := g.ensureLoaded(ctx, dbA, dbB); err != nil {
-		return nil, err
-	}
-	if err := g.ensureLoaded(ctx, dbB, dbA); err != nil {
-		return nil, err
-	}
-
 	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	return diffMemDBs(g.dbs[dbA], g.dbs[dbB]), nil
-}
-
-// ---------------------------------------------------------------------------
-// 内部懒加载 & LRU 淘汰
-// ---------------------------------------------------------------------------
-
-func (g *pgMemoryGraph) getOrCreateMemDBLocked(db string) *memDB {
-	mdb, ok := g.dbs[db]
-	if !ok {
-		mdb = newMemDB()
-		g.dbs[db] = mdb
+	mdbA, mdbB := g.dbs[dbA], g.dbs[dbB]
+	if (mdbA != nil && mdbB != nil) || g.store == nil {
+		defer g.mu.RUnlock()
+		g.touchLoadedLRU(dbA, mdbA)
+		g.touchLoadedLRU(dbB, mdbB)
+		return diffMemDBs(mdbA, mdbB), nil
 	}
-	return mdb
-}
-
-func (g *pgMemoryGraph) touchLRU(db string) {
-	if db == defaultLogicalDB {
-		return
-	}
-	g.lruMu.Lock()
-	g.lastAccess[db] = time.Now()
-	g.lruMu.Unlock()
-}
-
-func (g *pgMemoryGraph) ensureLoaded(ctx context.Context, db string, pinDBs ...string) error {
-	g.mu.RLock()
-	_, exists := g.dbs[db]
 	g.mu.RUnlock()
-	if exists {
-		g.touchLRU(db)
-		return nil
-	}
-
-	if g.store == nil {
-		return nil
-	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, exists := g.dbs[db]; exists {
-		g.touchLRU(db)
-		return nil
-	}
 
-	mdb, err := g.loadDBFromPG(ctx, db)
+	mdbA, err := g.loadIfAbsentLocked(ctx, dbA)
 	if err != nil {
-		return fmt.Errorf("lazy load logical db %q: %w", db, err)
+		return nil, err
 	}
-	if !mdb.isEmpty() {
-		g.dbs[db] = mdb
-		g.touchLRU(db)
-		excludes := append([]string{db}, pinDBs...)
-		g.evictLRULocked(excludes...)
+	mdbB, err = g.loadIfAbsentLocked(ctx, dbB)
+	if err != nil {
+		return nil, err
 	}
-	return nil
-}
-
-func (g *pgMemoryGraph) evictLRULocked(exclude ...string) {
-	pinned := make(map[string]struct{}, len(exclude)+1)
-	pinned[defaultLogicalDB] = struct{}{}
-	for _, name := range exclude {
-		if name != "" {
-			pinned[name] = struct{}{}
-		}
-	}
-
-	var nonDefaultCount int
-	var candidates []string
-	for name := range g.dbs {
-		if name == defaultLogicalDB {
-			continue
-		}
-		nonDefaultCount++
-		if _, isPinned := pinned[name]; !isPinned {
-			candidates = append(candidates, name)
-		}
-	}
-
-	if nonDefaultCount <= g.maxActiveDBs || len(candidates) == 0 {
-		return
-	}
-
-	g.lruMu.Lock()
-	sort.Slice(candidates, func(i, j int) bool {
-		ti := g.lastAccess[candidates[i]]
-		tj := g.lastAccess[candidates[j]]
-		if ti.Equal(tj) {
-			return candidates[i] < candidates[j]
-		}
-		return ti.Before(tj)
-	})
-	g.lruMu.Unlock()
-
-	toEvict := nonDefaultCount - g.maxActiveDBs
-	if toEvict > len(candidates) {
-		toEvict = len(candidates)
-	}
-	for _, name := range candidates[:toEvict] {
-		delete(g.dbs, name)
-		g.lruMu.Lock()
-		delete(g.lastAccess, name)
-		g.lruMu.Unlock()
-		slog.Info("pg_memory evicted lru logical db", "db", name)
-	}
+	g.touchLoadedLRU(dbA, mdbA)
+	g.touchLoadedLRU(dbB, mdbB)
+	g.evictLRULocked(dbA, dbB)
+	return diffMemDBs(mdbA, mdbB), nil
 }
 
 // ReplaceGraph publishes a fresh index only after the persistent transaction commits.
 func (g *pgMemoryGraph) ReplaceGraph(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validatePropBatch(nodes, rels); err != nil {
+		return err
+	}
 	next := newMemDB()
 	for _, n := range nodes {
-		next.putNode(cloneNode(n))
+		next.putNode(n)
 	}
 	for _, r := range rels {
-		next.putRelation(cloneRelation(r))
+		next.putRelation(r)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -678,6 +573,7 @@ func (g *pgMemoryGraph) ReplaceGraph(ctx context.Context, db string, nodes []ass
 	}
 	if g.store != nil {
 		if err := g.pgBulkCreate(ctx, db, nodes, rels); err != nil {
+			g.invalidateOnUnknownCommit(err, db)
 			return fmt.Errorf("replace graph %q: %w", db, err)
 		}
 	}

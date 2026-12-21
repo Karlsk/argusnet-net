@@ -3,8 +3,10 @@
 package graph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +31,24 @@ type pgStore interface {
 
 type pgxPoolStore struct {
 	pool *pgxpool.Pool
+}
+
+// errCommitOutcomeUnknown 表示提交结果无法确认（连接中断、上下文取消等）：PG 侧可能已经提交。
+// 调用方必须让相关逻辑库的内存图失效，改为下次访问时重新加载，不能继续提供提交前的旧内容。
+var errCommitOutcomeUnknown = errors.New("commit outcome unknown")
+
+// commitTx 提交写事务并区分两类提交失败：服务端明确回滚（事务已中止、提交被拒绝）可以安全保留内存图；
+// 其余提交错误一律按"结果未知"处理，带上 errCommitOutcomeUnknown 供调用方识别。
+func commitTx(ctx context.Context, tx pgTx, op string) error {
+	err := tx.Commit(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, pgx.ErrTxCommitRollback), errors.As(err, new(*pgconn.PgError)):
+		return fmt.Errorf("commit %s tx: %w", op, err)
+	default:
+		return fmt.Errorf("commit %s tx: %w: %w", op, errCommitOutcomeUnknown, err)
+	}
 }
 
 func (p *pgxPoolStore) Ping(ctx context.Context) error {
@@ -201,10 +221,7 @@ func (g *pgMemoryGraph) pgBulkCreate(ctx context.Context, db string, nodes []ass
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit bulk create tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "bulk create")
 }
 
 func (g *pgMemoryGraph) pgUpsert(ctx context.Context, db string, nodes []assembler.Node, rels []assembler.Relation) error {
@@ -254,10 +271,7 @@ SET props_jsonb = graph_relations.props_jsonb || EXCLUDED.props_jsonb,
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit upsert tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "upsert")
 }
 
 func (g *pgMemoryGraph) pgDeleteRelations(ctx context.Context, db string, rels []assembler.Relation) error {
@@ -274,10 +288,7 @@ func (g *pgMemoryGraph) pgDeleteRelations(ctx context.Context, db string, rels [
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit delete relations tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "delete relations")
 }
 
 func (g *pgMemoryGraph) pgDeleteByURIs(ctx context.Context, db string, uris []string) error {
@@ -300,10 +311,7 @@ func (g *pgMemoryGraph) pgDeleteByURIs(ctx context.Context, db string, uris []st
 		return fmt.Errorf("delete nodes by uris: %w", err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit delete by uris tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "delete by uris")
 }
 
 func (g *pgMemoryGraph) pgClearDB(ctx context.Context, db string) error {
@@ -320,10 +328,7 @@ func (g *pgMemoryGraph) pgClearDB(ctx context.Context, db string) error {
 		return fmt.Errorf("clear graph_nodes %q: %w", db, err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit clear db tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "clear db")
 }
 
 func (g *pgMemoryGraph) pgCloneDB(ctx context.Context, from, to string) error {
@@ -356,10 +361,7 @@ FROM graph_relations WHERE db_name = $1`, from, to); err != nil {
 		return fmt.Errorf("clone copy relations %q->%q: %w", from, to, err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit clone db tx: %w", err)
-	}
-	return nil
+	return commitTx(ctx, tx, "clone db")
 }
 
 func marshalProps(props map[string]any) ([]byte, error) {
@@ -374,13 +376,23 @@ func unmarshalProps(raw []byte) (map[string]any, error) {
 	if len(raw) == 0 {
 		return map[string]any{}, nil
 	}
+	// 以 json.Number 读取数值原文，避免默认的 float64 解码让超过 2^53 的整数失真
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := dec.Decode(&m); err != nil {
 		return nil, err
 	}
 	if m == nil {
 		return map[string]any{}, nil
 	}
 	delete(m, "_db")
+	for k, v := range m {
+		decoded, err := DecodeJSONNumbers(v)
+		if err != nil {
+			return nil, fmt.Errorf("property %q: %w", k, err)
+		}
+		m[k] = decoded
+	}
 	return m, nil
 }

@@ -61,7 +61,7 @@ func (m *memDB) upsertNode(n assembler.Node) {
 			if k == "_db" {
 				continue
 			}
-			existing.Props[k] = v
+			existing.Props[k] = clonePropValue(v)
 		}
 		return
 	}
@@ -117,7 +117,7 @@ func (m *memDB) upsertRelation(r assembler.Relation) {
 			if pk == "_db" {
 				continue
 			}
-			existing.Props[pk] = pv
+			existing.Props[pk] = clonePropValue(pv)
 		}
 		return
 	}
