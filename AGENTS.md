@@ -169,7 +169,7 @@ type GraphLock struct {
 
 | 操作 | 锁类型 | 说明 |
 |------|--------|------|
-| `Restore` | 写锁 `Lock()` | ClearDB + CloneDB 期间禁止其他写入 |
+| `Restore` | 写锁 `Lock()` | 单事务 `CloneDB` 原子替换 default 期间禁止其他写入；失败或超时时 default 保持不变 |
 | `FullSync` | 写锁 `Lock()` | 锁外采集，锁内校验基准、合并台账、组装并调用 ReplaceGraph 原子替换 |
 | 手工 CMDB 变更 | 写锁 `Lock()` | 锁内复核图和台账，写入失败时补偿恢复 |
 | `IncrementalSync` | 写锁 `Lock()` | Upsert/DeleteByURIs 期间禁止其他写入 |

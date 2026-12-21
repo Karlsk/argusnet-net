@@ -404,7 +404,7 @@ func TestSnapshotManager_EnsureLoaded_FileNotFound(t *testing.T) {
 	}
 }
 
-// TestSnapshotManager_Restore EnsureLoaded → ClearDB("default") → CloneDB(name, "default")。
+// TestSnapshotManager_Restore 恢复是一条原子替换：只调用 CloneDB(name, "default")，不再单独清空在线图。
 func TestSnapshotManager_Restore(t *testing.T) {
 	snapDir := t.TempDir()
 	writeTestSnapshot(t, snapDir, "snap-a",
@@ -422,9 +422,9 @@ func TestSnapshotManager_Restore(t *testing.T) {
 		t.Fatalf("Restore() error = %v", err)
 	}
 
-	// ClearDB("default") 应被调用
-	if len(gdb.clearDBCalls) != 1 || gdb.clearDBCalls[0] != "default" {
-		t.Errorf("ClearDB calls = %v, want [default]", gdb.clearDBCalls)
+	// ClearDB("default") 绝不能单独出现：先清空再克隆会在两步之间留下空图
+	if len(gdb.clearDBCalls) != 0 {
+		t.Errorf("ClearDB calls = %v, want none: CloneDB replaces default atomically", gdb.clearDBCalls)
 	}
 
 	// CloneDB("snap-a", "default") 应被调用

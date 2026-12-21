@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -33,6 +34,16 @@ type SnapshotHandler struct {
 // NewSnapshotHandler 创建 SnapshotHandler。
 func NewSnapshotHandler(svc snapshotService) *SnapshotHandler {
 	return &SnapshotHandler{svc: svc}
+}
+
+// failSnapshot 把快照服务返回的错误写成 HTTP 响应：
+// 快照名非法属于客户端错误（400 / CodeSnapshotBadRequest），其余一律按服务内部错误（500 / CodeInternalError）处理。
+func failSnapshot(c *gin.Context, err error) {
+	if errors.Is(err, snapshot.ErrInvalidSnapshotName) {
+		response.Fail(c, http.StatusBadRequest, response.CodeSnapshotBadRequest, err.Error())
+		return
+	}
+	response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 }
 
 // snapshotItem 快照列表项（API 响应）。
@@ -109,7 +120,7 @@ func (h *SnapshotHandler) CreateSnapshot(c *gin.Context) {
 
 	meta, err := h.svc.Create(c.Request.Context(), req.Name, req.Description)
 	if err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		failSnapshot(c, err)
 		return
 	}
 
@@ -176,7 +187,7 @@ func (h *SnapshotHandler) UpdateSnapshotDescription(c *gin.Context) {
 	}
 
 	if err := h.svc.UpdateDescription(c.Request.Context(), name, req.Description); err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		failSnapshot(c, err)
 		return
 	}
 
@@ -209,7 +220,7 @@ func (h *SnapshotHandler) RestoreSnapshot(c *gin.Context) {
 	}
 
 	if err := h.svc.Restore(c.Request.Context(), req.Name); err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		failSnapshot(c, err)
 		return
 	}
 	response.OK(c, gin.H{"message": "restored", "name": req.Name, "active_snapshot": req.Name})
@@ -239,7 +250,7 @@ func (h *SnapshotHandler) DiffSnapshots(c *gin.Context) {
 
 	diff, err := h.svc.Diff(c.Request.Context(), a, b)
 	if err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
+		failSnapshot(c, err)
 		return
 	}
 

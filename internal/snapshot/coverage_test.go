@@ -269,8 +269,9 @@ func TestSnapshotManager_Restore_BulkCreateError(t *testing.T) {
 	}
 }
 
-func TestSnapshotManager_Restore_ClearDBError(t *testing.T) {
-	// HasDB 返回 true → EnsureLoaded 成功 → ClearDB("default") 失败
+func TestSnapshotManager_Restore_NoSeparateClear(t *testing.T) {
+	// HasDB 返回 true → EnsureLoaded 成功 → 单次 CloneDB 原子替换 default；
+	// 恢复不再单独 ClearDB，所以即使 ClearDB 会失败也不会被调用
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-r": true},
 		clearDBErr:  fmt.Errorf("clear failed"),
@@ -280,14 +281,19 @@ func TestSnapshotManager_Restore_ClearDBError(t *testing.T) {
 	writeTestSnapshotYAML(t, snapDir, "snap-r", 1, 0)
 
 	mgr := NewSnapshotManager(gdb, lock, snapDir, 5)
-	err := mgr.Restore(context.Background(), "snap-r")
-	if err == nil {
-		t.Fatal("expected error when ClearDB fails")
+	if err := mgr.Restore(context.Background(), "snap-r"); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	if len(gdb.clearDBCalls) != 0 {
+		t.Errorf("ClearDB calls = %v, want none", gdb.clearDBCalls)
+	}
+	if len(gdb.cloneDBCalls) != 1 || gdb.cloneDBCalls[0] != (cloneCall{From: "snap-r", To: "default"}) {
+		t.Errorf("CloneDB calls = %v, want [{snap-r default}]", gdb.cloneDBCalls)
 	}
 }
 
 func TestSnapshotManager_Restore_CloneDBError(t *testing.T) {
-	// HasDB 返回 true → EnsureLoaded 成功 → ClearDB 成功 → CloneDB 失败
+	// HasDB 返回 true → EnsureLoaded 成功 → CloneDB 失败（default 保持不变）
 	gdb := &mockGraphDB{
 		hasDBResult: map[string]bool{"snap-r": true},
 		cloneDBErr:  fmt.Errorf("clone failed"),

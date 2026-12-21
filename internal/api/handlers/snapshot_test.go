@@ -29,6 +29,7 @@ type mockSnapshotService struct {
 	createMeta  snapshot.SnapshotMeta
 	createErr   error
 	deleteErr   error
+	updateErr   error
 	restoreErr  error
 	diffResult  *snapshot.SnapshotDiff
 	diffErr     error
@@ -59,7 +60,7 @@ func (m *mockSnapshotService) Delete(_ context.Context, _ string) error {
 }
 
 func (m *mockSnapshotService) UpdateDescription(_ context.Context, _, _ string) error {
-	return nil
+	return m.updateErr
 }
 
 func (m *mockSnapshotService) ActiveSnapshot() string {

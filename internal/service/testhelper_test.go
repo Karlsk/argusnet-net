@@ -35,6 +35,7 @@ type mockGraphDB struct {
 
 	// 记录调用参数
 	clearDBCalls         []string
+	cloneDBCalls         [][2]string // 每次克隆的 {from, to}
 	bulkCreateNodes      []assembler.Node
 	bulkCreateRels       []assembler.Relation
 	upsertNodes          []assembler.Node
@@ -94,7 +95,10 @@ func (m *mockGraphDB) ClearDB(_ context.Context, db string) error {
 	return m.clearDBErr
 }
 
-func (m *mockGraphDB) CloneDB(_ context.Context, _, _ string) error { return nil }
+func (m *mockGraphDB) CloneDB(_ context.Context, from, to string) error {
+	m.cloneDBCalls = append(m.cloneDBCalls, [2]string{from, to})
+	return nil
+}
 
 func (m *mockGraphDB) ListDBs(_ context.Context) ([]string, error) { return nil, nil }
 

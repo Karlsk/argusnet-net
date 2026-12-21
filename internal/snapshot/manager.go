@@ -70,6 +70,10 @@ type RelChange struct {
 	ModifiedFields map[string]FieldChange `json:"modified_fields,omitempty"` // 修改的属性
 }
 
+// defaultRestoreTimeout 是恢复快照时单事务替换在线图的默认时限。
+// 恢复不跟随请求取消，只能靠这个时限兜底，避免卡死的替换一直占着 GraphLock 写锁。
+const defaultRestoreTimeout = 2 * time.Minute
+
 // SnapshotManager 管理快照的创建、存储、恢复和清理。
 // 通过 YAML 多文档文件实现快照归档，通过 Neo4j 逻辑 DB 实现活跃快照。
 type SnapshotManager struct {
@@ -77,6 +81,7 @@ type SnapshotManager struct {
 	lock           *GraphLock
 	snapDir        string
 	maxActive      int
+	restoreTimeout time.Duration // 恢复时替换在线图的最长耗时，默认 defaultRestoreTimeout
 	lastAccess     map[string]time.Time
 	mu             sync.Mutex                    // 保护 lastAccess
 	metaCache      map[string]SnapshotMeta       // 新增: name → meta 缓存
@@ -108,17 +113,27 @@ func WithAuditRepository(repo repository.AuditLogRepository) Option {
 	}
 }
 
+// WithRestoreTimeout 设置恢复快照时替换在线图的最长耗时；非正值表示沿用默认值。
+func WithRestoreTimeout(d time.Duration) Option {
+	return func(sm *SnapshotManager) {
+		if d > 0 {
+			sm.restoreTimeout = d
+		}
+	}
+}
+
 // NewSnapshotManager 创建快照管理器。
 // opts 可通过 WithSnapshotRepository 注入 PostgreSQL 元数据仓库（V2-06）。
 func NewSnapshotManager(g graph.GraphDB, lock *GraphLock, snapDir string, maxActive int, opts ...Option) *SnapshotManager {
 	sm := &SnapshotManager{
-		graph:      g,
-		lock:       lock,
-		snapDir:    snapDir,
-		maxActive:  maxActive,
-		lastAccess: make(map[string]time.Time),
-		metaCache:  make(map[string]SnapshotMeta),
-		auditLog:   NewAuditLog(1000), // V1-18: 默认保留 1000 条审计记录
+		graph:          g,
+		lock:           lock,
+		snapDir:        snapDir,
+		maxActive:      maxActive,
+		restoreTimeout: defaultRestoreTimeout,
+		lastAccess:     make(map[string]time.Time),
+		metaCache:      make(map[string]SnapshotMeta),
+		auditLog:       NewAuditLog(1000), // V1-18: 默认保留 1000 条审计记录
 	}
 	for _, opt := range opts {
 		opt(sm)
@@ -255,7 +270,12 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 
 // Create 创建快照：从 default 逻辑 DB 导出数据并归档为 YAML 文件。
 // 使用 RLock 允许并发读，阻塞写操作。
+// 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) Create(ctx context.Context, name string, description ...string) (meta SnapshotMeta, err error) {
+	if err := validateSnapshotName(name); err != nil {
+		return SnapshotMeta{}, err
+	}
+
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.create",
@@ -311,7 +331,12 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string, description 
 // CreateFromData 从内存数据直接创建快照（不查询 GraphDB）。
 // 调用者（如 FullSync）必须已持有 GraphLock，本方法不加锁。
 // 复用 persistSnapshot 逻辑（Gzip Blob + graph_hash + 可选 YAML + cache + repo + cleanupExpired），与 Create 一致。
+// 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation, description ...string) (meta SnapshotMeta, err error) {
+	if err := validateSnapshotName(name); err != nil {
+		return SnapshotMeta{}, err
+	}
+
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.create_from_data",
@@ -365,10 +390,7 @@ func (sm *SnapshotManager) persistSnapshot(
 		return SnapshotMeta{}, fmt.Errorf("compress snapshot graph: %w", compressErr)
 	}
 
-	filePath := ""
-	if sm.snapDir != "" {
-		filePath = filepath.Join(sm.snapDir, name+".yaml")
-	}
+	filePath, hasYAML := sm.yamlPath(name)
 
 	meta := SnapshotMeta{
 		Name:        name,
@@ -379,7 +401,7 @@ func (sm *SnapshotManager) persistSnapshot(
 		FilePath:    filePath,
 	}
 
-	if filePath != "" {
+	if hasYAML {
 		if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
 			return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
 		}
@@ -490,7 +512,10 @@ func (sm *SnapshotManager) warmCache(_ context.Context) ([]SnapshotMeta, error) 
 	return result, nil
 }
 
-// Delete 删除快照：清理 Neo4j 逻辑 DB，保留 YAML 归档文件。
+// Delete 删除快照：清理同名逻辑 DB、内存缓存、YAML 归档文件与 Repository 记录。
+//
+// default 是在线图而非快照：只清理修复前遗留的同名归档记录与文件，绝不清空在线图。
+// 修复前写入的非法名称仍可用来清理归档记录，但不会用它们拼接任何文件路径。
 func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) {
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
@@ -517,13 +542,15 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 		}
 	}()
 
-	exists, hasErr := sm.graph.HasDB(ctx, name)
-	if hasErr != nil {
-		return fmt.Errorf("has db: %w", hasErr)
-	}
-	if exists {
-		if clearErr := sm.graph.ClearDB(ctx, name); clearErr != nil {
-			return fmt.Errorf("clear db: %w", clearErr)
+	if name != ReservedDBName {
+		exists, hasErr := sm.graph.HasDB(ctx, name)
+		if hasErr != nil {
+			return fmt.Errorf("has db: %w", hasErr)
+		}
+		if exists {
+			if clearErr := sm.graph.ClearDB(ctx, name); clearErr != nil {
+				return fmt.Errorf("clear db: %w", clearErr)
+			}
 		}
 	}
 
@@ -538,11 +565,15 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 	}
 
 	// 删除磁盘上的 YAML 归档文件（若配置了本地快照目录）
-	if sm.snapDir != "" {
-		filePath := filepath.Join(sm.snapDir, name+".yaml")
+	filePath, fileSafe := sm.yamlPath(name)
+	switch {
+	case fileSafe:
 		if removeErr := os.Remove(filePath); removeErr != nil && !os.IsNotExist(removeErr) {
 			slog.Warn("remove snapshot yaml file failed", "snapshot", name, "path", filePath, "error", removeErr)
 		}
+	case sm.snapDir != "" && name != "":
+		// 名称未经校验，只能以转义、截断后的形式进日志
+		slog.Warn("snapshot name is not a valid file name, yaml archive left in place", "snapshot", describeName(name))
 	}
 
 	// V2-06: 同步从 Repository 删除
@@ -557,7 +588,12 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 
 // UpdateDescription 修改已存在快照的描述文本，同步更新 YAML 归档（如存在）、PG Repository 与内存缓存。
 // 当本地 YAML 文件不存在时不报错，仅更新 PG 元数据与内存缓存。
+// 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, description string) error {
+	if err := validateSnapshotName(name); err != nil {
+		return err
+	}
+
 	sm.lock.Lock()
 	defer sm.lock.Unlock()
 
@@ -565,8 +601,7 @@ func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, descript
 	var meta SnapshotMeta
 
 	// 1. 若配置了本地目录且 YAML 文件存在，同步重写 YAML 描述
-	if sm.snapDir != "" {
-		filePath := filepath.Join(sm.snapDir, name+".yaml")
+	if filePath, ok := sm.yamlPath(name); ok {
 		nodes, rels, yamlMeta, err := importFromYAML(filePath)
 		if err == nil {
 			yamlMeta.Description = description
@@ -620,7 +655,14 @@ func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, descript
 
 // Restore 恢复快照到 default 逻辑 DB。
 // 获取写锁，确保恢复期间无其他写操作。
+// 在线图由驱动在单个事务内整体替换：失败或超时时 default 保持原样。
+// 替换阶段不跟随请求取消（客户端断开不影响已开始的恢复），只受 restoreTimeout 约束。
+// 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error) {
+	if err := validateSnapshotName(name); err != nil {
+		return err
+	}
+
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.restore",
@@ -652,11 +694,10 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 		return fmt.Errorf("ensure loaded: %w", loadErr)
 	}
 
-	if clearErr := sm.graph.ClearDB(ctx, "default"); clearErr != nil {
-		return fmt.Errorf("clear default: %w", clearErr)
-	}
-
-	if cloneErr := sm.graph.CloneDB(ctx, name, "default"); cloneErr != nil {
+	// 单次 CloneDB 原子替换 default，不再先 ClearDB：清空与克隆之间一旦失败会留下空在线图
+	restoreCtx, cancel := sm.restoreContext(ctx)
+	defer cancel()
+	if cloneErr := sm.graph.CloneDB(restoreCtx, name, ReservedDBName); cloneErr != nil {
 		return fmt.Errorf("clone db: %w", cloneErr)
 	}
 
@@ -665,10 +706,28 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 	return nil
 }
 
+// restoreContext 派生替换在线图用的上下文：保留请求的链路追踪信息，但不跟随请求取消，只受 restoreTimeout 约束。
+func (sm *SnapshotManager) restoreContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := sm.restoreTimeout
+	if timeout <= 0 {
+		timeout = defaultRestoreTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+}
+
 // EnsureLoaded 确保快照已加载到图数据库逻辑 DB。
 // 优先从 PG Repository 的 compressed_graph_blob 解压恢复，若为空再回退至本地 YAML 归档导入。
 // 内部通过 singleflight 按快照名归并并发加载，防止同一快照的并发查询（如 Device + Link）重复 BulkCreate 导致主键冲突或节点双写。
+// default 是在线图，始终视为已加载；其余名称非法时返回 ErrInvalidSnapshotName。
 func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error {
+	// 绝不能把同名的遗留归档加载进在线图
+	if name == ReservedDBName {
+		return nil
+	}
+	if err := validateSnapshotName(name); err != nil {
+		return err
+	}
+
 	exists, err := sm.graph.HasDB(ctx, name)
 	if err != nil {
 		return fmt.Errorf("has db: %w", err)
@@ -719,10 +778,10 @@ func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error 
 
 		// 2. Blob 为空时回退至本地 YAML 归档导入
 		if !loadedFromBlob {
-			if sm.snapDir == "" {
+			filePath, ok := sm.yamlPath(name)
+			if !ok {
 				return nil, fmt.Errorf("load snapshot %q: %w", name, repository.ErrSnapshotNotFound)
 			}
-			filePath := filepath.Join(sm.snapDir, name+".yaml")
 			var impErr error
 			nodes, rels, _, impErr = importFromYAML(filePath)
 			if impErr != nil {
@@ -751,7 +810,16 @@ func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error 
 }
 
 // Diff 通过强类型 GraphDB.DiffDBs 对比两个快照，返回 b 相对于 a 的节点与关系属性级差异。
+// 任一名称为 default 时表示在线图；其余名称非法时返回 ErrInvalidSnapshotName。
 func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *SnapshotDiff, err error) {
+	// default 表示在线图（前端"实时"选项），其余名称必须通过快照名校验
+	if err := validateGraphName(a); err != nil {
+		return nil, fmt.Errorf("diff a: %w", err)
+	}
+	if err := validateGraphName(b); err != nil {
+		return nil, fmt.Errorf("diff b: %w", err)
+	}
+
 	// V2-15: Prometheus 指标上报
 	defer func() {
 		if err != nil {
@@ -833,8 +901,15 @@ func mapGraphDiff(gd *graph.GraphDiff) *SnapshotDiff {
 }
 
 // LocalDiff 通过 Go 内存对比两个 YAML 归档文件的差异，不需要 Neo4j。
-// 返回 b 相对于 a 的新增和删除。
+// 返回 b 相对于 a 的新增和删除。名称非法时返回 ErrInvalidSnapshotName。
 func (sm *SnapshotManager) LocalDiff(a, b string) (*SnapshotDiff, error) {
+	if err := validateSnapshotName(a); err != nil {
+		return nil, fmt.Errorf("local diff a: %w", err)
+	}
+	if err := validateSnapshotName(b); err != nil {
+		return nil, fmt.Errorf("local diff b: %w", err)
+	}
+
 	aFile := filepath.Join(sm.snapDir, a+".yaml")
 	bFile := filepath.Join(sm.snapDir, b+".yaml")
 
