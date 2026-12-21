@@ -3,6 +3,7 @@
 package graph
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -13,17 +14,26 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
 )
 
-func TestNeoReplaceIntegration(t *testing.T) {
+// newNeoIntegrationClient 启动一次性 Neo4j 容器并返回直连客户端，测试结束后自动关闭。
+func newNeoIntegrationClient(t *testing.T) *neo4jClient {
+	t.Helper()
 	ctx := t.Context()
 	c, err := testcontainers.Run(ctx, "neo4j:2026.03.1", testcontainers.WithEnv(map[string]string{"NEO4J_AUTH": "none"}), testcontainers.WithExposedPorts("7687/tcp"), testcontainers.WithWaitStrategy(wait.ForLog("Started.").WithStartupTimeout(2*time.Minute)))
 	require.NoError(t, err)
-	defer func() { require.NoError(t, c.Terminate(ctx)) }()
+	// t.Context() 在 Cleanup 阶段已取消，收尾必须用独立上下文
+	t.Cleanup(func() { require.NoError(t, c.Terminate(context.Background())) })
 	endpoint, err := c.Endpoint(ctx, "bolt")
 	require.NoError(t, err)
 	driver, err := neo4j.NewDriverWithContext(endpoint, neo4j.NoAuth())
 	require.NoError(t, err)
 	g := &neo4jClient{driver: driver}
-	defer g.Close()
+	t.Cleanup(func() { require.NoError(t, g.Close()) })
+	return g
+}
+
+func TestNeoReplaceIntegration(t *testing.T) {
+	ctx := t.Context()
+	g := newNeoIntegrationClient(t)
 	nodes := []assembler.Node{{Labels: []string{"Device"}, URI: "a"}, {Labels: []string{"Device"}, URI: "b"}}
 	rels := []assembler.Relation{{From: "a", To: "b", Type: "LINK", Props: map[string]any{"slot": 1}}}
 	for _, db := range []string{"default", "other"} {

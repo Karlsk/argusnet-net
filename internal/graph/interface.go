@@ -118,7 +118,8 @@ type GraphDB interface {
 	// ClearDB 清空指定逻辑 DB 的所有数据。
 	ClearDB(ctx context.Context, db string) error
 
-	// CloneDB 将一个逻辑 DB 完整复制到另一个。
+	// CloneDB 用 from 的完整副本替换 to 的全部数据，from 保持不变。
+	// 两个驱动语义一致：替换失败或被取消时 to 保持不变，from 为空时 to 被清空，from 与 to 相同时为空操作。
 	CloneDB(ctx context.Context, from, to string) error
 
 	// ListDBs 列出所有逻辑 DB。

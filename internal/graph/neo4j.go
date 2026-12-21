@@ -305,102 +305,23 @@ func (c *neo4jClient) DeleteRelations(ctx context.Context, db string, rels []ass
 	return nil
 }
 
-// CloneDB 将一个逻辑 DB 完整复制到另一个（用于快照恢复）。
-// 两阶段实现：
-//  1. 读阶段：通过 Query 读取源 DB 的所有节点和关系
-//  2. 写阶段：按 Label/RelType 分组写入目标 DB
-//
-// 调用方负责先 ClearDB 目标 DB，本方法不做清理。
+// CloneDB 用 from 的完整副本替换 to 的全部数据（用于快照恢复）。
+// 先读取源 DB，再在单个写事务内清空并重写目标 DB：失败或取消时 to 保持不变。
+// from 与 to 相同时不做任何操作。
 func (c *neo4jClient) CloneDB(ctx context.Context, from, to string) error {
-	// === 阶段 1: 读源 DB ===
-	nodeRecords, err := c.Query(ctx, from,
-		"MATCH (n {_db: $_db}) RETURN labels(n) AS labels, n.uri AS uri, properties(n) AS props",
-		nil,
-	)
+	if from == to {
+		return nil
+	}
+
+	model, err := c.GetFullGraph(ctx, from)
 	if err != nil {
-		return fmt.Errorf("clone db query nodes: %w", err)
+		return fmt.Errorf("clone db read source %q: %w", from, err)
+	}
+	if err := c.ReplaceGraph(ctx, to, model.Nodes, model.Relations); err != nil {
+		return fmt.Errorf("clone db %q -> %q: %w", from, to, err)
 	}
 
-	relRecords, err := c.Query(ctx, from,
-		"MATCH (a {_db: $_db})-[r]->(b {_db: $_db}) RETURN type(r) AS type, a.uri AS from, b.uri AS to, labels(a) AS from_labels, labels(b) AS to_labels",
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("clone db query rels: %w", err)
-	}
-
-	// === 阶段 2: 写入目标 DB ===
-	sess := sessionFactory(ctx, c.driver, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
-	defer sess.Close(ctx)
-
-	// 按 labels 分组写入节点（支持多 Label）
-	nodeGroups := groupCloneNodesByLabels(nodeRecords)
-	for key, group := range nodeGroups {
-		nodeData := make([]map[string]any, 0, len(group))
-		for _, n := range group {
-			uri, _ := n["uri"].(string)
-			props, _ := n["props"].(map[string]any)
-			if props == nil {
-				props = make(map[string]any)
-			}
-			// 复制 props 并覆盖 _db 为目标 DB
-			newProps := make(map[string]any, len(props)+1)
-			for k, v := range props {
-				newProps[k] = v
-			}
-			newProps["_db"] = to
-			nodeData = append(nodeData, map[string]any{
-				"uri":   uri,
-				"props": newProps,
-			})
-		}
-
-		// 使用 _labels 构建多 Label CREATE
-		labels, _ := group[0]["_labels"].([]string)
-		labelStr := joinLabels(labels)
-		params := map[string]any{"to": to, "nodes": nodeData}
-		cypher := fmt.Sprintf(
-			"UNWIND $nodes AS n CREATE (x%s {_db: $to, uri: n.uri}) SET x += n.props",
-			labelStr,
-		)
-		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("clone db create nodes %s: %w", key, err)
-		}
-	}
-
-	// 按 (RelType, FromLabel, ToLabel) 分组写入关系，精准命中索引
-	relGroups := groupCloneRelsByLabels(relRecords)
-	for key, group := range relGroups {
-		relData := make([]map[string]any, 0, len(group))
-		for _, r := range group {
-			from, _ := r["from"].(string)
-			toURI, _ := r["to"].(string)
-			relData = append(relData, map[string]any{
-				"from": from,
-				"to":   toURI,
-			})
-		}
-
-		params := map[string]any{"to": to, "rels": relData}
-		fromPattern := "a"
-		if key.FromLabel != "" {
-			fromPattern = fmt.Sprintf("a:%s", key.FromLabel)
-		}
-		toPattern := "b"
-		if key.ToLabel != "" {
-			toPattern = fmt.Sprintf("b:%s", key.ToLabel)
-		}
-		cypher := fmt.Sprintf(
-			"UNWIND $rels AS r MATCH (%s {_db: $to, uri: r.from}) MATCH (%s {_db: $to, uri: r.to}) CREATE (a)-[:%s]->(b)",
-			fromPattern, toPattern, key.RelType,
-		)
-		if _, err := sess.Run(ctx, cypher, params); err != nil {
-			return fmt.Errorf("clone db create rels %s: %w", key.RelType, err)
-		}
-	}
-
-	slog.Info("clone db completed", "from", from, "to", to,
-		"nodes", len(nodeRecords), "rels", len(relRecords))
+	slog.Info("clone db completed", "from", from, "to", to, "nodes", len(model.Nodes), "rels", len(model.Relations))
 	return nil
 }
 

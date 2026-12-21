@@ -216,7 +216,7 @@ func (g *pgMemoryGraph) ClearDB(ctx context.Context, db string) error {
 	return nil
 }
 
-// CloneDB 将源逻辑 DB 完整复制到目标逻辑 DB（PG17 单事务先提交，再深拷贝内存图）。
+// CloneDB 用源逻辑 DB 的完整副本替换目标逻辑 DB（PG17 单事务先提交，再深拷贝内存图；失败时目标保持不变）。
 func (g *pgMemoryGraph) CloneDB(ctx context.Context, from, to string) error {
 	if from == to {
 		return nil
