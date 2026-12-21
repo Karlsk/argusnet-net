@@ -225,17 +225,7 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// V2-07: 记录同步日志
 	s.recordSyncLog(ctx, "full", "success", result, start, nil)
 
-	var snapshotName string
-	if s.snapshotMgr != nil {
-		if s.autoCheckpointFunc() {
-			snapshotName = fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
-			if _, snapErr := s.snapshotMgr.CreateFromData(ctx, snapshotName, model.Nodes, model.Relations, "全量同步自动快照"); snapErr != nil {
-				slog.Warn("create snapshot after fullsync failed", "snapshot", snapshotName, "error", snapErr)
-			} else {
-				slog.Info("snapshot created after fullsync", "snapshot", snapshotName)
-			}
-		}
-	}
+	snapshotName := s.createCheckpoint(ctx, model)
 
 	// 异步拉取设备运行配置 (Running-Config) 备份
 	if s.deviceConfigRepo != nil && s.deviceConfigSyncFunc != nil && s.deviceConfigSyncFunc() {
@@ -701,4 +691,19 @@ func (s *SyncService) syncDeviceCredentials(ctx context.Context, result *SyncRes
 			"skipped_manual", result.CredentialsSkippedManual,
 		)
 	}
+}
+
+// createCheckpoint 仅在归档提交后才将快照名传给异步设备配置备份。
+func (s *SyncService) createCheckpoint(ctx context.Context, model *assembler.GraphModel) string {
+	if s.snapshotMgr == nil || !s.autoCheckpointFunc() {
+		return ""
+	}
+	name := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
+	meta, err := s.snapshotMgr.CreateFromData(ctx, name, model.Nodes, model.Relations, "全量同步自动快照")
+	if err != nil {
+		slog.Warn("create snapshot after fullsync failed", "snapshot", name, "error", err)
+		return ""
+	}
+	slog.Info("snapshot created after fullsync", "snapshot", meta.Name)
+	return meta.Name
 }

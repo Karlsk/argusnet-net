@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 	"gopkg.in/yaml.v3"
 )
@@ -426,5 +427,16 @@ func writeSvcTestSnapshot(t *testing.T, dir, name string, nodes []svcYamlNodeIte
 	}
 	if err := enc.Encode(svcYamlRelsDoc{Kind: "Relations", Items: rels}); err != nil {
 		t.Fatalf("encode rels: %v", err)
+	}
+}
+
+func TestCheckpointNameOnlyAfterCommit(t *testing.T) {
+	for _, dir := range []string{"", t.TempDir()} {
+		mgr := snapshot.NewSnapshotManager(&mockGraphDB{}, snapshot.NewGraphLock(), dir, 5)
+		svc := &SyncService{snapshotMgr: mgr, autoCheckpointFunc: func() bool { return true }}
+		name := svc.createCheckpoint(t.Context(), &assembler.GraphModel{})
+		if (name == "") != (dir == "") {
+			t.Fatalf("checkpoint name %q inconsistent with storage availability", name)
+		}
 	}
 }

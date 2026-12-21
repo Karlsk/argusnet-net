@@ -142,7 +142,7 @@ type mockSnapshotRepo struct {
 func (m *mockSnapshotRepo) Create(ctx context.Context, rec *repository.SnapshotRecord) error {
 	if m.dupNext {
 		m.dupNext = false
-		return &mockErr{msg: `ERROR: duplicate key value violates unique constraint "snapshots_name_key" (SQLSTATE 23505)`}
+		return repository.ErrSnapshotAlreadyExists
 	}
 	if m.failNext {
 		m.failNext = false

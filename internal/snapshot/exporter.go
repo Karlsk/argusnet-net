@@ -2,17 +2,23 @@
 package snapshot
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
-	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gopkg.in/yaml.v3"
+
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 )
 
 // YAML 多文档中间结构体。
 type yamlMetaDoc struct {
+	Replica     bool      `yaml:"repository_replica,omitempty"`
 	Kind        string    `yaml:"kind"`
 	Name        string    `yaml:"name"`
 	Description string    `yaml:"description,omitempty"`
@@ -47,22 +53,48 @@ type yamlRelsDoc struct {
 // exportToYAML 将快照数据导出为 YAML 多文档文件。
 // 文件包含三个 YAML 文档: SnapshotMeta → Nodes → Relations。
 func exportToYAML(filePath string, meta SnapshotMeta, nodes []assembler.Node, rels []assembler.Relation) error {
-	// 确保父目录存在
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+	return publishYAML(filePath, meta, nodes, rels, false, false)
+}
+
+// publishYAML 在同一目录写完临时文件。仅 YAML 模式下新建使用不覆盖目标的原子链接。
+func publishYAML(path string, meta SnapshotMeta, nodes []assembler.Node, rels []assembler.Relation, replica, exclusive bool) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create snapshot dir: %w", err)
 	}
-
-	f, err := os.Create(filePath)
+	f, err := os.CreateTemp(dir, ".snapshot-*")
 	if err != nil {
-		return fmt.Errorf("create yaml file: %w", err)
+		return fmt.Errorf("create temporary archive: %w", err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := os.Remove(f.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("remove temporary archive failed", "error", err)
+		}
+	}()
+	err = encodeYAML(f, meta, nodes, rels, replica)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("write yaml: %w", err)
+	}
+	if exclusive {
+		err = os.Link(f.Name(), path)
+		if errors.Is(err, os.ErrExist) {
+			return repository.ErrSnapshotAlreadyExists
+		}
+	} else {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		return fmt.Errorf("publish yaml: %w", err)
+	}
+	return nil
+}
 
-	enc := yaml.NewEncoder(f)
-	defer enc.Close()
-
+func encodeYAML(w io.Writer, meta SnapshotMeta, nodes []assembler.Node, rels []assembler.Relation, replica bool) (err error) {
+	enc := yaml.NewEncoder(w)
+	defer func() { err = errors.Join(err, enc.Close()) }()
 	// 文档 1: 元数据
 	metaDoc := yamlMetaDoc{
+		Replica:     replica,
 		Kind:        "SnapshotMeta",
 		Name:        meta.Name,
 		Description: meta.Description,

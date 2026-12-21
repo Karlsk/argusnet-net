@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
@@ -36,9 +37,16 @@ func NewSnapshotHandler(svc snapshotService) *SnapshotHandler {
 	return &SnapshotHandler{svc: svc}
 }
 
-// failSnapshot 把快照服务返回的错误写成 HTTP 响应：
-// 快照名非法属于客户端错误（400 / CodeSnapshotBadRequest），其余一律按服务内部错误（500 / CodeInternalError）处理。
+// failSnapshot 区分名称校验、重名、记录缺失和内部错误。
 func failSnapshot(c *gin.Context, err error) {
+	if errors.Is(err, repository.ErrSnapshotAlreadyExists) {
+		response.Fail(c, http.StatusBadRequest, response.CodeSnapshotBadRequest, repository.ErrSnapshotAlreadyExists.Error())
+		return
+	}
+	if errors.Is(err, repository.ErrSnapshotNotFound) {
+		response.Fail(c, http.StatusNotFound, response.CodeSnapshotNotFound, repository.ErrSnapshotNotFound.Error())
+		return
+	}
 	if errors.Is(err, snapshot.ErrInvalidSnapshotName) {
 		response.Fail(c, http.StatusBadRequest, response.CodeSnapshotBadRequest, err.Error())
 		return
@@ -169,6 +177,7 @@ type UpdateSnapshotDescriptionRequest struct {
 // @Param body body UpdateSnapshotDescriptionRequest true "description body"
 // @Success 200 {object} response.Response
 // @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
 // @Failure 500 {object} response.Response
 // @Router /api/v1/snapshot/{name} [put]
 //
@@ -208,6 +217,7 @@ type RestoreSnapshotRequest struct {
 // @Produce json
 // @Success 200 {object} response.Response
 // @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
 // @Failure 500 {object} response.Response
 // @Router /api/v1/snapshot/restore [post]
 //
@@ -236,6 +246,7 @@ func (h *SnapshotHandler) RestoreSnapshot(c *gin.Context) {
 // @Param b query string true "snapshot B name"
 // @Success 200 {object} response.Response
 // @Failure 400 {object} response.Response
+// @Failure 404 {object} response.Response
 // @Failure 500 {object} response.Response
 // @Router /api/v1/snapshot/diff [get]
 //

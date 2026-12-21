@@ -13,11 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
 // TestSnapshotHandlers_ErrorStatusMapping 校验快照处理器对服务层错误的 HTTP 映射：
-// 名称非法属于客户端错误（400 / CodeSnapshotBadRequest），其余错误仍是 500 / CodeInternalError。
+// 校验重名、非法名称、未找到和内部错误。
 func TestSnapshotHandlers_ErrorStatusMapping(t *testing.T) {
 	endpoints := []struct {
 		name   string
@@ -51,6 +52,12 @@ func TestSnapshotHandlers_ErrorStatusMapping(t *testing.T) {
 			wantInMsg: "invalid snapshot name",
 		},
 		{
+			label: "duplicate", err: fmt.Errorf("create: %w", repository.ErrSnapshotAlreadyExists),
+			wantHTTP: 400, wantCode: response.CodeSnapshotBadRequest, wantInMsg: "already exists",
+		}, {
+			label: "missing", err: fmt.Errorf("load: %w", repository.ErrSnapshotNotFound),
+			wantHTTP: 404, wantCode: response.CodeSnapshotNotFound, wantInMsg: "not found",
+		}, {
 			label:     "other",
 			err:       errors.New("clear db: boom"),
 			wantHTTP:  http.StatusInternalServerError,
@@ -61,6 +68,9 @@ func TestSnapshotHandlers_ErrorStatusMapping(t *testing.T) {
 
 	for _, ep := range endpoints {
 		for _, tc := range cases {
+			if tc.label == "duplicate" && ep.name != "create" || tc.label == "missing" && ep.name == "create" {
+				continue
+			}
 			t.Run(ep.name+"/"+tc.label, func(t *testing.T) {
 				svc := &mockSnapshotService{}
 				ep.setErr(svc, tc.err)

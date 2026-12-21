@@ -94,8 +94,8 @@ func TestMemSnapshotCreateDuplicate(t *testing.T) {
 
 	rec2 := &SnapshotRecord{Name: "dup", CreatedAt: time.Now(), Status: "active"}
 	err := repo.Create(ctx, rec2)
-	if err == nil {
-		t.Fatal("second Create() with same name should return error")
+	if !errors.Is(err, ErrSnapshotAlreadyExists) {
+		t.Fatalf("duplicate Create error = %v", err)
 	}
 }
 

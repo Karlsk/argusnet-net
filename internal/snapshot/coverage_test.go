@@ -51,7 +51,7 @@ func TestSnapshotManager_List_WithRepo(t *testing.T) {
 	}
 }
 
-func TestSnapshotManager_List_RepoError_FallbackCache(t *testing.T) {
+func TestSnapshotManager_List_RepoError_RejectsPartialCache(t *testing.T) {
 	gdb := &mockGraphDB{}
 	lock := NewGraphLock()
 	snapDir := t.TempDir()
@@ -63,15 +63,8 @@ func TestSnapshotManager_List_RepoError_FallbackCache(t *testing.T) {
 	mgr := NewSnapshotManager(gdb, lock, snapDir, 5, WithSnapshotRepository(&failListRepo{}))
 
 	metas, err := mgr.List(context.Background())
-	if err != nil {
-		t.Fatalf("List should fallback to cache, got error: %v", err)
-	}
-	// 应该从 warmCache 获取
-	if len(metas) != 1 {
-		t.Fatalf("expected 1 snapshot from cache, got %d", len(metas))
-	}
-	if metas[0].Name != "snap-cache-001" {
-		t.Errorf("name = %q, want snap-cache-001", metas[0].Name)
+	if err == nil || metas != nil {
+		t.Fatalf("List returned partial results on repository failure: %v, %v", metas, err)
 	}
 }
 

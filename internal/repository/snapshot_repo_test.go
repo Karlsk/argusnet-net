@@ -11,7 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
+	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
 // setupSnapshotRepo 启动容器、迁移并返回 PG SnapshotRepository 和清理函数。
@@ -221,7 +224,10 @@ func TestPGSnapshotCreateDuplicate(t *testing.T) {
 		Status:    "active",
 	}
 	err = repo.Create(ctx, rec2)
-	require.Error(t, err, "duplicate name should fail UNIQUE constraint")
+	require.ErrorIs(t, err, repository.ErrSnapshotAlreadyExists)
+	kept, err := repo.GetByName(ctx, rec1.Name)
+	require.NoError(t, err)
+	require.Equal(t, rec1.FilePath, kept.FilePath)
 }
 
 // TestPGSnapshotListEmpty 验证空表返回空切片。
@@ -233,4 +239,41 @@ func TestPGSnapshotListEmpty(t *testing.T) {
 	got, err := repo.List(ctx)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+// TestPGSnapshotRestart 验证 PG 实际存储的 Blob、哈希与路径在管理器重启后仍然可用。
+func TestPGSnapshotRestart(t *testing.T) {
+	repo, cleanup := setupSnapshotRepo(t)
+	defer cleanup()
+	ctx := t.Context()
+	dir := t.TempDir()
+	fresh := func() (*snapshot.SnapshotManager, graph.GraphDB) {
+		g, err := graph.NewPGMemoryGraph(ctx, nil, 5)
+		require.NoError(t, err)
+		return snapshot.NewSnapshotManager(g, snapshot.NewGraphLock(), dir, 5, snapshot.WithSnapshotRepository(repo)), g
+	}
+	m, _ := fresh()
+	nodes := []assembler.Node{{URI: "device:original", Labels: []string{"Device"}}}
+	meta, err := m.CreateFromData(ctx, "snap", nodes, nil)
+	require.NoError(t, err)
+	rec, err := repo.GetByName(ctx, "snap")
+	require.NoError(t, err)
+	require.FileExists(t, rec.FilePath)
+	require.Equal(t, meta.FilePath, rec.FilePath)
+	_, err = m.CreateFromData(ctx, "snap", nil, nil)
+	require.ErrorIs(t, err, repository.ErrSnapshotAlreadyExists)
+	require.NoError(t, m.UpdateDescription(ctx, "snap", "changed"))
+	restarted, g := fresh()
+	list, err := restarted.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "changed", list[0].Description)
+	require.NoError(t, restarted.Restore(ctx, "snap"))
+	live, err := g.GetFullGraph(ctx, "default")
+	require.NoError(t, err)
+	require.Len(t, live.Nodes, 1)
+	require.Equal(t, nodes[0].URI, live.Nodes[0].URI)
+	require.NoError(t, restarted.Delete(ctx, "snap"))
+	require.NoFileExists(t, meta.FilePath)
+	require.ErrorIs(t, restarted.Restore(ctx, "snap"), repository.ErrSnapshotNotFound)
 }

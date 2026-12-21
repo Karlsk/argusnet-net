@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -151,7 +152,10 @@ func MigrateSnapshots(ctx context.Context, snapDir string, dryRun bool, repo rep
 // isDuplicateError 判断是否为 UNIQUE 约束冲突错误。
 // PostgreSQL UNIQUE violation SQLSTATE = 23505。
 func isDuplicateError(err error) bool {
-	// pgx 返回的错误消息包含 "duplicate key" 关键字
+	if errors.Is(err, repository.ErrSnapshotAlreadyExists) {
+		return true
+	}
+	// 兼容旧仓储，pgx 返回的错误消息包含 "duplicate key" 关键字
 	return err != nil && (strings.Contains(err.Error(), "duplicate key") ||
 		strings.Contains(err.Error(), "23505"))
 }

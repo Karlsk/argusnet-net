@@ -3,24 +3,23 @@ package snapshot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/singleflight"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 	"gitlab.com/pml/network-digital-twin/internal/observability"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/sync/singleflight"
 )
 
 // SnapshotMeta 快照元数据。
@@ -75,8 +74,10 @@ type RelChange struct {
 const defaultRestoreTimeout = 2 * time.Minute
 
 // SnapshotManager 管理快照的创建、存储、恢复和清理。
-// 通过 YAML 多文档文件实现快照归档，通过 Neo4j 逻辑 DB 实现活跃快照。
+// 仓储为主存储，未注入时使用本地 YAML。
 type SnapshotManager struct {
+	failedRemovals map[string]bool // archiveMu 保护，禁止回退到删除失败的旧版 YAML。
+	archiveMu      sync.RWMutex    // 串行提交主存储与副本，避免删除与同名重建交错。
 	graph          graph.GraphDB
 	lock           *GraphLock
 	snapDir        string
@@ -208,21 +209,28 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	if sm.retentionDays <= 0 {
 		return
 	}
+	sm.archiveMu.Lock()
+	defer sm.archiveMu.Unlock()
 	cutoff := time.Now().AddDate(0, 0, -sm.retentionDays)
 
 	// 收集待清理的超期快照名称（去重）
 	expiredMap := make(map[string]bool)
+	registered := make(map[string]bool)
 
 	// 1. 从 Repository 或 metaCache 获取所有已登记快照
 	metas, err := sm.List(ctx)
 	if err == nil {
 		for _, meta := range metas {
+			registered[meta.Name] = true
 			if meta.Name != "default" && meta.Name != "" && meta.CreatedAt.Before(cutoff) {
 				expiredMap[meta.Name] = true
 			}
 		}
 	} else {
 		slog.Warn("cleanup expired: list snapshots failed", "error", err)
+		if sm.repo != nil {
+			return
+		}
 	}
 
 	// 2. 扫描磁盘快照目录，彻底覆盖未录入 Repository 或服务重启后内存缓存未预热的历史磁盘残留文件
@@ -234,7 +242,7 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 					continue
 				}
 				snapName := strings.TrimSuffix(e.Name(), ".yaml")
-				if snapName == "default" || snapName == "" || expiredMap[snapName] {
+				if snapName == "default" || snapName == "" || registered[snapName] {
 					continue
 				}
 				filePath := filepath.Join(sm.snapDir, e.Name())
@@ -254,7 +262,7 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	}
 
 	for name := range expiredMap {
-		if err := sm.Delete(ctx, name); err != nil {
+		if err := sm.deleteArchive(ctx, name); err != nil {
 			slog.Warn("cleanup expired snapshot failed", "snapshot", name, "error", err)
 		} else {
 			slog.Info("cleaned up expired snapshot", "snapshot", name)
@@ -268,7 +276,7 @@ func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
 	}
 }
 
-// Create 创建快照：从 default 逻辑 DB 导出数据并归档为 YAML 文件。
+// Create 从 default 导出数据，优先持久化到仓储，未配置仓储时写入 YAML。
 // 使用 RLock 允许并发读，阻塞写操作。
 // 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) Create(ctx context.Context, name string, description ...string) (meta SnapshotMeta, err error) {
@@ -374,72 +382,8 @@ func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, node
 	return meta, nil
 }
 
-// persistSnapshot 统一处理 Create 与 CreateFromData 的双源归档：
-// 1. 计算规范化 Gzip JSON Blob 与 SHA-256 哈希；
-// 2. 若配置了本地 snapDir，则同步落盘 YAML 归档（未配置时 FilePath 写入空串 ""）；
-// 3. 更新内存 metaCache 与 PG Repository（含 graph_hash 与 compressed_graph_blob）；
-// 4. 触发 TTL 过期清理。
-func (sm *SnapshotManager) persistSnapshot(
-	ctx context.Context,
-	name, desc string,
-	nodes []assembler.Node,
-	rels []assembler.Relation,
-) (SnapshotMeta, error) {
-	graphHash, blob, compressErr := compressGraphModel(nodes, rels)
-	if compressErr != nil {
-		return SnapshotMeta{}, fmt.Errorf("compress snapshot graph: %w", compressErr)
-	}
-
-	filePath, hasYAML := sm.yamlPath(name)
-
-	meta := SnapshotMeta{
-		Name:        name,
-		Description: desc,
-		CreatedAt:   time.Now(),
-		NodeCount:   len(nodes),
-		RelCount:    len(rels),
-		FilePath:    filePath,
-	}
-
-	if hasYAML {
-		if exportErr := exportToYAML(filePath, meta, nodes, rels); exportErr != nil {
-			return SnapshotMeta{}, fmt.Errorf("export yaml: %w", exportErr)
-		}
-	}
-
-	// 写入缓存
-	sm.cacheMu.Lock()
-	sm.metaCache[meta.Name] = meta
-	sm.cacheReady = true
-	sm.cacheMu.Unlock()
-
-	// 同步写入 Repository（携带 graph_hash 与 compressed_graph_blob）
-	if sm.repo != nil {
-		if repoErr := sm.repo.Create(ctx, &repository.SnapshotRecord{
-			Name:                meta.Name,
-			Description:         meta.Description,
-			CreatedAt:           meta.CreatedAt,
-			NodeCount:           meta.NodeCount,
-			RelCount:            meta.RelCount,
-			FilePath:            meta.FilePath,
-			Status:              "active",
-			GraphHash:           graphHash,
-			CompressedGraphBlob: blob,
-		}); repoErr != nil {
-			slog.Warn("repo create failed, metaCache only", "snapshot", meta.Name, "error", repoErr)
-		}
-	}
-
-	// V1-20: Create 后触发 TTL 过期清理
-	sm.cleanupExpired(ctx)
-
-	return meta, nil
-}
-
-// List 列出所有 YAML 归档快照的元数据。
-// V2-06: 优先从 Repository 读取；失败或 nil 时降级到 metaCache/warmCache。
+// List 返回仓储的完整列表。仅未配置仓储时从 YAML 缓存读取。
 func (sm *SnapshotManager) List(ctx context.Context) ([]SnapshotMeta, error) {
-	// V2-06: 优先从 Repository 读取
 	if sm.repo != nil {
 		records, err := sm.repo.List(ctx)
 		if err == nil {
@@ -456,10 +400,9 @@ func (sm *SnapshotManager) List(ctx context.Context) ([]SnapshotMeta, error) {
 			}
 			return metas, nil
 		}
-		slog.Warn("repo list failed, falling back to cache", "error", err)
+		return nil, storeFailure("list", err)
 	}
 
-	// Fallback: metaCache
 	sm.cacheMu.RLock()
 	if sm.cacheReady {
 		result := make([]SnapshotMeta, 0, len(sm.metaCache))
@@ -471,7 +414,6 @@ func (sm *SnapshotManager) List(ctx context.Context) ([]SnapshotMeta, error) {
 	}
 	sm.cacheMu.RUnlock()
 
-	// 缓存未预热: 全量 warm cache
 	return sm.warmCache(ctx)
 }
 
@@ -516,7 +458,14 @@ func (sm *SnapshotManager) warmCache(_ context.Context) ([]SnapshotMeta, error) 
 //
 // default 是在线图而非快照：只清理修复前遗留的同名归档记录与文件，绝不清空在线图。
 // 修复前写入的非法名称仍可用来清理归档记录，但不会用它们拼接任何文件路径。
-func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) {
+func (sm *SnapshotManager) Delete(ctx context.Context, name string) error {
+	sm.archiveMu.Lock()
+	defer sm.archiveMu.Unlock()
+	return sm.deleteArchive(ctx, name)
+}
+
+func (sm *SnapshotManager) deleteArchive(ctx context.Context, name string) (err error) {
+	var removed bool
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "snapshot.delete",
@@ -538,119 +487,14 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) (err error) 
 			observability.SnapshotOperationsTotal.WithLabelValues("delete", "error").Inc()
 		} else {
 			observability.SnapshotOperationsTotal.WithLabelValues("delete", "success").Inc()
-			observability.SnapshotCount.Dec()
+			if removed {
+				observability.SnapshotCount.Dec()
+			}
 		}
 	}()
 
-	if name != ReservedDBName {
-		exists, hasErr := sm.graph.HasDB(ctx, name)
-		if hasErr != nil {
-			return fmt.Errorf("has db: %w", hasErr)
-		}
-		if exists {
-			if clearErr := sm.graph.ClearDB(ctx, name); clearErr != nil {
-				return fmt.Errorf("clear db: %w", clearErr)
-			}
-		}
-	}
-
-	// 从缓存删除
-	sm.cacheMu.Lock()
-	delete(sm.metaCache, name)
-	sm.cacheMu.Unlock()
-
-	// 若删除的是当前激活应用的快照，重置 activeSnapshot 为空
-	if sm.ActiveSnapshot() == name {
-		sm.SetActiveSnapshot("")
-	}
-
-	// 删除磁盘上的 YAML 归档文件（若配置了本地快照目录）
-	filePath, fileSafe := sm.yamlPath(name)
-	switch {
-	case fileSafe:
-		if removeErr := os.Remove(filePath); removeErr != nil && !os.IsNotExist(removeErr) {
-			slog.Warn("remove snapshot yaml file failed", "snapshot", name, "path", filePath, "error", removeErr)
-		}
-	case sm.snapDir != "" && name != "":
-		// 名称未经校验，只能以转义、截断后的形式进日志
-		slog.Warn("snapshot name is not a valid file name, yaml archive left in place", "snapshot", describeName(name))
-	}
-
-	// V2-06: 同步从 Repository 删除
-	if sm.repo != nil {
-		if repoErr := sm.repo.Delete(ctx, name); repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
-			slog.Warn("repo delete failed", "snapshot", name, "error", repoErr)
-		}
-	}
-
-	return nil
-}
-
-// UpdateDescription 修改已存在快照的描述文本，同步更新 YAML 归档（如存在）、PG Repository 与内存缓存。
-// 当本地 YAML 文件不存在时不报错，仅更新 PG 元数据与内存缓存。
-// 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
-func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, description string) error {
-	if err := validateSnapshotName(name); err != nil {
-		return err
-	}
-
-	sm.lock.Lock()
-	defer sm.lock.Unlock()
-
-	found := false
-	var meta SnapshotMeta
-
-	// 1. 若配置了本地目录且 YAML 文件存在，同步重写 YAML 描述
-	if filePath, ok := sm.yamlPath(name); ok {
-		nodes, rels, yamlMeta, err := importFromYAML(filePath)
-		if err == nil {
-			yamlMeta.Description = description
-			if exportErr := exportToYAML(filePath, yamlMeta, nodes, rels); exportErr != nil {
-				return fmt.Errorf("export yaml with updated description: %w", exportErr)
-			}
-			meta = yamlMeta
-			found = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read yaml for update description: %w", err)
-		}
-	}
-
-	// 2. 同步更新 Repository 元数据
-	if sm.repo != nil {
-		if err := sm.repo.UpdateDescription(ctx, name, description); err == nil {
-			found = true
-		} else if !errors.Is(err, repository.ErrSnapshotNotFound) {
-			slog.Warn("repo update description failed, metaCache updated", "snapshot", name, "error", err)
-		}
-	}
-
-	// 3. 更新内存 cache
-	sm.cacheMu.Lock()
-	if cached, ok := sm.metaCache[name]; ok {
-		cached.Description = description
-		sm.metaCache[name] = cached
-		found = true
-	} else if found {
-		if meta.Name == "" {
-			meta = SnapshotMeta{Name: name, Description: description}
-		}
-		sm.metaCache[name] = meta
-	}
-	sm.cacheMu.Unlock()
-
-	if !found {
-		return fmt.Errorf("update description %q: %w", name, repository.ErrSnapshotNotFound)
-	}
-
-	// 审计日志
-	sm.auditLog.Record(AuditEntry{ //nolint:contextcheck // 审计记录无需 context
-		Action:   "update_description",
-		Snapshot: name,
-		Actor:    "system",
-		Detail:   fmt.Sprintf("description=%q", description),
-	})
-
-	return nil
+	removed, err = sm.removeArchive(ctx, name)
+	return err
 }
 
 // Restore 恢复快照到 default 逻辑 DB。
@@ -713,100 +557,6 @@ func (sm *SnapshotManager) restoreContext(ctx context.Context) (context.Context,
 		timeout = defaultRestoreTimeout
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
-}
-
-// EnsureLoaded 确保快照已加载到图数据库逻辑 DB。
-// 优先从 PG Repository 的 compressed_graph_blob 解压恢复，若为空再回退至本地 YAML 归档导入。
-// 内部通过 singleflight 按快照名归并并发加载，防止同一快照的并发查询（如 Device + Link）重复 BulkCreate 导致主键冲突或节点双写。
-// default 是在线图，始终视为已加载；其余名称非法时返回 ErrInvalidSnapshotName。
-func (sm *SnapshotManager) EnsureLoaded(ctx context.Context, name string) error {
-	// 绝不能把同名的遗留归档加载进在线图
-	if name == ReservedDBName {
-		return nil
-	}
-	if err := validateSnapshotName(name); err != nil {
-		return err
-	}
-
-	exists, err := sm.graph.HasDB(ctx, name)
-	if err != nil {
-		return fmt.Errorf("has db: %w", err)
-	}
-
-	sm.mu.Lock()
-	sm.lastAccess[name] = time.Now()
-	sm.mu.Unlock()
-
-	if exists {
-		return nil
-	}
-
-	ch := sm.loadGroup.DoChan(name, func() (any, error) {
-		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-
-		// Double-check：前一个归并批次刚加载完时直接命中，避免重复导入与 BulkCreate
-		alreadyExists, checkErr := sm.graph.HasDB(loadCtx, name)
-		if checkErr != nil {
-			return nil, fmt.Errorf("has db: %w", checkErr)
-		}
-		if alreadyExists {
-			sm.mu.Lock()
-			sm.lastAccess[name] = time.Now()
-			sm.mu.Unlock()
-			return nil, nil
-		}
-
-		var nodes []assembler.Node
-		var rels []assembler.Relation
-		loadedFromBlob := false
-
-		// 1. 优先从 Repository 的 Gzip Blob 恢复
-		if sm.repo != nil {
-			rec, repoErr := sm.repo.GetByName(loadCtx, name)
-			if repoErr == nil && rec != nil && len(rec.CompressedGraphBlob) > 0 {
-				var decErr error
-				nodes, rels, decErr = decompressGraphModel(rec.CompressedGraphBlob)
-				if decErr != nil {
-					return nil, fmt.Errorf("decompress snapshot blob %q: %w", name, decErr)
-				}
-				loadedFromBlob = true
-			} else if repoErr != nil && !errors.Is(repoErr, repository.ErrSnapshotNotFound) {
-				slog.Warn("repo get snapshot blob failed, falling back to yaml", "snapshot", name, "error", repoErr)
-			}
-		}
-
-		// 2. Blob 为空时回退至本地 YAML 归档导入
-		if !loadedFromBlob {
-			filePath, ok := sm.yamlPath(name)
-			if !ok {
-				return nil, fmt.Errorf("load snapshot %q: %w", name, repository.ErrSnapshotNotFound)
-			}
-			var impErr error
-			nodes, rels, _, impErr = importFromYAML(filePath)
-			if impErr != nil {
-				return nil, fmt.Errorf("import yaml: %w", impErr)
-			}
-		}
-
-		if err := sm.graph.BulkCreate(loadCtx, name, nodes, rels); err != nil {
-			return nil, fmt.Errorf("bulk create: %w", err)
-		}
-
-		sm.mu.Lock()
-		sm.lastAccess[name] = time.Now()
-		sm.mu.Unlock()
-
-		sm.cleanup(loadCtx)
-		return nil, nil
-	})
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case res := <-ch:
-		return res.Err
-	}
 }
 
 // Diff 通过强类型 GraphDB.DiffDBs 对比两个快照，返回 b 相对于 a 的节点与关系属性级差异。
@@ -1003,52 +753,6 @@ func (sm *SnapshotManager) LocalDiff(a, b string) (*SnapshotDiff, error) {
 	}
 
 	return diff, nil
-}
-
-// cleanup 按 LRU 策略清理超出 maxActive 的活跃快照 DB。
-// "default" 永不清理。单个 ClearDB 失败不中断整体清理。
-func (sm *SnapshotManager) cleanup(ctx context.Context) {
-	dbs, err := sm.graph.ListDBs(ctx)
-	if err != nil {
-		return
-	}
-
-	// 过滤 "default"，只处理快照 DB
-	var snapshotDBs []string
-	for _, db := range dbs {
-		if db != "default" {
-			snapshotDBs = append(snapshotDBs, db)
-		}
-	}
-
-	if len(snapshotDBs) <= sm.maxActive {
-		return
-	}
-
-	// 按 lastAccess 排序（LRU 最旧在前）
-	sm.mu.Lock()
-	sort.Slice(snapshotDBs, func(i, j int) bool {
-		ti := sm.lastAccess[snapshotDBs[i]]
-		tj := sm.lastAccess[snapshotDBs[j]]
-		if ti.Equal(tj) {
-			return snapshotDBs[i] < snapshotDBs[j] // 二级键：DB 名字典序，确保确定性
-		}
-		return ti.Before(tj)
-	})
-	sm.mu.Unlock()
-
-	// 清理最旧的 N 个
-	toRemove := len(snapshotDBs) - sm.maxActive
-	for i := 0; i < toRemove; i++ {
-		db := snapshotDBs[i]
-		if err := sm.graph.ClearDB(ctx, db); err != nil {
-			slog.Error("cleanup: failed to clear db", "db", db, "error", err)
-			continue // 容错：单个失败不中断
-		}
-		sm.mu.Lock()
-		delete(sm.lastAccess, db)
-		sm.mu.Unlock()
-	}
 }
 
 // compareProps 对比两个属性 map，返回 added/removed/modified 三个分类（均为非 nil 的 map）。

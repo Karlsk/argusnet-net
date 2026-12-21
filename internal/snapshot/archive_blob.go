@@ -8,12 +8,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gitlab.com/pml/network-digital-twin/internal/graph"
 )
+
+// 写入与解压采用相同的 JSON 大小上限，避免生成无法加载的快照。
+const maxArchiveBytes = 256 << 20
 
 // compressGraphModel 将节点与关系规范排序后编码为 Gzip 压缩的 JSON，
 // 并返回基于规范 JSON 字节计算的 SHA-256 十六进制摘要（graph_hash）。
@@ -44,6 +49,9 @@ func compressGraphModel(nodes []assembler.Node, rels []assembler.Relation) (grap
 		return "", nil, fmt.Errorf("marshal graph model: %w", err)
 	}
 
+	if len(raw) > maxArchiveBytes {
+		return "", nil, fmt.Errorf("graph exceeds %d byte limit", maxArchiveBytes)
+	}
 	sum := sha256.Sum256(raw)
 	graphHash = hex.EncodeToString(sum[:])
 
@@ -65,17 +73,35 @@ func compressGraphModel(nodes []assembler.Node, rels []assembler.Relation) (grap
 // 默认解码会把所有数值变成 float64，2^53 以上的整数（64 位 ID、纳秒时间戳）因此失真，
 // 从 Blob 加载的快照在 Diff 中会漏报这类变更，Restore 会把失真的值写回 default。
 func decompressGraphModel(blob []byte) ([]assembler.Node, []assembler.Relation, error) {
+	return decodeArchive(blob, "", maxArchiveBytes)
+}
+
+func decodeArchive(blob []byte, hash string, limit int64) ([]assembler.Node, []assembler.Relation, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(blob))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open gzip reader: %w", err)
 	}
 	defer gz.Close()
 
-	dec := json.NewDecoder(gz)
+	// 读到 EOF 才会校验 gzip 尾部。对原始 JSON 求摘要，避免重新编码改变数值表示。
+	raw, err := io.ReadAll(io.LimitReader(gz, limit+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read gzip graph: %w", err)
+	}
+	if int64(len(raw)) > limit {
+		return nil, nil, fmt.Errorf("graph exceeds %d byte limit", limit)
+	}
+	if hash != "" && fmt.Sprintf("%x", sha256.Sum256(raw)) != hash {
+		return nil, nil, errors.New("snapshot graph hash mismatch")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var model assembler.GraphModel
 	if err := dec.Decode(&model); err != nil {
 		return nil, nil, fmt.Errorf("decode graph model json: %w", err)
+	}
+	if model.Nodes == nil || model.Relations == nil || len(bytes.TrimSpace(raw[dec.InputOffset():])) != 0 {
+		return nil, nil, errors.New("invalid graph archive structure")
 	}
 	if err := restoreModelNumbers(model.Nodes, model.Relations); err != nil {
 		return nil, nil, fmt.Errorf("decode graph model json: %w", err)

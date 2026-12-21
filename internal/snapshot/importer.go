@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 
-	"gitlab.com/pml/network-digital-twin/internal/assembler"
 	"gopkg.in/yaml.v3"
+
+	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 )
 
 // yamlNodeItemImport 同时支持新旧 YAML 格式:
@@ -68,6 +70,10 @@ func ImportMetaOnly(filePath string) (SnapshotMeta, error) {
 // importFromYAML 从 YAML 多文档文件读取快照数据。
 // 返回节点、关系和元数据。
 func importFromYAML(filePath string) (nodes []assembler.Node, rels []assembler.Relation, meta SnapshotMeta, err error) {
+	return readYAML(filePath, false)
+}
+
+func readYAML(filePath string, legacyOnly bool) (nodes []assembler.Node, rels []assembler.Relation, meta SnapshotMeta, err error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, nil, SnapshotMeta{}, fmt.Errorf("open yaml file: %w", err)
@@ -80,6 +86,9 @@ func importFromYAML(filePath string) (nodes []assembler.Node, rels []assembler.R
 	var metaDoc yamlMetaDoc
 	if err := decoder.Decode(&metaDoc); err != nil {
 		return nil, nil, SnapshotMeta{}, fmt.Errorf("decode meta doc: %w", err)
+	}
+	if legacyOnly && metaDoc.Replica {
+		return nil, nil, SnapshotMeta{}, repository.ErrSnapshotNotFound
 	}
 	meta = SnapshotMeta{
 		Name:        metaDoc.Name,
@@ -120,4 +129,19 @@ func importFromYAML(filePath string) (nodes []assembler.Node, rels []assembler.R
 	}
 
 	return nodes, rels, meta, nil
+}
+
+// legacyArchive 检查仅有 YAML 的历史快照，避免首次登记 PG 时覆盖它。
+func legacyArchive(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	var header yamlMetaDoc
+	return yaml.NewDecoder(f).Decode(&header) != nil || !header.Replica
 }

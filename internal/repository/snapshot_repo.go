@@ -22,6 +22,7 @@ import (
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql 驱动
 )
@@ -31,6 +32,9 @@ var migrationsFS embed.FS
 
 // ErrSnapshotNotFound 快照不存在。
 var ErrSnapshotNotFound = errors.New("snapshot not found")
+
+// ErrSnapshotAlreadyExists 表示同名快照已存在。
+var ErrSnapshotAlreadyExists = errors.New("snapshot already exists")
 
 // SnapshotRecord 快照数据库记录。
 type SnapshotRecord struct {
@@ -83,6 +87,10 @@ func (r *pgSnapshotRepo) Create(ctx context.Context, rec *SnapshotRecord) error 
 		rec.Name, rec.Description, rec.CreatedAt, rec.NodeCount, rec.RelCount, rec.FilePath, rec.Status, rec.GraphHash, rec.CompressedGraphBlob,
 	).Scan(&rec.ID)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "snapshots_name_key" {
+			return ErrSnapshotAlreadyExists
+		}
 		return fmt.Errorf("pg snapshot repo: create %q: %w", rec.Name, err)
 	}
 	return nil
@@ -179,7 +187,7 @@ func (r *memSnapshotRepository) Create(_ context.Context, rec *SnapshotRecord) e
 	defer r.mu.Unlock()
 
 	if _, exists := r.records[rec.Name]; exists {
-		return fmt.Errorf("mem snapshot repo: duplicate name %q", rec.Name)
+		return ErrSnapshotAlreadyExists
 	}
 
 	r.nextID++
@@ -334,5 +342,30 @@ func RunMigrations(pool *pgxpool.Pool) error {
 	}
 
 	slog.Info("database migrations completed")
+	return nil
+}
+
+// SetArchivePath 仅为已写成 YAML 的原记录登记路径，避免覆盖同名重建的快照。
+func (r *pgSnapshotRepo) SetArchivePath(ctx context.Context, name string, id int64, path string) error {
+	tag, err := r.db.Exec(ctx, `UPDATE snapshots SET file_path=$1 WHERE name=$2 AND id=$3`, path, name, id)
+	if err != nil {
+		return fmt.Errorf("set snapshot path: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrSnapshotNotFound
+	}
+	return nil
+}
+
+// SetArchivePath 更新内存仓储中的同一条记录。
+func (r *memSnapshotRepository) SetArchivePath(_ context.Context, name string, id int64, path string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.records[name]
+	if !ok || rec.ID != id {
+		return ErrSnapshotNotFound
+	}
+	rec.FilePath = path
+	r.records[name] = rec
 	return nil
 }
