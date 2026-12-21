@@ -12,6 +12,7 @@ import (
 	"sort"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
+	"gitlab.com/pml/network-digital-twin/internal/graph"
 )
 
 // compressGraphModel 将节点与关系规范排序后编码为 Gzip 压缩的 JSON，
@@ -60,6 +61,9 @@ func compressGraphModel(nodes []assembler.Node, rels []assembler.Relation) (grap
 }
 
 // decompressGraphModel 将 Gzip 压缩的 JSON 二进制解压并反序列化为节点与关系切片。
+// 属性里的数值保持精确：以 json.Number 读取原文后按图驱动的规则还原，int64 范围内的整数还原为 int64。
+// 默认解码会把所有数值变成 float64，2^53 以上的整数（64 位 ID、纳秒时间戳）因此失真，
+// 从 Blob 加载的快照在 Diff 中会漏报这类变更，Restore 会把失真的值写回 default。
 func decompressGraphModel(blob []byte) ([]assembler.Node, []assembler.Relation, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(blob))
 	if err != nil {
@@ -67,9 +71,41 @@ func decompressGraphModel(blob []byte) ([]assembler.Node, []assembler.Relation, 
 	}
 	defer gz.Close()
 
+	dec := json.NewDecoder(gz)
+	dec.UseNumber()
 	var model assembler.GraphModel
-	if err := json.NewDecoder(gz).Decode(&model); err != nil {
+	if err := dec.Decode(&model); err != nil {
+		return nil, nil, fmt.Errorf("decode graph model json: %w", err)
+	}
+	if err := restoreModelNumbers(model.Nodes, model.Relations); err != nil {
 		return nil, nil, fmt.Errorf("decode graph model json: %w", err)
 	}
 	return model.Nodes, model.Relations, nil
+}
+
+// restoreModelNumbers 就地还原节点与关系属性里的 json.Number，出错时指出所在的节点或关系。
+func restoreModelNumbers(nodes []assembler.Node, rels []assembler.Relation) error {
+	for _, n := range nodes {
+		if err := restorePropsNumbers(n.Props); err != nil {
+			return fmt.Errorf("node %q: %w", n.URI, err)
+		}
+	}
+	for _, r := range rels {
+		if err := restorePropsNumbers(r.Props); err != nil {
+			return fmt.Errorf("relation %s %q->%q: %w", r.Type, r.From, r.To, err)
+		}
+	}
+	return nil
+}
+
+// restorePropsNumbers 还原一个属性 map 里的全部数值，规则与图驱动从 PG 重载属性时一致。
+func restorePropsNumbers(props map[string]any) error {
+	for k, v := range props {
+		decoded, err := graph.DecodeJSONNumbers(v)
+		if err != nil {
+			return fmt.Errorf("property %q: %w", k, err)
+		}
+		props[k] = decoded
+	}
+	return nil
 }

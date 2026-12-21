@@ -976,8 +976,10 @@ func (sm *SnapshotManager) cleanup(ctx context.Context) {
 	}
 }
 
-// compareProps 对比两个属性 map，返回 added/removed/modified 三个分类。
-// 数值归一化: int(42) vs float64(42.0) 视为相等。
+// compareProps 对比两个属性 map，返回 added/removed/modified 三个分类（均为非 nil 的 map）。
+// 属性值判等复用图驱动的 graph.PropValuesEqual，保证 LocalDiff 与 DiffDBs 口径一致：
+// 数值归一化 int(42) vs float64(42.0) 视为相等；2^53 以上仅末位不同的整数、
+// 数值与其文本形式（5 与 "5"）视为不同。
 func compareProps(a, b map[string]any) (added, removed map[string]any, modified map[string]FieldChange) {
 	added = make(map[string]any)
 	removed = make(map[string]any)
@@ -1008,38 +1010,10 @@ func compareProps(a, b map[string]any) (added, removed map[string]any, modified 
 		if k == "_db" {
 			continue
 		}
-		if bVal, ok := b[k]; ok {
-			if !valuesEqual(aVal, bVal) {
-				modified[k] = FieldChange{OldValue: aVal, NewValue: bVal}
-			}
+		if bVal, ok := b[k]; ok && !graph.PropValuesEqual(aVal, bVal) {
+			modified[k] = FieldChange{OldValue: aVal, NewValue: bVal}
 		}
 	}
 
 	return
-}
-
-// valuesEqual 比较两个 any 值，处理 int/float64 归一化。
-func valuesEqual(a, b any) bool {
-	// 数值归一化: 都转 float64 比较
-	aFloat, aOK := toFloat64(a)
-	bFloat, bOK := toFloat64(b)
-	if aOK && bOK {
-		return aFloat == bFloat
-	}
-	// 兜底: 字符串表示比较
-	return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
-}
-
-// toFloat64 将数值类型转换为 float64，不支持的类型返回 false。
-func toFloat64(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case float64:
-		return n, true
-	default:
-		return 0, false
-	}
 }

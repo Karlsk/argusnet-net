@@ -1053,66 +1053,6 @@ func TestCompareProps_DetailedScenarios(t *testing.T) {
 	})
 }
 
-// TestValuesEqual_NumericNormalization int(42) vs float64(42.0) 相等。
-func TestValuesEqual_NumericNormalization(t *testing.T) {
-	if !valuesEqual(int(42), float64(42.0)) {
-		t.Error("valuesEqual(int(42), float64(42.0)) = false, want true")
-	}
-	if !valuesEqual(int64(42), float64(42.0)) {
-		t.Error("valuesEqual(int64(42), float64(42.0)) = false, want true")
-	}
-	if !valuesEqual(int(42), int64(42)) {
-		t.Error("valuesEqual(int(42), int64(42)) = false, want true")
-	}
-}
-
-// TestValuesEqual_StringInequality "up" vs "down" 不相等。
-func TestValuesEqual_StringInequality(t *testing.T) {
-	if valuesEqual("up", "down") {
-		t.Error("valuesEqual(\"up\", \"down\") = true, want false")
-	}
-}
-
-// TestValuesEqual_SameString 相同字符串相等。
-func TestValuesEqual_SameString(t *testing.T) {
-	if !valuesEqual("up", "up") {
-		t.Error("valuesEqual(\"up\", \"up\") = false, want true")
-	}
-}
-
-// TestToFloat64_Types int/int64/float64/string 的转换。
-func TestToFloat64_Types(t *testing.T) {
-	// int
-	v, ok := toFloat64(int(42))
-	if !ok || v != 42.0 {
-		t.Errorf("toFloat64(int(42)) = (%v, %v), want (42.0, true)", v, ok)
-	}
-
-	// int64
-	v, ok = toFloat64(int64(100))
-	if !ok || v != 100.0 {
-		t.Errorf("toFloat64(int64(100)) = (%v, %v), want (100.0, true)", v, ok)
-	}
-
-	// float64
-	v, ok = toFloat64(float64(3.14))
-	if !ok || v != 3.14 {
-		t.Errorf("toFloat64(float64(3.14)) = (%v, %v), want (3.14, true)", v, ok)
-	}
-
-	// string (不支持)
-	_, ok = toFloat64("hello")
-	if ok {
-		t.Error("toFloat64(\"hello\") should return false")
-	}
-
-	// nil (不支持)
-	_, ok = toFloat64(nil)
-	if ok {
-		t.Error("toFloat64(nil) should return false")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // V1-12: LocalDiff 属性级对比测试
 // ---------------------------------------------------------------------------
@@ -2552,7 +2492,8 @@ func TestSnapshotManager_PGMemoryGraph_FullLifecycle(t *testing.T) {
 	if len(diff.AddedRels) != 1 || diff.AddedRels[0].To != "device:PE3" {
 		t.Errorf("AddedRels = %+v, want [PE1->PE3]", diff.AddedRels)
 	}
-	if len(diff.ChangedRels) != 1 || diff.ChangedRels[0].ModifiedFields["bw"].NewValue != float64(2000) {
+	// snap-v1 从 Blob 解压恢复：整数应还原为 int64 并保持精确，不能退成 float64
+	if len(diff.ChangedRels) != 1 || diff.ChangedRels[0].ModifiedFields["bw"].NewValue != int64(2000) {
 		t.Errorf("ChangedRels = %+v, want bw=2000", diff.ChangedRels)
 	}
 
