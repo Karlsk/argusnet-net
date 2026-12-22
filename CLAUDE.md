@@ -141,7 +141,7 @@ HTTP API (Gin) / MCP Server (/mcp/*path) → Service 层 → Engine / GraphDB / 
 **调用规则**:
 1. **HTTP API / MCP → Service**: Handler 与 MCP 层只做参数解析、鉴权上下文提取与响应封装，**不包含业务逻辑**，统一通过 `HandlerDeps` 或 `MCPOption` 注入 Service/Gateway
 2. **Service → 下层**: Service 是编排层，组合 Connector、Normalizer、Assembler、GraphDB、SnapshotManager、Repository 等接口
-3. **共享 GraphLock**: `SyncService`、`SnapshotManager` 与 Batfish 导出共享同一个 `GraphLock` 实例，保证 `FullSync` 发布、`IncrementalSync`、`Restore` 和手工设备写图互斥
+3. **共享 GraphLock**: `SyncService`、`SnapshotManager`、`AnalysisService` 与 Batfish 导出共享同一个 `GraphLock` 实例，保证 `FullSync` 发布、`IncrementalSync`、`Restore`、手工设备写图，以及快照加载、淘汰、删除和 TTL 清理互斥
 4. **Connector 不调用 Normalizer**: Connector 只输出 `Resource`，由 `SyncService` 串联管线
 5. **GraphDB 不知道 Schema**: GraphDB 只接收 `GraphModel` 与强类型查询参数；**除 `internal/graph/neo4j.go` 内部外，v5 业务代码严禁拼接原始 `MATCH (` Cypher 字符串**
 6. **Engine 层只读**: `ImpactEngine`/分析引擎只通过 `GraphDB` 强类型只读方法读取图，不写入
@@ -173,8 +173,13 @@ type GraphLock struct {
 | `FullSync` | 写锁 `Lock()` | 锁外采集，锁内校验基准、合并台账、组装并调用 ReplaceGraph 原子替换 |
 | 手工 CMDB 变更 | 写锁 `Lock()` | 锁内复核图和台账，写入失败时补偿恢复 |
 | `IncrementalSync` | 写锁 `Lock()` | Upsert/DeleteByURIs 期间禁止其他写入 |
-| 拓扑查询 / 爆炸半径 / MCP 只读查询 | 读锁 `RLock()` | 允许并发读，阻塞写 |
-| `Snapshot.Create` / Batfish 导出 | 读锁 `RLock()` | 导出期间允许并发读 |
+| 在线图拓扑查询 / 爆炸半径 / MCP 只读查询 | 读锁 `RLock()` | 允许并发读，阻塞写 |
+| 快照冷加载、LRU 淘汰、删除、修改描述和 TTL 清理 | 写锁 `Lock()` | 写锁内复核并加载，再淘汰最旧的快照库。多步读读完之前，所读快照库不会被清空 |
+| `Snapshot.Create` | 读锁 `RLock()` | 只覆盖读取 `default` 全图。归档和随后的 TTL 清理在锁外执行。`FullSync` 释放写锁后才调用 `CreateFromData` |
+| 快照拓扑分页、爆炸半径、Batfish 导出 | 读锁 `RLock()` | 经 `AcquireRead` 先加载、再持读锁复核，返回的一律是读锁。Batfish 读完图即释放，配置查询和 ZIP 生成在锁外 |
+| `Snapshot.Diff` | 读锁或写锁 | 容量不小于 2 时持读锁比较两端，否则持写锁补载并比较。两端都比较完才淘汰 |
+
+`GraphLock` 不可重入，持锁期间不得调用 `EnsureLoaded` 或 `AcquireRead`。`AcquireRead` 成功后必须执行返回的 `release()`，它只返回读锁：读锁复核连续未命中时，改为持写锁加载并钉住该快照，取得读锁后解钉，钉住期间不淘汰。冷加载、删除、修改描述和 TTL 清理在图写锁内访问归档存储，因此都限时 30s（`archiveTimeout`），时限从拿到图写锁之后起算。同时需要多把锁时，依次获取 `GraphLock`、`archiveMu` 和元数据锁。
 
 **规则**: 必须使用 `defer lock.Unlock()` / `defer lock.RUnlock()`，禁止在锁内执行不可控外部网络阻塞 I/O。
 
@@ -348,7 +353,7 @@ return fmt.Errorf("normalize resource %s/%s: %w", resource.Kind, resource.ID, er
 | URI 不可变 | 由 `identity.stableKeys` + `uriTemplate` 生成，禁止使用 hostname/IP 等可变属性 |
 | 新增实体/关系零代码 | 优先通过 `ontology/*.yaml` + `relations.yaml` 扩展 |
 | GraphDB 不读 Schema | 只接收 `GraphModel` 与强类型查询参数；v5 业务层禁写原始 `MATCH (` Cypher |
-| 写操作互斥 | `FullSync` / `IncrementalSync` / `Restore` / 手工设备写图共享 `GraphLock` 写锁互斥 |
+| 写操作互斥 | `FullSync` / `IncrementalSync` / `Restore` / 手工设备写图，以及快照加载、淘汰、删除和 TTL 清理，共享 `GraphLock` 写锁互斥 |
 | 统一响应与错误码 | REST API 统一走 `internal/api/response` + 6 位 `HHHMMX`（`MM=00`~`08`） |
 | 凭据强制脱敏 | AES-256-GCM 密文落盘、`json:"-"`、日志与响应零明文 |
 | WebSSH 与 AI SSH 隔离 | AI 专属连接池（`1+8` 队列 + 脏 Shell 销毁）与人工 WebSSH 独立直连 100% 物理隔离 |

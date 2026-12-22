@@ -26,9 +26,9 @@ type batfishGraphQuerier interface {
 	GetFullGraph(ctx context.Context, db string) (*assembler.GraphModel, error)
 }
 
-// batfishSnapshotLoader 供 BatfishExportHandler 加载快照用。
+// batfishSnapshotLoader 供 BatfishExportHandler 加载并锁定快照用。
 type batfishSnapshotLoader interface {
-	EnsureLoaded(ctx context.Context, name string) error
+	AcquireRead(ctx context.Context, name string) (release func(), err error)
 }
 
 // BatfishExportHandler 生成 Batfish 仿真 ZIP 包。
@@ -87,26 +87,9 @@ func (h *BatfishExportHandler) ExportBatfishZip(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 
-	// 确认快照已加载到逻辑 DB
-	dbName := snapshotName
-	if dbName != "default" && h.snapMgr != nil {
-		if err := h.snapMgr.EnsureLoaded(ctx, dbName); err != nil {
-			response.Fail(c, http.StatusInternalServerError, response.CodeInternalError,
-				fmt.Sprintf("load snapshot %q: %v", dbName, err))
-			return
-		}
-	}
-
-	if h.graphLck != nil {
-		h.graphLck.RLock()
-		defer h.graphLck.RUnlock()
-	}
-
-	// 1. 查询 Device 节点（hostname、serial_number）
-	devices, err := h.queryDevices(ctx, dbName)
+	devices, topo, err := h.readExportGraph(ctx, snapshotName)
 	if err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError,
-			"query devices: "+err.Error())
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
 	if len(devices) == 0 {
@@ -115,7 +98,7 @@ func (h *BatfishExportHandler) ExportBatfishZip(c *gin.Context) {
 		return
 	}
 
-	// 2. 获取各设备配置文本
+	// 读图完成后释放图锁，再获取配置、压缩和发送响应。
 	configMap, err := h.fetchConfigs(ctx, snapshotName, devices)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError,
@@ -123,15 +106,6 @@ func (h *BatfishExportHandler) ExportBatfishZip(c *gin.Context) {
 		return
 	}
 
-	// 3. 查询 Layer1 拓扑（Link 属性优先，ENDPOINT / CONNECTS_TO 关系兜底）
-	topo, err := h.queryLayer1Topology(ctx, dbName, devices)
-	if err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError,
-			"query layer1 topology: "+err.Error())
-		return
-	}
-
-	// 4. 构建 ZIP
 	buf, err := h.buildZip(snapshotName, devices, configMap, topo)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError,
@@ -146,6 +120,31 @@ func (h *BatfishExportHandler) ExportBatfishZip(c *gin.Context) {
 }
 
 // ─── 图查询辅助 ────────────────────────────────────────────────────────────────
+
+func (h *BatfishExportHandler) readExportGraph(ctx context.Context, name string) ([]deviceInfo, *layer1Topology, error) {
+	if name != snapshot.ReservedDBName && h.snapMgr != nil {
+		release, err := h.snapMgr.AcquireRead(ctx, name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load snapshot %q: %w", name, err)
+		}
+		defer release()
+	} else if h.graphLck != nil {
+		h.graphLck.RLock()
+		defer h.graphLck.RUnlock()
+	}
+	devices, err := h.queryDevices(ctx, name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query devices: %w", err)
+	}
+	if len(devices) == 0 {
+		return nil, nil, nil
+	}
+	topo, err := h.queryLayer1Topology(ctx, name, devices)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query layer1 topology: %w", err)
+	}
+	return devices, topo, nil
+}
 
 type deviceInfo struct {
 	SerialNumber string

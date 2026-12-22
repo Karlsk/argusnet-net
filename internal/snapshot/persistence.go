@@ -106,14 +106,20 @@ func storeFailure(operation string, err error) error {
 }
 
 // UpdateDescription 先提交主存储，成功后才更新可选副本及缓存。
+// 全程持图写锁与归档锁，等待归档锁和访问存储限时 archiveTimeout。
 func (sm *SnapshotManager) UpdateDescription(ctx context.Context, name, description string) error {
 	if err := validateSnapshotName(name); err != nil {
 		return err
 	}
 	sm.lock.Lock()
 	defer sm.lock.Unlock()
-	sm.archiveMu.Lock()
-	defer sm.archiveMu.Unlock()
+	return sm.withArchiveLocked(ctx, func(ctx context.Context) error {
+		return sm.updateDescription(ctx, name, description)
+	})
+}
+
+// updateDescription 要求已持图写锁与归档锁。
+func (sm *SnapshotManager) updateDescription(ctx context.Context, name, description string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

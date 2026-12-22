@@ -100,7 +100,7 @@ func TestBatfishExportHandler_ExportZip_PGMemoryGraph(t *testing.T) {
 	_, err = snapMgr.Create(ctx, "snap-bf", "batfish golden snapshot")
 	require.NoError(t, err)
 
-	// 模拟快照尚未加载到活跃逻辑 DB，验证 ExportBatfishZip 通过 EnsureLoaded 自动加载后导出
+	// 快照只写入归档、尚未加载到活跃逻辑 DB，验证 ExportBatfishZip 通过 AcquireRead 自动加载后导出
 	require.NoError(t, gdb.ClearDB(ctx, "snap-bf"))
 
 	h := NewBatfishExportHandler(gdb, snapMgr, cfgRepo, lock)
@@ -267,4 +267,97 @@ func TestBatfishExportHandler_ErrorCases(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/snapshot/default/batfish-export", nil))
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+}
+
+// batfishLockWait 只用于发现死锁或锁未释放之类的挂起，不参与正常时序。
+const batfishLockWait = 3 * time.Second
+
+// pausedConfigRepo 在 ListSnapshotConfigs 处暂停，用来检查导出流程取配置时是否还持着图锁。
+type pausedConfigRepo struct {
+	repository.DeviceConfigRepository
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (r pausedConfigRepo) ListSnapshotConfigs(ctx context.Context, snapshotName string) ([]repository.DeviceConfigHistory, error) {
+	close(r.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-r.proceed:
+		return r.DeviceConfigRepository.ListSnapshotConfigs(ctx, snapshotName)
+	}
+}
+
+// TestBatfishExportHandler_ReleasesGraphLockBeforeFetch 验证导出读完图就释放图锁：
+// 获取设备配置期间写者无需等待导出完成即可取到图写锁，导出结果仍然完整。
+func TestBatfishExportHandler_ReleasesGraphLockBeforeFetch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := t.Context()
+
+	gdb, err := graph.NewPGMemoryGraph(ctx, nil, 5)
+	require.NoError(t, err)
+	nodes := []assembler.Node{{
+		Labels: []string{"Resource", "Device"},
+		URI:    "device:SN001",
+		Props:  map[string]any{"hostname": "PE-A", "serial_number": "SN001"},
+	}}
+	cfg := "sysname PE-A\n"
+	configs := repository.NewMemDeviceConfigRepository()
+	require.NoError(t, configs.SaveConfig(ctx,
+		&repository.DeviceConfigBlob{
+			ConfigHash: sha256Hex(cfg), Content: cfg, ContentSize: len(cfg), LineCount: 1, CreatedAt: time.Now(),
+		},
+		&repository.DeviceConfigHistory{
+			DeviceURI: "device:SN001", DeviceName: "PE-A", SnapshotName: "snap-lock",
+			ConfigHash: sha256Hex(cfg), CollectedAt: time.Now(),
+		},
+	))
+	paused := pausedConfigRepo{configs, make(chan struct{}), make(chan struct{})}
+
+	// 快照只写入归档：导出须经 AcquireRead 冷加载，读完图再取配置。
+	lock := snapshot.NewGraphLock()
+	snapMgr := snapshot.NewSnapshotManager(gdb, lock, "", 2,
+		snapshot.WithSnapshotRepository(repository.NewMemSnapshotRepository()))
+	_, err = snapMgr.CreateFromData(ctx, "snap-lock", nodes, nil)
+	require.NoError(t, err)
+
+	h := NewBatfishExportHandler(gdb, snapMgr, paused, lock)
+	r := gin.New()
+	r.GET("/api/v1/snapshot/:name/batfish-export", h.ExportBatfishZip)
+
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/snapshot/snap-lock/batfish-export", nil))
+	}()
+	select {
+	case <-paused.entered:
+	case <-time.After(batfishLockWait):
+		t.Fatal("export did not reach the config fetch")
+	}
+
+	// 取配置期间图锁必须空闲：写者不必等导出完成。
+	wrote := make(chan struct{})
+	go func() {
+		lock.Lock()
+		close(wrote)
+		lock.Unlock()
+	}()
+	select {
+	case <-wrote:
+	case <-time.After(batfishLockWait):
+		t.Fatal("export still holds the graph lock while fetching configs")
+	}
+
+	close(paused.proceed)
+	select {
+	case <-done:
+	case <-time.After(batfishLockWait):
+		t.Fatal("export did not finish")
+	}
+	require.Equal(t, http.StatusOK, w.Code)
+	entries := readZipEntries(t, w.Body.Bytes())
+	assert.Equal(t, cfg, string(entries["configs/PE-A.cfg"]))
 }

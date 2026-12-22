@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -83,13 +84,15 @@ type SnapshotManager struct {
 	snapDir        string
 	maxActive      int
 	restoreTimeout time.Duration // 恢复时替换在线图的最长耗时，默认 defaultRestoreTimeout
+	archiveTimeout time.Duration // 持图写锁时等待归档锁与访问归档存储的时限，默认 defaultArchiveTimeout
 	lastAccess     map[string]time.Time
-	mu             sync.Mutex                    // 保护 lastAccess
+	mu             sync.Mutex                    // 保护 lastAccess 和 pinned
+	pinned         map[string]int                // 正在移交给读锁的快照库及申请次数，cleanup 暂不淘汰
 	metaCache      map[string]SnapshotMeta       // 新增: name → meta 缓存
 	cacheMu        sync.RWMutex                  // 新增: 缓存读写锁
 	cacheReady     bool                          // 新增: 缓存是否已预热
 	auditLog       *AuditLog                     // V1-18: 审计日志
-	retentionDays  int                           // V1-20: TTL 保留天数，0 = 不自动清理
+	retentionDays  atomic.Int64                  // V1-20: TTL 保留天数，0 = 不自动清理
 	repo           repository.SnapshotRepository // V2-06: 元数据持久化（nil 时走 metaCache）
 	activeSnapshot string                        // 当前恢复应用中的快照名称
 	activeMu       sync.RWMutex                  // 保护 activeSnapshot 读写
@@ -132,7 +135,9 @@ func NewSnapshotManager(g graph.GraphDB, lock *GraphLock, snapDir string, maxAct
 		snapDir:        snapDir,
 		maxActive:      maxActive,
 		restoreTimeout: defaultRestoreTimeout,
+		archiveTimeout: defaultArchiveTimeout,
 		lastAccess:     make(map[string]time.Time),
+		pinned:         make(map[string]int),
 		metaCache:      make(map[string]SnapshotMeta),
 		auditLog:       NewAuditLog(1000), // V1-18: 默认保留 1000 条审计记录
 	}
@@ -194,90 +199,8 @@ func (sm *SnapshotManager) AuditLog() *AuditLog {
 	return sm.auditLog
 }
 
-// SetRetentionDays 设置快照 TTL 保留天数。days <= 0 表示不自动清理。
-func (sm *SnapshotManager) SetRetentionDays(days int) {
-	sm.retentionDays = days
-}
-
-// CleanupExpired 按 TTL 策略清理超期快照（导出供外部调度器、配置热更或服务初始化调用）。
-func (sm *SnapshotManager) CleanupExpired(ctx context.Context) {
-	sm.cleanupExpired(ctx)
-}
-
-// cleanupExpired 按 TTL 策略清理超期快照。retentionDays <= 0 时不执行任何操作。
-func (sm *SnapshotManager) cleanupExpired(ctx context.Context) {
-	if sm.retentionDays <= 0 {
-		return
-	}
-	sm.archiveMu.Lock()
-	defer sm.archiveMu.Unlock()
-	cutoff := time.Now().AddDate(0, 0, -sm.retentionDays)
-
-	// 收集待清理的超期快照名称（去重）
-	expiredMap := make(map[string]bool)
-	registered := make(map[string]bool)
-
-	// 1. 从 Repository 或 metaCache 获取所有已登记快照
-	metas, err := sm.List(ctx)
-	if err == nil {
-		for _, meta := range metas {
-			registered[meta.Name] = true
-			if meta.Name != "default" && meta.Name != "" && meta.CreatedAt.Before(cutoff) {
-				expiredMap[meta.Name] = true
-			}
-		}
-	} else {
-		slog.Warn("cleanup expired: list snapshots failed", "error", err)
-		if sm.repo != nil {
-			return
-		}
-	}
-
-	// 2. 扫描磁盘快照目录，彻底覆盖未录入 Repository 或服务重启后内存缓存未预热的历史磁盘残留文件
-	if sm.snapDir != "" {
-		entries, err := os.ReadDir(sm.snapDir)
-		if err == nil {
-			for _, e := range entries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
-					continue
-				}
-				snapName := strings.TrimSuffix(e.Name(), ".yaml")
-				if snapName == "default" || snapName == "" || registered[snapName] {
-					continue
-				}
-				filePath := filepath.Join(sm.snapDir, e.Name())
-				meta, err := importMetaOnly(filePath)
-				if err == nil {
-					if meta.CreatedAt.Before(cutoff) {
-						expiredMap[snapName] = true
-					}
-				} else {
-					// 文件损坏或无标准头时，以文件修改时间兜底
-					if info, statErr := e.Info(); statErr == nil && info.ModTime().Before(cutoff) {
-						expiredMap[snapName] = true
-					}
-				}
-			}
-		}
-	}
-
-	for name := range expiredMap {
-		if err := sm.deleteArchive(ctx, name); err != nil {
-			slog.Warn("cleanup expired snapshot failed", "snapshot", name, "error", err)
-		} else {
-			slog.Info("cleaned up expired snapshot", "snapshot", name)
-			sm.auditLog.Record(AuditEntry{ //nolint:contextcheck // 审计记录无需 context
-				Action:   "auto_delete",
-				Snapshot: name,
-				Actor:    "system",
-				Detail:   "expired TTL cleanup",
-			})
-		}
-	}
-}
-
 // Create 从 default 导出数据，优先持久化到仓储，未配置仓储时写入 YAML。
-// 使用 RLock 允许并发读，阻塞写操作。
+// 仅在读取 default 全图时持读锁，归档和随后的 TTL 清理在锁外执行。
 // 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) Create(ctx context.Context, name string, description ...string) (meta SnapshotMeta, err error) {
 	if err := validateSnapshotName(name); err != nil {
@@ -290,9 +213,6 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string, description 
 		trace.WithAttributes(attribute.String("snapshot.name", name)),
 	)
 	defer span.End()
-
-	sm.lock.RLock()
-	defer sm.lock.RUnlock()
 
 	var desc string
 	if len(description) > 0 {
@@ -318,7 +238,7 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string, description 
 	}()
 
 	// 通过强类型 GetFullGraph 读取 default DB 全部节点与关系
-	model, queryErr := sm.graph.GetFullGraph(ctx, "default")
+	model, queryErr := sm.readDefault(ctx)
 	if queryErr != nil {
 		return SnapshotMeta{}, fmt.Errorf("get full graph: %w", queryErr)
 	}
@@ -337,7 +257,7 @@ func (sm *SnapshotManager) Create(ctx context.Context, name string, description 
 }
 
 // CreateFromData 从内存数据直接创建快照（不查询 GraphDB）。
-// 调用者（如 FullSync）必须已持有 GraphLock，本方法不加锁。
+// 调用者（如 FullSync）须先释放 GraphLock，归档后同步执行的 TTL 清理可能获取写锁。
 // 复用 persistSnapshot 逻辑（Gzip Blob + graph_hash + 可选 YAML + cache + repo + cleanupExpired），与 Create 一致。
 // 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
 func (sm *SnapshotManager) CreateFromData(ctx context.Context, name string, nodes []assembler.Node, rels []assembler.Relation, description ...string) (meta SnapshotMeta, err error) {
@@ -456,12 +376,16 @@ func (sm *SnapshotManager) warmCache(_ context.Context) ([]SnapshotMeta, error) 
 
 // Delete 删除快照：清理同名逻辑 DB、内存缓存、YAML 归档文件与 Repository 记录。
 //
+// 持图写锁与归档锁：正在多步读取该快照的请求读完之前，不会清空其逻辑库。
+// 等待归档锁和访问归档存储限时 archiveTimeout。
 // default 是在线图而非快照：只清理修复前遗留的同名归档记录与文件，绝不清空在线图。
 // 修复前写入的非法名称仍可用来清理归档记录，但不会用它们拼接任何文件路径。
 func (sm *SnapshotManager) Delete(ctx context.Context, name string) error {
-	sm.archiveMu.Lock()
-	defer sm.archiveMu.Unlock()
-	return sm.deleteArchive(ctx, name)
+	sm.lock.Lock()
+	defer sm.lock.Unlock()
+	return sm.withArchiveLocked(ctx, func(ctx context.Context) error {
+		return sm.deleteArchive(ctx, name)
+	})
 }
 
 func (sm *SnapshotManager) deleteArchive(ctx context.Context, name string) (err error) {
@@ -498,7 +422,7 @@ func (sm *SnapshotManager) deleteArchive(ctx context.Context, name string) (err 
 }
 
 // Restore 恢复快照到 default 逻辑 DB。
-// 获取写锁，确保恢复期间无其他写操作。
+// 获取写锁，确保恢复期间无其他写操作。快照未加载时在同一把写锁内加载，不经过 EnsureLoaded。
 // 在线图由驱动在单个事务内整体替换：失败或超时时 default 保持原样。
 // 替换阶段不跟随请求取消（客户端断开不影响已开始的恢复），只受 restoreTimeout 约束。
 // 名称非法时返回 ErrInvalidSnapshotName，且不产生任何副作用。
@@ -534,7 +458,7 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) (err error)
 		}
 	}()
 
-	if loadErr := sm.EnsureLoaded(ctx, name); loadErr != nil {
+	if loadErr := sm.ensureLocked(ctx, name); loadErr != nil {
 		return fmt.Errorf("ensure loaded: %w", loadErr)
 	}
 
@@ -560,6 +484,7 @@ func (sm *SnapshotManager) restoreContext(ctx context.Context) (context.Context,
 }
 
 // Diff 通过强类型 GraphDB.DiffDBs 对比两个快照，返回 b 相对于 a 的节点与关系属性级差异。
+// 比较期间两端都受图锁保护，见 diffGraphs。
 // 任一名称为 default 时表示在线图；其余名称非法时返回 ErrInvalidSnapshotName。
 func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *SnapshotDiff, err error) {
 	// default 表示在线图（前端"实时"选项），其余名称必须通过快照名校验
@@ -579,14 +504,7 @@ func (sm *SnapshotManager) Diff(ctx context.Context, a, b string) (diff *Snapsho
 		}
 	}()
 
-	if err = sm.EnsureLoaded(ctx, a); err != nil {
-		return nil, fmt.Errorf("ensure loaded a: %w", err)
-	}
-	if err = sm.EnsureLoaded(ctx, b); err != nil {
-		return nil, fmt.Errorf("ensure loaded b: %w", err)
-	}
-
-	gDiff, diffErr := sm.graph.DiffDBs(ctx, a, b)
+	gDiff, diffErr := sm.diffGraphs(ctx, a, b)
 	if diffErr != nil {
 		return nil, fmt.Errorf("diff dbs %q -> %q: %w", a, b, diffErr)
 	}

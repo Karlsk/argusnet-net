@@ -87,7 +87,8 @@ type TopologyTimelineResult struct {
 }
 
 // AnalysisService 分析服务编排层。
-// 封装图数据库查询操作，内部管理读锁（RLock），对外提供拓扑查询能力与爆炸半径分析。
+// 封装图数据库查询操作：读图期间持 GraphLock 读锁，快照经 SnapshotManager.AcquireRead 加载并复核；
+// 对外提供拓扑查询能力与爆炸半径分析。
 type AnalysisService struct {
 	graph        graph.GraphDB
 	lock         *snapshot.GraphLock
@@ -130,7 +131,7 @@ func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit
 }
 
 // QueryTopologyWithSnapshot 查询指定快照（或默认库）的网络拓扑数据。
-// 当 snapshotName 不为空且不为 "default" 时，若注入了 SnapshotManager 则先 EnsureLoaded，然后按指定快照 DB 查询。
+// 当 snapshotName 不为空且不为 "default" 时，若注入了 SnapshotManager 则先加载快照并在读锁内复核，再按指定快照 DB 查询。
 func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*TopologyResult, error) {
 	return s.QueryTopologyPaged(ctx, snapshotName, label, limit, 0)
 }
@@ -142,12 +143,6 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 	dbName := "default"
 	if snapshotName != "" {
 		dbName = snapshotName
-	}
-
-	if dbName != "default" && s.snapMgr != nil {
-		if err := s.snapMgr.EnsureLoaded(ctx, dbName); err != nil {
-			return nil, fmt.Errorf("ensure snapshot %q loaded: %w", dbName, err)
-		}
 	}
 
 	if label == "" {
@@ -164,10 +159,11 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 	}
 
 	results, err := func() ([]map[string]any, error) {
-		if s.lock != nil {
-			s.lock.RLock()
-			defer s.lock.RUnlock()
+		release, err := s.acquireGraphRead(ctx, dbName)
+		if err != nil {
+			return nil, err
 		}
+		defer release()
 
 		nodes, _, err := s.graph.ListNodes(ctx, dbName, label, offset, limit)
 		if err != nil {
@@ -355,16 +351,11 @@ func (s *AnalysisService) EvaluateBlastRadius(ctx context.Context, snapshotName,
 		dbName = snapshotName
 	}
 
-	if dbName != "default" && s.snapMgr != nil {
-		if err := s.snapMgr.EnsureLoaded(ctx, dbName); err != nil {
-			return nil, fmt.Errorf("ensure snapshot %q loaded: %w", dbName, err)
-		}
+	release, err := s.acquireGraphRead(ctx, dbName)
+	if err != nil {
+		return nil, err
 	}
-
-	if s.lock != nil {
-		s.lock.RLock()
-		defer s.lock.RUnlock()
-	}
+	defer release()
 
 	if s.impactEngine == nil {
 		return nil, fmt.Errorf("impact engine not initialized")
@@ -376,4 +367,19 @@ func (s *AnalysisService) EvaluateBlastRadius(ctx context.Context, snapshotName,
 	}
 	slog.Info("evaluate_blast_radius completed", "db", dbName, "node", nodeURI, "risk_level", res.BlastRadiusLevel, "risk_score", res.RiskScore)
 	return res, nil
+}
+
+func (s *AnalysisService) acquireGraphRead(ctx context.Context, name string) (func(), error) {
+	if name != snapshot.ReservedDBName && s.snapMgr != nil {
+		release, err := s.snapMgr.AcquireRead(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("ensure snapshot %q loaded: %w", name, err)
+		}
+		return release, nil
+	}
+	if s.lock == nil {
+		return func() {}, nil
+	}
+	s.lock.RLock()
+	return s.lock.RUnlock, nil
 }
