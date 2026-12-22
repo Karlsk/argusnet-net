@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -480,7 +481,7 @@ func TestE2E_EnsureIndexes(t *testing.T) {
 
 // TestE2E_FullDataFlow TC-E2E-01: 完整数据流串联测试。
 // FullSync → Query → Snapshot.Create → IncrementalSync(新设备) → Snapshot.Create →
-// Diff → Restore → 验证恢复到 snap-001 状态。
+// Restore → 验证恢复到 snap-001 状态。
 // 首次通过 SyncService + SnapshotManager 编排完整工作流。
 func TestE2E_FullDataFlow(t *testing.T) {
 	client := newE2EClient(t)
@@ -492,7 +493,7 @@ func TestE2E_FullDataFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	// 清理可能存在的的前次运行遗留的逻辑 DB，确保 Diff 从 YAML 导入干净数据
+	// 清理前次运行遗留的逻辑 DB，确保两个快照都从干净状态创建
 	_ = snapMgr.Delete(ctx, "snap-001")
 	_ = snapMgr.Delete(ctx, "snap-002")
 
@@ -564,32 +565,12 @@ func TestE2E_FullDataFlow(t *testing.T) {
 		t.Errorf("snap2.NodeCount = %d, want 22", snap2.NodeCount)
 	}
 
-	// === Step 6: LocalDiff("snap-001", "snap-002") ===
-	// 使用 LocalDiff（YAML 内存对比）而非 Cypher Diff，
-	// 因为 LocalDiff 更稳定且不需要 Neo4j。
-	diff, err := snapMgr.LocalDiff("snap-001", "snap-002")
-	if err != nil {
-		t.Fatalf("LocalDiff error = %v", err)
-	}
-	// snap-002 比 snap-001 多 1 个节点 (device:SN-E2E-NEW)
-	if len(diff.AddedNodes) != 1 {
-		t.Errorf("LocalDiff.AddedNodes = %d, want 1", len(diff.AddedNodes))
-		for i, n := range diff.AddedNodes {
-			t.Logf("  AddedNode[%d]: labels=%v uri=%s", i, n.Labels, n.URI)
-		}
-	} else if diff.AddedNodes[0].URI != "device:SN-E2E-NEW" {
-		t.Errorf("LocalDiff.AddedNodes[0].URI = %q, want %q", diff.AddedNodes[0].URI, "device:SN-E2E-NEW")
-	}
-	if len(diff.RemovedNodes) != 0 {
-		t.Errorf("LocalDiff.RemovedNodes = %d, want 0", len(diff.RemovedNodes))
-	}
-
-	// === Step 7: Restore("snap-001") ===
+	// === Step 6: Restore("snap-001") ===
 	if err := snapMgr.Restore(ctx, "snap-001"); err != nil {
 		t.Fatalf("Restore(snap-001) error = %v", err)
 	}
 
-	// === Step 8: 验证恢复到 snap-001 状态 ===
+	// === Step 7: 验证恢复到 snap-001 状态 ===
 	if got := countNodes(t, client, "default"); got != 21 {
 		t.Errorf("after Restore, countNodes = %d, want 21", got)
 	}
@@ -826,8 +807,10 @@ func TestE2E_FullSyncWithRealConnectors(t *testing.T) {
 	t.Logf("HAS_INTERFACE relations: %d", ifaceRels)
 }
 
-// TestE2E_DiffPropertyChange 验证属性级变更检测（LocalDiff + Cypher Diff 一致性）。
-// 创建快照 A → 修改节点属性 → 创建快照 B → 对比两种 Diff 方式的 ChangedNodes。
+// TestE2E_DiffPropertyChange 验证属性级变更检测。
+// 创建快照 A → 修改节点属性 → 创建快照 B → Diff 必须恰好报出被修改的节点、属性及其新旧值。
+// 直接写图的 hw_model 不是 Device 的属性（字段映射把它映射为 model），所以它是新增属性。
+// is_core 是布尔：创建快照 A 之前先写入 true，随后翻成 false，验证布尔翻转经 Neo4j 存取后仍被报出。
 func TestE2E_DiffPropertyChange(t *testing.T) {
 	client := newE2EClient(t)
 	lock := snapshot.NewGraphLock()
@@ -847,66 +830,62 @@ func TestE2E_DiffPropertyChange(t *testing.T) {
 		t.Fatalf("FullSync error = %v", err)
 	}
 
-	// === Step 2: Create snap-A ===
+	// === Step 2: Upsert 给 device:SN12345 写入布尔属性 is_core=true ===
+	if err := client.Upsert(ctx, "default", []assembler.Node{
+		{Labels: []string{"Device"}, URI: "device:SN12345", Props: map[string]any{"serial_number": "SN12345", "is_core": true}},
+	}, nil); err != nil {
+		t.Fatalf("Upsert(is_core) error = %v", err)
+	}
+
+	// === Step 3: Create snap-A ===
 	if _, err := snapMgr.Create(ctx, "snap-diff-a"); err != nil {
 		t.Fatalf("Create(snap-diff-a) error = %v", err)
 	}
 
-	// === Step 3: Upsert 修改 device:SN12345 的 hostname 属性 ===
+	// === Step 4: Upsert 修改 device:SN12345 的 hostname、vendor、status，并把 is_core 翻成 false ===
 	updatedNode := []assembler.Node{
 		{Labels: []string{"Device"}, URI: "device:SN12345", Props: map[string]any{
 			"serial_number": "SN12345", "hostname": "Modified-Router-Core-01",
-			"vendor": "H3C", "hw_model": "CR16000", "status": "Down",
+			"vendor": "H3C", "hw_model": "CR16000", "status": "Down", "is_core": false,
 		}},
 	}
 	if err := client.Upsert(ctx, "default", updatedNode, nil); err != nil {
 		t.Fatalf("Upsert error = %v", err)
 	}
 
-	// === Step 4: Create snap-B ===
+	// === Step 5: Create snap-B ===
 	if _, err := snapMgr.Create(ctx, "snap-diff-b"); err != nil {
 		t.Fatalf("Create(snap-diff-b) error = %v", err)
 	}
 
-	// === Step 5: LocalDiff → 验证 ChangedNodes 非空 ===
-	localDiff, err := snapMgr.LocalDiff("snap-diff-a", "snap-diff-b")
-	if err != nil {
-		t.Fatalf("LocalDiff error = %v", err)
-	}
-	if len(localDiff.ChangedNodes) == 0 {
-		t.Error("LocalDiff.ChangedNodes is empty, expected at least 1")
-	} else {
-		t.Logf("LocalDiff.ChangedNodes count = %d", len(localDiff.ChangedNodes))
-		for i, nc := range localDiff.ChangedNodes {
-			t.Logf("  [%d] URI=%s Label=%s modified=%d", i, nc.URI, nc.Label, len(nc.ModifiedFields))
-		}
-	}
-
-	// 收集 LocalDiff ChangedNodes URI 集合
-	localURIs := make(map[string]bool)
-	for _, nc := range localDiff.ChangedNodes {
-		localURIs[nc.URI] = true
-	}
-
-	// === Step 6: Cypher Diff → 验证 ChangedNodes 非空 ===
-	cypherDiff, err := snapMgr.Diff(ctx, "snap-diff-a", "snap-diff-b")
+	// === Step 6: Diff → 恰好报出 device:SN12345 的属性变更 ===
+	diff, err := snapMgr.Diff(ctx, "snap-diff-a", "snap-diff-b")
 	if err != nil {
 		t.Fatalf("Diff error = %v", err)
 	}
-	if len(cypherDiff.ChangedNodes) == 0 {
-		t.Error("Cypher Diff.ChangedNodes is empty, expected at least 1")
-	} else {
-		t.Logf("Cypher Diff.ChangedNodes count = %d", len(cypherDiff.ChangedNodes))
-		for i, nc := range cypherDiff.ChangedNodes {
-			t.Logf("  [%d] URI=%s Label=%s modified=%d", i, nc.URI, nc.Label, len(nc.ModifiedFields))
-		}
+	if len(diff.AddedNodes) != 0 || len(diff.RemovedNodes) != 0 ||
+		len(diff.AddedRels) != 0 || len(diff.RemovedRels) != 0 || len(diff.ChangedRels) != 0 {
+		t.Errorf("Diff added/removed nodes = %d/%d, added/removed/changed rels = %d/%d/%d, want all zero",
+			len(diff.AddedNodes), len(diff.RemovedNodes), len(diff.AddedRels), len(diff.RemovedRels), len(diff.ChangedRels))
 	}
-
-	// === Step 7: 对比两种 Diff 的 ChangedNodes URI 集合一致 ===
-	for _, nc := range cypherDiff.ChangedNodes {
-		if !localURIs[nc.URI] {
-			t.Errorf("URI %q in Cypher Diff but not in LocalDiff ChangedNodes", nc.URI)
-		}
+	if len(diff.ChangedNodes) != 1 || diff.ChangedNodes[0].URI != "device:SN12345" {
+		t.Fatalf("Diff.ChangedNodes = %+v, want exactly device:SN12345", diff.ChangedNodes)
+	}
+	changed := diff.ChangedNodes[0]
+	wantModified := map[string]snapshot.FieldChange{
+		"hostname": {OldValue: "Router_Core_01", NewValue: "Modified-Router-Core-01"},
+		"vendor":   {OldValue: "Huawei", NewValue: "H3C"},
+		"status":   {OldValue: "Up", NewValue: "Down"},
+		"is_core":  {OldValue: true, NewValue: false},
+	}
+	if !reflect.DeepEqual(changed.ModifiedFields, wantModified) {
+		t.Errorf("device:SN12345 ModifiedFields = %+v, want %+v", changed.ModifiedFields, wantModified)
+	}
+	if !reflect.DeepEqual(changed.AddedFields, map[string]any{"hw_model": "CR16000"}) {
+		t.Errorf("device:SN12345 AddedFields = %+v, want hw_model", changed.AddedFields)
+	}
+	if len(changed.RemovedFields) != 0 {
+		t.Errorf("device:SN12345 RemovedFields = %+v, want empty", changed.RemovedFields)
 	}
 
 	// === 清理 ===

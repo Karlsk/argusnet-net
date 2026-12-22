@@ -382,11 +382,6 @@ func TestSnapshotManager_RejectsInvalidNames(t *testing.T) {
 				_, err := mgr.CreateFromData(ctx, snap, nodes, nil)
 				return err
 			}},
-		{"local_diff/escape_dir", "../outside",
-			func(_ context.Context, mgr *SnapshotManager, snap string) error {
-				_, err := mgr.LocalDiff(snap, "snap-a")
-				return err
-			}},
 		{"restore/escape_dir", "../outside",
 			func(ctx context.Context, mgr *SnapshotManager, snap string) error { return mgr.Restore(ctx, snap) }},
 		{"restore/reserved", "default",

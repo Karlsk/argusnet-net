@@ -248,7 +248,7 @@ func valuesEqual(a, b any) bool {
 
 // PropValuesEqual 按与 DiffDBs 相同的口径比较两个属性值：nil、字符串、布尔严格按类型比较，
 // 整数比较精确值，其余数值按 float64，切片与 map 递归比较。
-// 需要对属性值判等的调用方（如快照归档的本地差异 LocalDiff）应复用它，避免与图驱动的口径漂移。
+// 包外需要对属性值判等时应复用它，避免与图驱动的口径漂移。
 func PropValuesEqual(a, b any) bool {
 	return valuesEqual(a, b)
 }

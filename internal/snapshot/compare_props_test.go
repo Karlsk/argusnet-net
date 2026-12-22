@@ -1,11 +1,10 @@
 // Package snapshot 实现快照管理。
-// compare_props_test.go 验证快照本地对比（LocalDiff）的属性值判等口径，以及它与图驱动 DiffDBs 的一致性。
+// compare_props_test.go 验证快照差异（Diff）对属性值变化的精确报告、图驱动差异到 SnapshotDiff 的字段映射，
+// 并提供基于内存图驱动的断言辅助。
 package snapshot
 
 import (
 	"context"
-	"fmt"
-	"math"
 	"reflect"
 	"testing"
 
@@ -16,119 +15,10 @@ import (
 // bigInt 是 2^53+1，即 float64 无法精确表示的最小正整数。
 const bigInt = int64(1<<53 + 1)
 
-// propValueCase 是一对属性值及其判等预期：wantEqual 为 true 时不能被报成 modified。
-type propValueCase struct {
-	name      string
-	a, b      any
-	wantEqual bool
-}
-
-// propValueCases 覆盖属性值判等的全部口径，compareProps 与图驱动 DiffDBs 必须给出相同结论。
-func propValueCases() []propValueCase {
-	return []propValueCase{
-		// 数值归一化：同一个数的不同写法视为相等
-		{name: "int vs float64", a: int(42), b: float64(42), wantEqual: true},
-		{name: "int64 vs float64", a: int64(42), b: float64(42), wantEqual: true},
-		{name: "int vs int64", a: int(42), b: int64(42), wantEqual: true},
-		{name: "same large int64", a: bigInt, b: bigInt, wantEqual: true},
-		{name: "int64 vs uint64 same value", a: bigInt, b: uint64(bigInt), wantEqual: true},
-		{name: "nil vs nil", a: nil, b: nil, wantEqual: true},
-		{name: "same string", a: "up", b: "up", wantEqual: true},
-		{name: "same bool", a: true, b: true, wantEqual: true},
-		// 整数按精确值：float64 无法区分的相邻整数必须判为不同
-		{name: "int64 neighbors above 2^53", a: int64(1 << 53), b: bigInt, wantEqual: false},
-		{name: "uint64 vs int64 neighbors above 2^53", a: uint64(1 << 53), b: bigInt, wantEqual: false},
-		{name: "int64 -1 vs uint64 max", a: int64(-1), b: uint64(math.MaxUint64), wantEqual: false},
-		{name: "int vs float64 different value", a: int(42), b: float64(43), wantEqual: false},
-		// 类型不同即不同：数值与其文本形式不能判为相等
-		{name: "int vs numeric string", a: 5, b: "5", wantEqual: false},
-		{name: "numeric string vs int", a: "5", b: 5, wantEqual: false},
-		{name: "float64 vs numeric string", a: 1.5, b: "1.5", wantEqual: false},
-		{name: "int32 vs numeric string", a: int32(5), b: "5", wantEqual: false},
-		{name: "bool vs bool string", a: true, b: "true", wantEqual: false},
-		{name: "nil vs empty string", a: nil, b: "", wantEqual: false},
-		{name: "different strings", a: "up", b: "down", wantEqual: false},
-		// 嵌套容器递归使用同一口径
-		{name: "nested map int vs float64", a: map[string]any{"a": 1, "b": 2}, b: map[string]any{"b": 2.0, "a": 1.0}, wantEqual: true},
-		{name: "typed vs untyped slice", a: []string{"a", "b"}, b: []any{"a", "b"}, wantEqual: true},
-		{name: "nested map number vs string", a: map[string]any{"id": 5}, b: map[string]any{"id": "5"}, wantEqual: false},
-		{name: "nested slice swapped element types", a: []any{1, "2"}, b: []any{"1", 2}, wantEqual: false},
-		{name: "nested large integers", a: map[string]any{"ts": int64(1 << 53)}, b: map[string]any{"ts": bigInt}, wantEqual: false},
-		{name: "slice length differs", a: []any{1}, b: []any{1, 2}, wantEqual: false},
-	}
-}
-
-// TestCompareProps_ValueSemantics 快照本地对比的判等口径：同一个数的整数与小数写法视为相等；
-// 2^53 以上仅末位不同的整数、数值与其文本形式、仅文本相同的嵌套容器必须判为不同，且新旧值保持原值。
-func TestCompareProps_ValueSemantics(t *testing.T) {
-	for _, tc := range propValueCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			added, removed, modified := compareProps(map[string]any{"v": tc.a}, map[string]any{"v": tc.b})
-			if len(added) != 0 || len(removed) != 0 {
-				t.Fatalf("added = %v, removed = %v, want both empty", added, removed)
-			}
-			fc, changed := modified["v"]
-			if changed == tc.wantEqual {
-				t.Fatalf("modified[v] present = %v, want %v (a = %#v, b = %#v)", changed, !tc.wantEqual, tc.a, tc.b)
-			}
-			if changed && (!reflect.DeepEqual(fc.OldValue, tc.a) || !reflect.DeepEqual(fc.NewValue, tc.b)) {
-				t.Errorf("FieldChange = %#v, want {%#v, %#v}", fc, tc.a, tc.b)
-			}
-		})
-	}
-}
-
-// TestCompareProps_MatchesDriverDiffDBs 同一对属性值交给 compareProps 与图驱动 DiffDBs 必须得出相同结论，
-// 否则 LocalDiff 与 Diff 会对相同数据给出不同的结果（TC-D08）。
-func TestCompareProps_MatchesDriverDiffDBs(t *testing.T) {
-	ctx := t.Context()
-	cases := propValueCases()
-	g := newInMemoryGraph(t, ctx, 2*len(cases))
-
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dbA, dbB := fmt.Sprintf("snap-a-%d", i), fmt.Sprintf("snap-b-%d", i)
-			for db, value := range map[string]any{dbA: tc.a, dbB: tc.b} {
-				nodes := []assembler.Node{{
-					Labels: []string{"Resource", "Device"},
-					URI:    "device:001",
-					Props:  map[string]any{"v": value},
-				}}
-				if err := g.BulkCreate(ctx, db, nodes, nil); err != nil {
-					t.Fatalf("BulkCreate(%q) error = %v", db, err)
-				}
-			}
-
-			_, _, local := compareProps(map[string]any{"v": tc.a}, map[string]any{"v": tc.b})
-			_, localChanged := local["v"]
-
-			gd, err := g.DiffDBs(ctx, dbA, dbB)
-			if err != nil {
-				t.Fatalf("DiffDBs() error = %v", err)
-			}
-			if len(gd.AddedNodes) != 0 || len(gd.RemovedNodes) != 0 || len(gd.ChangedNodes) > 1 {
-				t.Fatalf("DiffDBs() = %+v, want at most one changed node and no added/removed", gd)
-			}
-			var driverChanged bool
-			if len(gd.ChangedNodes) == 1 {
-				cn := gd.ChangedNodes[0]
-				if cn.URI != "device:001" || len(cn.AddedFields) != 0 || len(cn.RemovedFields) != 0 {
-					t.Fatalf("DiffDBs() changed node = %+v, want only modified fields on device:001", cn)
-				}
-				_, driverChanged = cn.ModifiedFields["v"]
-			}
-
-			if localChanged != driverChanged {
-				t.Fatalf("compareProps changed = %v, DiffDBs changed = %v (a = %#v, b = %#v)",
-					localChanged, driverChanged, tc.a, tc.b)
-			}
-		})
-	}
-}
-
-// TestDiff_LocalAndDriverAgreeOnExactValueChanges 同一对 YAML 归档分别走 LocalDiff 与 Diff（图驱动 DiffDBs），
-// 2^53 以上仅末位不同的整数、数值与其文本形式、嵌套容器里的同类变化必须被两边同时报出，且新旧值保持精确。
-func TestDiff_LocalAndDriverAgreeOnExactValueChanges(t *testing.T) {
+// TestDiff_ReportsExactValueChanges 两份 YAML 归档经 Diff（图驱动 DiffDBs）对比，
+// 同类型值的翻转（布尔、字符串、小数、2^53 以上仅末位不同的整数）、数值与其文本形式、
+// 嵌套容器里的同类变化必须被报出，且新旧值保持精确、变更节点带有标签。
+func TestDiff_ReportsExactValueChanges(t *testing.T) {
 	snapDir := t.TempDir()
 	writeTestSnapshot(t, snapDir, "snap-a",
 		[]yamlNodeItem{
@@ -136,6 +26,11 @@ func TestDiff_LocalAndDriverAgreeOnExactValueChanges(t *testing.T) {
 			{Labels: []string{"Resource", "Device"}, URI: "device:uint64", Props: map[string]any{"sn": uint64(1 << 63)}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:numstr", Props: map[string]any{"mtu": 1500}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:boolstr", Props: map[string]any{"admin": true}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:basic", Props: map[string]any{
+				"admin_up": true,
+				"hostname": "r1",
+				"load":     12.5,
+			}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:nested", Props: map[string]any{
 				"meta": map[string]any{"id": 5, "tags": []any{1, "two"}},
 			}},
@@ -154,6 +49,11 @@ func TestDiff_LocalAndDriverAgreeOnExactValueChanges(t *testing.T) {
 			{Labels: []string{"Resource", "Device"}, URI: "device:uint64", Props: map[string]any{"sn": uint64(1<<63) + 1}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:numstr", Props: map[string]any{"mtu": "1500"}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:boolstr", Props: map[string]any{"admin": "true"}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:basic", Props: map[string]any{
+				"admin_up": false,
+				"hostname": "r2",
+				"load":     13.5,
+			}},
 			{Labels: []string{"Resource", "Device"}, URI: "device:nested", Props: map[string]any{
 				"meta": map[string]any{"id": "5", "tags": []any{"one", 2}},
 			}},
@@ -169,47 +69,193 @@ func TestDiff_LocalAndDriverAgreeOnExactValueChanges(t *testing.T) {
 
 	ctx := t.Context()
 	g := newInMemoryGraph(t, ctx, 2)
-	local, err := NewSnapshotManager(&mockGraphDB{}, NewGraphLock(), snapDir, 5).LocalDiff("snap-a", "snap-b")
-	if err != nil {
-		t.Fatalf("LocalDiff() error = %v", err)
-	}
-	fromDriver, err := NewSnapshotManager(g, NewGraphLock(), snapDir, 5).Diff(ctx, "snap-a", "snap-b")
+	diff, err := NewSnapshotManager(g, NewGraphLock(), snapDir, 5).Diff(ctx, "snap-a", "snap-b")
 	if err != nil {
 		t.Fatalf("Diff() error = %v", err)
 	}
 
-	for name, diff := range map[string]*SnapshotDiff{"LocalDiff": local, "Diff": fromDriver} {
-		t.Run(name, func(t *testing.T) {
-			assertChangedNodes(t, diff, map[string][]string{
-				"device:bigint":  {"sn"},
-				"device:uint64":  {"sn"},
-				"device:numstr":  {"mtu"},
-				"device:boolstr": {"admin"},
-				"device:nested":  {"meta"},
-			})
-			assertNodeFieldChange(t, diff, "device:bigint", "sn", int(1<<53), int(1<<53)+1)
-			assertNodeFieldChange(t, diff, "device:uint64", "sn", uint64(1<<63), uint64(1<<63)+1)
-			assertNodeFieldChange(t, diff, "device:numstr", "mtu", 1500, "1500")
-			assertNodeFieldChange(t, diff, "device:boolstr", "admin", true, "true")
+	assertChangedNodes(t, diff, map[string][]string{
+		"device:bigint":  {"sn"},
+		"device:uint64":  {"sn"},
+		"device:numstr":  {"mtu"},
+		"device:boolstr": {"admin"},
+		"device:basic":   {"admin_up", "hostname", "load"},
+		"device:nested":  {"meta"},
+	})
+	assertNodeFieldChange(t, diff, "device:bigint", "sn", int(1<<53), int(1<<53)+1)
+	assertNodeFieldChange(t, diff, "device:uint64", "sn", uint64(1<<63), uint64(1<<63)+1)
+	assertNodeFieldChange(t, diff, "device:numstr", "mtu", 1500, "1500")
+	assertNodeFieldChange(t, diff, "device:boolstr", "admin", true, "true")
+	assertNodeFieldChange(t, diff, "device:basic", "admin_up", true, false)
+	assertNodeFieldChange(t, diff, "device:basic", "hostname", "r1", "r2")
+	assertNodeFieldChange(t, diff, "device:basic", "load", 12.5, 13.5)
+	for _, nc := range diff.ChangedNodes {
+		if nc.Label != "Device" {
+			t.Errorf("%s: Label = %q, want %q", nc.URI, nc.Label, "Device")
+		}
+	}
 
-			if len(diff.AddedNodes) != 0 || len(diff.RemovedNodes) != 0 || len(diff.AddedRels) != 0 || len(diff.RemovedRels) != 0 {
-				t.Errorf("added/removed = %d/%d nodes, %d/%d rels, want all zero", len(diff.AddedNodes), len(diff.RemovedNodes), len(diff.AddedRels), len(diff.RemovedRels))
+	if len(diff.AddedNodes) != 0 || len(diff.RemovedNodes) != 0 || len(diff.AddedRels) != 0 || len(diff.RemovedRels) != 0 {
+		t.Errorf("added/removed = %d/%d nodes, %d/%d rels, want all zero", len(diff.AddedNodes), len(diff.RemovedNodes), len(diff.AddedRels), len(diff.RemovedRels))
+	}
+	if len(diff.ChangedRels) != 1 {
+		t.Fatalf("ChangedRels = %+v, want exactly one CONNECTS device:unchanged -> device:bigint", diff.ChangedRels)
+	}
+	rc := diff.ChangedRels[0]
+	if rc.Type != "CONNECTS" || rc.From != "device:unchanged" || rc.To != "device:bigint" {
+		t.Errorf("ChangedRels[0] = %+v, want CONNECTS device:unchanged -> device:bigint", rc)
+	}
+	fc, ok := rc.ModifiedFields["sn"]
+	if !ok {
+		t.Fatalf("ChangedRels[0].ModifiedFields = %v, want key %q", rc.ModifiedFields, "sn")
+	}
+	if fc.OldValue != int(1<<53) || fc.NewValue != int(1<<53)+1 {
+		t.Errorf("ChangedRels[0] sn change = {%v, %v}, want {%d, %d}", fc.OldValue, fc.NewValue, int(1<<53), int(1<<53)+1)
+	}
+}
+
+// TestDiff_ReportsAddedAndRemovedFields a 有而 b 没有的属性必须报为 RemovedFields，b 有而 a 没有的报为 AddedFields，
+// 值保持原值；同一批里未变的节点不能出现在变更列表里，关系上的增删也要一并报出。
+func TestDiff_ReportsAddedAndRemovedFields(t *testing.T) {
+	snapDir := t.TempDir()
+	writeTestSnapshot(t, snapDir, "snap-a",
+		[]yamlNodeItem{
+			{Labels: []string{"Resource", "Device"}, URI: "device:dropped", Props: map[string]any{"serial": "SN-1", "mtu": 1500}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:added", Props: map[string]any{"mtu": 1500}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:same", Props: map[string]any{"mtu": 1500}},
+		},
+		[]yamlRelItem{
+			{Type: "CONNECTS", From: "device:same", To: "device:dropped", Props: map[string]any{"bandwidth": 1000, "note": "old"}},
+		},
+	)
+	writeTestSnapshot(t, snapDir, "snap-b",
+		[]yamlNodeItem{
+			{Labels: []string{"Resource", "Device"}, URI: "device:dropped", Props: map[string]any{"mtu": 1500}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:added", Props: map[string]any{"mtu": 1500, "serial": "SN-2"}},
+			{Labels: []string{"Resource", "Device"}, URI: "device:same", Props: map[string]any{"mtu": 1500}},
+		},
+		[]yamlRelItem{
+			{Type: "CONNECTS", From: "device:same", To: "device:dropped", Props: map[string]any{"bandwidth": 1000, "desc": "new"}},
+		},
+	)
+
+	ctx := t.Context()
+	g := newInMemoryGraph(t, ctx, 2)
+	diff, err := NewSnapshotManager(g, NewGraphLock(), snapDir, 5).Diff(ctx, "snap-a", "snap-b")
+	if err != nil {
+		t.Fatalf("Diff() error = %v", err)
+	}
+	if len(diff.AddedNodes) != 0 || len(diff.RemovedNodes) != 0 || len(diff.AddedRels) != 0 || len(diff.RemovedRels) != 0 {
+		t.Fatalf("added/removed = %d/%d nodes, %d/%d rels, want all zero",
+			len(diff.AddedNodes), len(diff.RemovedNodes), len(diff.AddedRels), len(diff.RemovedRels))
+	}
+
+	// ChangedNodes 按 URI 排序：device:added 在前，device:dropped 在后
+	wantNodes := []struct {
+		uri            string
+		added, removed map[string]any
+	}{
+		{uri: "device:added", added: map[string]any{"serial": "SN-2"}},
+		{uri: "device:dropped", removed: map[string]any{"serial": "SN-1"}},
+	}
+	if len(diff.ChangedNodes) != len(wantNodes) {
+		t.Fatalf("ChangedNodes = %+v, want exactly device:added and device:dropped", diff.ChangedNodes)
+	}
+	for i, want := range wantNodes {
+		nc := diff.ChangedNodes[i]
+		if nc.URI != want.uri {
+			t.Errorf("ChangedNodes[%d].URI = %q, want %q", i, nc.URI, want.uri)
+			continue
+		}
+		if nc.Label != "Device" {
+			t.Errorf("%s: Label = %q, want %q", nc.URI, nc.Label, "Device")
+		}
+		if len(nc.AddedFields) != len(want.added) || len(nc.RemovedFields) != len(want.removed) || len(nc.ModifiedFields) != 0 {
+			t.Errorf("%s: added = %+v, removed = %+v, modified = %+v; want added %+v, removed %+v, nothing modified",
+				nc.URI, nc.AddedFields, nc.RemovedFields, nc.ModifiedFields, want.added, want.removed)
+			continue
+		}
+		for k, v := range want.added {
+			if !reflect.DeepEqual(nc.AddedFields[k], v) {
+				t.Errorf("%s: AddedFields[%q] = %#v, want %#v", nc.URI, k, nc.AddedFields[k], v)
 			}
-			if len(diff.ChangedRels) != 1 {
-				t.Fatalf("ChangedRels = %+v, want exactly one CONNECTS device:unchanged -> device:bigint", diff.ChangedRels)
+		}
+		for k, v := range want.removed {
+			if !reflect.DeepEqual(nc.RemovedFields[k], v) {
+				t.Errorf("%s: RemovedFields[%q] = %#v, want %#v", nc.URI, k, nc.RemovedFields[k], v)
 			}
-			rc := diff.ChangedRels[0]
-			if rc.Type != "CONNECTS" || rc.From != "device:unchanged" || rc.To != "device:bigint" {
-				t.Errorf("ChangedRels[0] = %+v, want CONNECTS device:unchanged -> device:bigint", rc)
-			}
-			fc, ok := rc.ModifiedFields["sn"]
-			if !ok {
-				t.Fatalf("ChangedRels[0].ModifiedFields = %v, want key %q", rc.ModifiedFields, "sn")
-			}
-			if fc.OldValue != int(1<<53) || fc.NewValue != int(1<<53)+1 {
-				t.Errorf("ChangedRels[0] sn change = {%v, %v}, want {%d, %d}", fc.OldValue, fc.NewValue, int(1<<53), int(1<<53)+1)
-			}
-		})
+		}
+	}
+
+	if len(diff.ChangedRels) != 1 {
+		t.Fatalf("ChangedRels = %+v, want exactly one CONNECTS device:same -> device:dropped", diff.ChangedRels)
+	}
+	rc := diff.ChangedRels[0]
+	if rc.Type != "CONNECTS" || rc.From != "device:same" || rc.To != "device:dropped" {
+		t.Errorf("ChangedRels[0] = %+v, want CONNECTS device:same -> device:dropped", rc)
+	}
+	if len(rc.AddedFields) != 1 || !reflect.DeepEqual(rc.AddedFields["desc"], "new") {
+		t.Errorf("ChangedRels[0] AddedFields = %+v, want {desc: new}", rc.AddedFields)
+	}
+	if len(rc.RemovedFields) != 1 || !reflect.DeepEqual(rc.RemovedFields["note"], "old") {
+		t.Errorf("ChangedRels[0] RemovedFields = %+v, want {note: old}", rc.RemovedFields)
+	}
+	if len(rc.ModifiedFields) != 0 {
+		t.Errorf("ChangedRels[0] ModifiedFields = %+v, want empty", rc.ModifiedFields)
+	}
+}
+
+// TestMapGraphDiff_MapsEveryField 验证图驱动的差异映射到对外的 SnapshotDiff 时不丢字段：
+// 节点和关系的新增、删除、属性变更，以及每条属性变更里的新增、删除、修改，都必须原样出现。
+// 任何一项在映射时丢失，接口就会静默地少报一类差异。
+func TestMapGraphDiff_MapsEveryField(t *testing.T) {
+	gd := &graph.GraphDiff{
+		AddedNodes:   []assembler.Node{{Labels: []string{"Device"}, URI: "device:new"}},
+		RemovedNodes: []assembler.Node{{Labels: []string{"Device"}, URI: "device:gone"}},
+		AddedRels:    []assembler.Relation{{Type: "CONNECTS", From: "device:001", To: "device:new"}},
+		RemovedRels:  []assembler.Relation{{Type: "CONNECTS", From: "device:001", To: "device:gone"}},
+		ChangedNodes: []graph.NodeDiff{{
+			URI:            "device:001",
+			Label:          "Device",
+			AddedFields:    map[string]any{"mtu": 1500},
+			RemovedFields:  map[string]any{"serial": "SN-OLD"},
+			ModifiedFields: map[string]graph.FieldDiff{"status": {Old: "up", New: "down"}},
+		}},
+		ChangedRels: []graph.RelDiff{{
+			Type:           "CONNECTS",
+			From:           "device:001",
+			To:             "device:002",
+			AddedFields:    map[string]any{"mtu": 1500},
+			RemovedFields:  map[string]any{"old": true},
+			ModifiedFields: map[string]graph.FieldDiff{"bandwidth": {Old: 100, New: 200}},
+		}},
+	}
+	want := &SnapshotDiff{
+		AddedNodes:   gd.AddedNodes,
+		RemovedNodes: gd.RemovedNodes,
+		AddedRels:    gd.AddedRels,
+		RemovedRels:  gd.RemovedRels,
+		ChangedNodes: []NodeChange{{
+			URI:            "device:001",
+			Label:          "Device",
+			AddedFields:    map[string]any{"mtu": 1500},
+			RemovedFields:  map[string]any{"serial": "SN-OLD"},
+			ModifiedFields: map[string]FieldChange{"status": {OldValue: "up", NewValue: "down"}},
+		}},
+		ChangedRels: []RelChange{{
+			Type:           "CONNECTS",
+			From:           "device:001",
+			To:             "device:002",
+			AddedFields:    map[string]any{"mtu": 1500},
+			RemovedFields:  map[string]any{"old": true},
+			ModifiedFields: map[string]FieldChange{"bandwidth": {OldValue: 100, NewValue: 200}},
+		}},
+	}
+	if got := mapGraphDiff(gd); !reflect.DeepEqual(got, want) {
+		t.Errorf("mapGraphDiff() = %+v\nwant %+v", got, want)
+	}
+	if got := mapGraphDiff(nil); !reflect.DeepEqual(got, &SnapshotDiff{}) {
+		t.Errorf("mapGraphDiff(nil) = %+v, want an empty diff", got)
 	}
 }
 
