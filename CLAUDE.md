@@ -113,6 +113,7 @@ network-digital-twin/
 - 包名 = 目录名，使用小写单词，不用下划线（如 `normalizer`、`bastion` 而非 `norm_engine`）
 - 每个包只暴露必要的接口和类型，实现细节不导出（小写开头）
 - 单文件建议 ≤ 400 行、硬上限 800 行，超出应按职责拆分
+- `internal/snapshot/` 按职责分文件（生产源文件均不超过 400 行）：`manager.go`（管理器本体、构造函数与当前生效快照）、`lifecycle.go`（创建、列表与缓存预热、删除）、`restore.go`（恢复）、`diff.go`（对比及结果类型）、`load.go`（冷加载、持锁读取、钉住与淘汰）、`persistence.go`（归档提交、描述更新、移除与读取）、`retention.go`（TTL 清理）、`archive_lock.go`（归档锁）、`archive_blob.go`（Gzip Blob 编解码）、`graphlock.go`（图锁）、`name.go`（快照名校验）、`audit.go`（审计日志）、`exporter.go` / `importer.go`（YAML 归档导出与导入）
 
 ### 各层职责边界
 
