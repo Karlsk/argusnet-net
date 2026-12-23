@@ -1,0 +1,53 @@
+# Batfish export golden sample. After an intended export change, regenerate with
+# "go test ./internal/api/handlers -run TestBatfishExportHandler_Golden -update-golden" and review the diff.
+name: named_snapshot_configs
+entries:
+  - name: node.json
+    content: |
+      {
+        "schema_version": 2,
+        "scope": "network",
+        "mode": "replace",
+        "devices": [
+          {
+            "hostname": "R1",
+            "config_path": "configs/R1.cfg",
+            "sha256": "8ee10d59708a896ae2d48079998eeec41bad3c3d23083bf2fb221540d59983a1",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "R2",
+            "config_path": "configs/R2.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          }
+        ]
+      }
+  - name: batfish/layer1_topology.json
+    content: |
+      {
+        "edges": [
+          {
+            "node1": {
+              "hostname": "R1",
+              "interfaceName": "GE0/0/1"
+            },
+            "node2": {
+              "hostname": "R2",
+              "interfaceName": "GE0/0/2"
+            }
+          }
+        ]
+      }
+  - name: configs/R1.cfg
+    content: |
+      sysname R1
+      #
+      interface GE0/0/1
+       ip address 192.168.0.1 24
+      #
+      return
+  - name: configs/R2.cfg
+    content: ""

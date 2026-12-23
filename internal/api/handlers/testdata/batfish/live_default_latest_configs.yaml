@@ -1,0 +1,59 @@
+# Batfish export golden sample. After an intended export change, regenerate with
+# "go test ./internal/api/handlers -run TestBatfishExportHandler_Golden -update-golden" and review the diff.
+name: live_default_latest_configs
+entries:
+  - name: node.json
+    content: |
+      {
+        "schema_version": 2,
+        "scope": "network",
+        "mode": "replace",
+        "devices": [
+          {
+            "hostname": "R1",
+            "config_path": "configs/R1.cfg",
+            "sha256": "6e6e780814572efd60bf5e682e9d1404695953653a8cd56ae3c3a1d4424bd0bb",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "R2",
+            "config_path": "configs/R2.cfg",
+            "sha256": "95e03d460cdacbed930f564f17bfe6470562cc24d683d75353a03ccaf626b8d7",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          }
+        ]
+      }
+  - name: batfish/layer1_topology.json
+    content: |
+      {
+        "edges": [
+          {
+            "node1": {
+              "hostname": "R1",
+              "interfaceName": "GE0/0/1"
+            },
+            "node2": {
+              "hostname": "R2",
+              "interfaceName": "GE0/0/2"
+            }
+          }
+        ]
+      }
+  - name: configs/R1.cfg
+    content: |
+      sysname R1
+      #
+      interface GE0/0/1
+       ip address 192.168.0.11 24
+      #
+      return
+  - name: configs/R2.cfg
+    content: |
+      sysname R2
+      #
+      interface GE0/0/2
+       ip address 192.168.0.2 24
+      #
+      return

@@ -1,0 +1,76 @@
+# Batfish export golden sample. After an intended export change, regenerate with
+# "go test ./internal/api/handlers -run TestBatfishExportHandler_Golden -update-golden" and review the diff.
+name: tier2_endpoint_relations
+entries:
+  - name: node.json
+    content: |
+      {
+        "schema_version": 2,
+        "scope": "network",
+        "mode": "replace",
+        "devices": [
+          {
+            "hostname": "R1",
+            "config_path": "configs/R1.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "R2",
+            "config_path": "configs/R2.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "R3",
+            "config_path": "configs/R3.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          }
+        ]
+      }
+  - name: batfish/layer1_topology.json
+    content: |
+      {
+        "edges": [
+          {
+            "node1": {
+              "hostname": "R2",
+              "interfaceName": "GE0/3"
+            },
+            "node2": {
+              "hostname": "R3",
+              "interfaceName": "GE0/1"
+            }
+          },
+          {
+            "node1": {
+              "hostname": "R1",
+              "interfaceName": "GE0/1"
+            },
+            "node2": {
+              "hostname": "R2",
+              "interfaceName": "GE0/2"
+            }
+          },
+          {
+            "node1": {
+              "hostname": "R1",
+              "interfaceName": "GE0/1"
+            },
+            "node2": {
+              "hostname": "R3",
+              "interfaceName": "GE0/9"
+            }
+          }
+        ]
+      }
+  - name: configs/R1.cfg
+    content: ""
+  - name: configs/R2.cfg
+    content: ""
+  - name: configs/R3.cfg
+    content: ""

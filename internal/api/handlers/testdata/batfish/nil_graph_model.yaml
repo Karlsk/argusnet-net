@@ -1,0 +1,27 @@
+# Batfish export golden sample. After an intended export change, regenerate with
+# "go test ./internal/api/handlers -run TestBatfishExportHandler_Golden -update-golden" and review the diff.
+name: nil_graph_model
+entries:
+  - name: node.json
+    content: |
+      {
+        "schema_version": 2,
+        "scope": "network",
+        "mode": "replace",
+        "devices": [
+          {
+            "hostname": "R1",
+            "config_path": "configs/R1.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          }
+        ]
+      }
+  - name: batfish/layer1_topology.json
+    content: |
+      {
+        "edges": []
+      }
+  - name: configs/R1.cfg
+    content: ""

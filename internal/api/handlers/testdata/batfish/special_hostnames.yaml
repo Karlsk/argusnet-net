@@ -1,0 +1,92 @@
+# Batfish export golden sample. After an intended export change, regenerate with
+# "go test ./internal/api/handlers -run TestBatfishExportHandler_Golden -update-golden" and review the diff.
+name: special_hostnames
+entries:
+  - name: node.json
+    content: |
+      {
+        "schema_version": 2,
+        "scope": "network",
+        "mode": "replace",
+        "devices": [
+          {
+            "hostname": "PE-A/Core",
+            "config_path": "configs/PE-A/Core.cfg",
+            "sha256": "64e4d63aae470ba6be3165abb006be17645908ca13de4e0488ee3c1a0ecb7a2b",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "SN002",
+            "config_path": "configs/SN002.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "核心-01",
+            "config_path": "configs/核心-01.cfg",
+            "sha256": "8375551069e4d9cd2d5cb5aced2d3c2fced4b788917a3df70a298eb90d81ed58",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "PE-A/Core",
+            "config_path": "configs/PE-A/Core.cfg",
+            "sha256": "64e4d63aae470ba6be3165abb006be17645908ca13de4e0488ee3c1a0ecb7a2b",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          },
+          {
+            "hostname": "",
+            "config_path": "configs/.cfg",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "utf-8",
+            "configuration_format": "huawei_vrp"
+          }
+        ]
+      }
+  - name: batfish/layer1_topology.json
+    content: |
+      {
+        "edges": [
+          {
+            "node1": {
+              "hostname": "PE-A/Core",
+              "interfaceName": "GE0/1"
+            },
+            "node2": {
+              "hostname": "SN002",
+              "interfaceName": "GE0/2"
+            }
+          }
+        ]
+      }
+  - name: configs/PE-A/Core.cfg
+    content: |
+      sysname PE-A
+      #
+      interface GE0/0/1
+       ip address 10.1.0.1 30
+      #
+      return
+  - name: configs/SN002.cfg
+    content: ""
+  - name: configs/核心-01.cfg
+    content: |
+      sysname 核心-01
+      #
+      vlan 100
+       name 办公网
+      #
+      return
+  - name: configs/PE-A/Core.cfg
+    content: |
+      sysname PE-A
+      #
+      interface GE0/0/1
+       ip address 10.1.0.1 30
+      #
+      return
+  - name: configs/.cfg
+    content: ""
