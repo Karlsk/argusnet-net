@@ -410,10 +410,12 @@ func TestImpactEngine_Analyze_Performance1000Nodes(t *testing.T) {
 }
 
 func BenchmarkImpactEngine_Analyze1000Nodes(b *testing.B) {
+	silenceLog(b)
 	gdb := buildLargeImpactGraph(b, 1000)
 	e := NewImpactEngine(gdb)
 	ctx := context.Background()
 
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := e.AnalyzeWithDB(ctx, "default", "device:D000", 3); err != nil {
