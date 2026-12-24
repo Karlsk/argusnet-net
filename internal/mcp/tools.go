@@ -71,7 +71,7 @@ type toolHandlers struct {
 // QueryTopologyInput 定义 query_topology 工具的输入参数。
 type QueryTopologyInput struct {
 	Label string `json:"label" jsonschema:"节点标签 (Device/Interface/ISIS/Link/Network_Slice)"`
-	Limit int    `json:"limit,omitempty" jsonschema:"返回节点数上限，默认 100"`
+	Limit int    `json:"limit,omitempty" jsonschema:"返回节点数上限，默认 100，最大 2000"`
 }
 
 // QueryTopologyOutput 定义 query_topology 工具的结构化输出。

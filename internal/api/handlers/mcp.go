@@ -63,7 +63,7 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 			RiskLevel:   "low",
 			Parameters: []MCPParameter{
 				{Name: "label", Type: "string", Required: true, Description: "节点标签 (Device/Interface/ISIS/Link/Network_Slice)", Example: "Device"},
-				{Name: "limit", Type: "integer", Required: false, Description: "返回节点数上限，默认 100", Example: "50"},
+				{Name: "limit", Type: "integer", Required: false, Description: "返回节点数上限，默认 100，最大 2000", Example: "50"},
 			},
 			ExampleUsage: `{"label": "Device", "limit": 20}`,
 		},

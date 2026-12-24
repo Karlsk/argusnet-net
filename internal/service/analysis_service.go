@@ -125,18 +125,21 @@ func isValidLabel(label string) bool {
 }
 
 // QueryTopology 查询网络拓扑数据（查询默认实时 default 数据库）。
-// label 为空时默认 "Device"，limit <= 0 时默认 100。
+// label 为空时默认 "Device"；limit 不大于 0 时取 DefaultTopologyLimit，超过 MaxTopologyLimit 时按它截断。
 func (s *AnalysisService) QueryTopology(ctx context.Context, label string, limit int) (*TopologyResult, error) {
 	return s.QueryTopologyPaged(ctx, "default", label, limit, 0)
 }
 
 // QueryTopologyWithSnapshot 查询指定快照（或默认库）的网络拓扑数据。
 // 当 snapshotName 不为空且不为 "default" 时，若注入了 SnapshotManager 则先加载快照并在读锁内复核，再按指定快照 DB 查询。
+// limit 的默认值和上限同 QueryTopology。
 func (s *AnalysisService) QueryTopologyWithSnapshot(ctx context.Context, snapshotName string, label string, limit int) (*TopologyResult, error) {
 	return s.QueryTopologyPaged(ctx, snapshotName, label, limit, 0)
 }
 
 // QueryTopologyPaged 支持指定快照、Label 以及 offset + limit 分页查询网络拓扑数据。
+// limit 不大于 0 时取 DefaultTopologyLimit，超过 MaxTopologyLimit 时按它截断——REST 和 MCP 的拓扑查询都经过这里，
+// 上限因此对三个入口一并生效。
 // 使用 GraphDB 强类型 ListNodes（按 URI 升序节点级精确分页）+ GetNeighbors(DirectionOut) 聚合出向关系，
 // 避免边展开截断节点，同时对节点属性做浅拷贝防止污染内存图内部状态。
 func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*TopologyResult, error) {
@@ -151,9 +154,7 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 	if !isValidLabel(label) {
 		return nil, fmt.Errorf("invalid entity label %q: must contain only alphanumeric characters and underscores", label)
 	}
-	if limit <= 0 {
-		limit = 100
-	}
+	limit = clampTopologyLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}

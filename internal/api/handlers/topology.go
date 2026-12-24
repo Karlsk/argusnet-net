@@ -45,6 +45,17 @@ type pagedAnalysisService interface {
 	QueryTopologyPaged(ctx context.Context, snapshotName string, label string, limit int, offset int) (*service.TopologyResult, error)
 }
 
+// parseTopologyLimit 解析 limit 查询参数：缺省、非数字、溢出或非正数都回到默认值。
+// 溢出时 strconv.Atoi 连同错误一起返回最大整数，忽略错误会让这种请求变成“取全量”，所以错误必须显式处理。
+// 超过上限的正数原样交给服务层，由服务层统一截断。
+func parseTopologyLimit(raw string) int {
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit <= 0 {
+		return service.DefaultTopologyLimit
+	}
+	return limit
+}
+
 // QueryTopology 查询图数据库拓扑。
 //
 // @Summary 查询图拓扑
@@ -63,11 +74,7 @@ type pagedAnalysisService interface {
 func (h *TopologyHandler) QueryTopology(c *gin.Context) {
 	label := c.DefaultQuery("label", "Device")
 	snapshotName := c.Query("snapshot")
-	limitStr := c.DefaultQuery("limit", "100")
-	limit, _ := strconv.Atoi(limitStr)
-	if limit <= 0 {
-		limit = 100
-	}
+	limit := parseTopologyLimit(c.Query("limit"))
 	offsetStr := c.DefaultQuery("offset", "0")
 	offset, _ := strconv.Atoi(offsetStr)
 	if offset < 0 {
