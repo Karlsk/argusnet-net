@@ -1,0 +1,362 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "dual_homing",
+  "results": [
+    {
+      "source": "device:U1",
+      "depth": 2,
+      "result": {
+        "source_node": "device:U1",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 30,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 4,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:Core",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:Leaf",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:Super",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:U2",
+              "label": "Device",
+              "distance": 2
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:Leaf 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:Core",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:Leaf",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:Super",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:U2",
+            "label": "Device",
+            "distance": 2
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Core",
+            "to": "device:Super"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U1"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U2"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U1",
+            "to": "device:Core"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U2",
+            "to": "device:Core"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:U1",
+      "depth": 3,
+      "result": {
+        "source_node": "device:U1",
+        "source_label": "Device",
+        "blast_radius_level": "HIGH",
+        "risk_score": 45,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 5,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:Core",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:Leaf",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:Peer",
+              "label": "Device",
+              "distance": 3
+            },
+            {
+              "uri": "device:Super",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:U2",
+              "label": "Device",
+              "distance": 2
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:Leaf 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:Peer 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:Core",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:Leaf",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:Peer",
+            "label": "Device",
+            "distance": 3
+          },
+          {
+            "uri": "device:Super",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:U2",
+            "label": "Device",
+            "distance": 2
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Core",
+            "to": "device:Super"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U1"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U2"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Super",
+            "to": "device:Peer"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U1",
+            "to": "device:Core"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U2",
+            "to": "device:Core"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:Leaf",
+      "depth": 3,
+      "result": {
+        "source_node": "device:Leaf",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 40,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 4,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:Core",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:Super",
+              "label": "Device",
+              "distance": 3
+            },
+            {
+              "uri": "device:U1",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:U2",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:U1 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:U2 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:Core",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:Super",
+            "label": "Device",
+            "distance": 3
+          },
+          {
+            "uri": "device:U1",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:U2",
+            "label": "Device",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Core",
+            "to": "device:Super"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U1"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Leaf",
+            "to": "device:U2"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U1",
+            "to": "device:Core"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:U2",
+            "to": "device:Core"
+          }
+        ]
+      }
+    }
+  ]
+}

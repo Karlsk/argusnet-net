@@ -1,0 +1,176 @@
+{
+  "description": "纯 Link 属性桥接图（与 linkBridgeGraph 夹具同源），没有 CONNECTS_TO 图边：别名解析、Link 级 SPOF，以及没有 Network_Slice 时的 Tunnel_Service 回退。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:PEER_SAFE",
+        "props": {
+          "name": "PEER_SAFE"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:PEER_SPOF",
+        "props": {
+          "hostname": "PEER_SPOF"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:SRC",
+        "props": {
+          "serial_number": "SRC"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:UP1",
+        "props": {
+          "name": "UP1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:UP2",
+        "props": {
+          "name": "UP2"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SRC_GE0/0/1",
+        "props": {
+          "name": "GE0/0/1"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:PEER_SAFE--UP1",
+        "props": {
+          "dest_node": "UP1",
+          "source_node": "PEER_SAFE"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:PEER_SAFE--UP2",
+        "props": {
+          "dest_node": "UP2",
+          "source_node": "PEER_SAFE"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:PEER_SPOF--UP1",
+        "props": {
+          "dest_node": "UP1",
+          "source_node": "PEER_SPOF"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:SRC--PEER_SAFE",
+        "props": {
+          "dest_node": "PEER_SAFE",
+          "source_node": "SRC"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:SRC--PEER_SPOF",
+        "props": {
+          "dest_node": "PEER_SPOF",
+          "source_node": "SRC"
+        }
+      },
+      {
+        "labels": [
+          "SegmentList"
+        ],
+        "uri": "segment_list:SL_STR",
+        "props": {
+          "hops": [
+            "device:SRC",
+            "device:UP1"
+          ]
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T_BACKUP",
+        "props": {
+          "dst_device": "SRC",
+          "name": "srv6-backup-policy"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T_FLOAT",
+        "props": {
+          "path_count": 2,
+          "src_device": "SRC"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T_SEG",
+        "props": {
+          "name": "seg-tun",
+          "path_count": 1
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T_SINGLE",
+        "props": {
+          "path_count": 1,
+          "tunnel_id": "tun-SRC-01"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "SEGMENT_LIST_OF",
+        "from": "segment_list:SL_STR",
+        "to": "tunnel:T_SEG"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:SRC",
+      "depth": 1
+    }
+  ]
+}

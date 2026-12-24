@@ -1,0 +1,79 @@
+{
+  "description": "继承链多标签节点（Resource + Device）组成的环网：标签取最具体的一个，设备仍要归入物理层并参与 SPOF 判断。旧版在这份图上取错标签，对比基线是 ring4 的 golden。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:A",
+        "props": {
+          "name": "A",
+          "serial_number": "A"
+        }
+      },
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:B",
+        "props": {
+          "name": "B",
+          "serial_number": "B"
+        }
+      },
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:C",
+        "props": {
+          "name": "C",
+          "serial_number": "C"
+        }
+      },
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:S",
+        "props": {
+          "name": "S",
+          "serial_number": "S"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:A",
+        "to": "device:B"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:B",
+        "to": "device:C"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:C",
+        "to": "device:S"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:A"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:S",
+      "depth": 2
+    }
+  ]
+}

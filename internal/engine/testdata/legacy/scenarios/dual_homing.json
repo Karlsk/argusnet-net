@@ -1,0 +1,113 @@
+{
+  "description": "双归上行：Leaf 双挂 U1/U2，U1/U2 汇聚到 Core，Core 经 Super 到 Peer。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Core",
+        "props": {
+          "name": "Core",
+          "serial_number": "Core"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Leaf",
+        "props": {
+          "name": "Leaf",
+          "serial_number": "Leaf"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Peer",
+        "props": {
+          "name": "Peer",
+          "serial_number": "Peer"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Super",
+        "props": {
+          "name": "Super",
+          "serial_number": "Super"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:U1",
+        "props": {
+          "name": "U1",
+          "serial_number": "U1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:U2",
+        "props": {
+          "name": "U2",
+          "serial_number": "U2"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Core",
+        "to": "device:Super"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Leaf",
+        "to": "device:U1"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Leaf",
+        "to": "device:U2"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Super",
+        "to": "device:Peer"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:U1",
+        "to": "device:Core"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:U2",
+        "to": "device:Core"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:U1",
+      "depth": 2
+    },
+    {
+      "source": "device:U1",
+      "depth": 3
+    },
+    {
+      "source": "device:Leaf",
+      "depth": 3
+    }
+  ]
+}

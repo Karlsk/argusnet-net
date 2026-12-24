@@ -1,0 +1,83 @@
+{
+  "description": "四节点环网。故障源两侧的直连邻居各剩 1 条环内链路，降级但不失联；对侧节点剩 2 条不告警。同时是 multi_label 的单标签对照图。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:A",
+        "props": {
+          "name": "A",
+          "serial_number": "A"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:B",
+        "props": {
+          "name": "B",
+          "serial_number": "B"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:C",
+        "props": {
+          "name": "C",
+          "serial_number": "C"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:S",
+        "props": {
+          "name": "S",
+          "serial_number": "S"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:A",
+        "to": "device:B"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:B",
+        "to": "device:C"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:C",
+        "to": "device:S"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:A"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:S",
+      "depth": 3
+    },
+    {
+      "source": "device:A",
+      "depth": 1
+    },
+    {
+      "source": "device:S",
+      "depth": 2
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "ring4",
+  "results": [
+    {
+      "source": "device:S",
+      "depth": 3,
+      "result": {
+        "source_node": "device:S",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 35,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 3,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:A",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:B",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:C",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:A 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:C 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:A",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:B",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:C",
+            "label": "Device",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:A",
+            "to": "device:B"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:B",
+            "to": "device:C"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:C",
+            "to": "device:S"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:A"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:A",
+      "depth": 1,
+      "result": {
+        "source_node": "device:A",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 30,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:B",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:S",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:B 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:S 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:B",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:S",
+            "label": "Device",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:A",
+            "to": "device:B"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:A"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:S",
+      "depth": 2,
+      "result": {
+        "source_node": "device:S",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 35,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 3,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:A",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:B",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:C",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:A 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:C 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:A",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:B",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:C",
+            "label": "Device",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:A",
+            "to": "device:B"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:B",
+            "to": "device:C"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:C",
+            "to": "device:S"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:A"
+          }
+        ]
+      }
+    }
+  ]
+}

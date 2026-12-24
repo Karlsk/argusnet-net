@@ -1,0 +1,107 @@
+{
+  "description": "单挂星型：五台邻居都只有一条连向故障源的图边。旧版不输出 SPOF，当前按完全失联逐台告警，评分与级别随之变化。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P1",
+        "props": {
+          "name": "P1",
+          "serial_number": "P1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P2",
+        "props": {
+          "name": "P2",
+          "serial_number": "P2"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P3",
+        "props": {
+          "name": "P3",
+          "serial_number": "P3"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P4",
+        "props": {
+          "name": "P4",
+          "serial_number": "P4"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P5",
+        "props": {
+          "name": "P5",
+          "serial_number": "P5"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:S",
+        "props": {
+          "name": "S",
+          "serial_number": "S"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:P1"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:P2"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:P3"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:P4"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:S",
+        "to": "device:P5"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:S",
+      "depth": 2,
+      "spof_added": [
+        "设备 device:P1 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)",
+        "设备 device:P2 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)",
+        "设备 device:P3 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)",
+        "设备 device:P4 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)",
+        "设备 device:P5 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)"
+      ]
+    }
+  ]
+}

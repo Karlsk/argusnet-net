@@ -1,0 +1,60 @@
+{
+  "description": "三节点三角环，带环路的路径枚举：两台邻居都还剩 1 条环内链路，降级但不失联。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:A",
+        "props": {
+          "name": "A",
+          "serial_number": "A"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:B",
+        "props": {
+          "name": "B",
+          "serial_number": "B"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:C",
+        "props": {
+          "name": "C",
+          "serial_number": "C"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:A",
+        "to": "device:B"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:B",
+        "to": "device:C"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:C",
+        "to": "device:A"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:A",
+      "depth": 2
+    }
+  ]
+}

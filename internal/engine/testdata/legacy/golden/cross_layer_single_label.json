@@ -1,0 +1,347 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "cross_layer_single_label",
+  "results": [
+    {
+      "source": "device:Core-R01",
+      "depth": 2,
+      "result": {
+        "source_node": "device:Core-R01",
+        "source_label": "Device",
+        "blast_radius_level": "CRITICAL",
+        "risk_score": 100,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 1,
+          "total_links": 1,
+          "total_protocols": 2,
+          "total_tunnels": 2,
+          "total_vpns": 2,
+          "total_slices": 3,
+          "interrupted_services": 1,
+          "degraded_services": 2
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:Core-R03",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:Peer-R02",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:Core-R01_GE1/0/1",
+              "label": "Interface",
+              "distance": 1
+            }
+          ],
+          "links": [
+            {
+              "uri": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+              "label": "Link",
+              "distance": 2
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:100_GE1/0/1",
+              "label": "ISIS",
+              "distance": 2
+            }
+          ],
+          "bgp": [
+            {
+              "uri": "bgp:192.168.1.2",
+              "label": "BGP",
+              "distance": 1
+            }
+          ]
+        },
+        "service_layer": {
+          "interrupted_slices": [
+            {
+              "uri": "slice:S1",
+              "label": "Network_Slice",
+              "distance": 3
+            }
+          ],
+          "degraded_slices": [
+            {
+              "uri": "slice:S2",
+              "label": "Network_Slice",
+              "distance": 3
+            },
+            {
+              "uri": "slice:S3",
+              "label": "Network_Slice",
+              "distance": 3
+            }
+          ],
+          "affected_tunnels": [
+            {
+              "uri": "tunnel:T1",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T2",
+              "label": "Tunnel",
+              "distance": 2
+            }
+          ],
+          "affected_vpns": [
+            {
+              "uri": "vpn:V1",
+              "label": "VPN",
+              "distance": 3
+            },
+            {
+              "uri": "vpn:V2",
+              "label": "VPN",
+              "distance": 3
+            }
+          ]
+        },
+        "spof_risks": [
+          "设备 device:Core-R03 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:Peer-R02 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【紧急】检测到 1 个网络切片发生硬中断，请立即在网管控制器发起应急重路由调路 (SRv6 Policy Detour) 或业务隔离。",
+          "【注意】2 个业务切片已自动倒换至备用路径并失去保护，请密切监控备用链路丢包与拥塞情况。",
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "bgp:192.168.1.2",
+            "label": "BGP",
+            "distance": 1
+          },
+          {
+            "uri": "device:Core-R03",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:Peer-R02",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "iface:Core-R01_GE1/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "isis:100_GE1/0/1",
+            "label": "ISIS",
+            "distance": 2
+          },
+          {
+            "uri": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+            "label": "Link",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T1",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T2",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "vpn:V1",
+            "label": "VPN",
+            "distance": 3
+          },
+          {
+            "uri": "vpn:V2",
+            "label": "VPN",
+            "distance": 3
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "BGP_PEER",
+            "from": "bgp:192.168.1.2",
+            "to": "device:Core-R01"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Core-R01",
+            "to": "device:Peer-R02"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Peer-R02",
+            "to": "device:Core-R03"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+            "to": "iface:Core-R01_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:Core-R01",
+            "to": "iface:Core-R01_GE1/0/1"
+          },
+          {
+            "type": "RUNS_ISIS",
+            "from": "iface:Core-R01_GE1/0/1",
+            "to": "isis:100_GE1/0/1"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T1",
+            "to": "vpn:V1"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T2",
+            "to": "vpn:V2"
+          }
+        ]
+      }
+    },
+    {
+      "source": "iface:Core-R01_GE1/0/1",
+      "depth": 2,
+      "result": {
+        "source_node": "iface:Core-R01_GE1/0/1",
+        "source_label": "Interface",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 40,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 0,
+          "total_links": 1,
+          "total_protocols": 2,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:Core-R01",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:Peer-R02",
+              "label": "Device",
+              "distance": 2
+            }
+          ],
+          "interfaces": [],
+          "links": [
+            {
+              "uri": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+              "label": "Link",
+              "distance": 1
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:100_GE1/0/1",
+              "label": "ISIS",
+              "distance": 1
+            }
+          ],
+          "bgp": [
+            {
+              "uri": "bgp:192.168.1.2",
+              "label": "BGP",
+              "distance": 2
+            }
+          ]
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:Core-R01 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:Peer-R02 失去与故障源相连的 0 条链路，当前剩余可用上行仅为 1 条，退化为单点故障 (SPOF)"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "bgp:192.168.1.2",
+            "label": "BGP",
+            "distance": 2
+          },
+          {
+            "uri": "device:Core-R01",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:Peer-R02",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "isis:100_GE1/0/1",
+            "label": "ISIS",
+            "distance": 1
+          },
+          {
+            "uri": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+            "label": "Link",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "BGP_PEER",
+            "from": "bgp:192.168.1.2",
+            "to": "device:Core-R01"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:Core-R01",
+            "to": "device:Peer-R02"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+            "to": "iface:Core-R01_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:Core-R01",
+            "to": "iface:Core-R01_GE1/0/1"
+          },
+          {
+            "type": "RUNS_ISIS",
+            "from": "iface:Core-R01_GE1/0/1",
+            "to": "isis:100_GE1/0/1"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "description": "Link 属性桥接：S 与 P 之间两条并行链路，P 另带两条下行。P 为故障源时三台邻居剩余 0 条，旧版写“退化为单点故障”，当前写“完全失联”。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:P",
+        "props": {
+          "name": "P",
+          "serial_number": "P"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:R",
+        "props": {
+          "name": "R",
+          "serial_number": "R"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:S",
+        "props": {
+          "name": "S",
+          "serial_number": "S"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:U",
+        "props": {
+          "name": "U",
+          "serial_number": "U"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L1",
+        "props": {
+          "dest_node": "P",
+          "name": "L1",
+          "source_node": "S"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L2",
+        "props": {
+          "dest_node": "P",
+          "name": "L2",
+          "source_node": "S"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L3",
+        "props": {
+          "dest_node": "U",
+          "name": "L3",
+          "source_node": "P"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L4",
+        "props": {
+          "dest_node": "R",
+          "name": "L4",
+          "source_node": "P"
+        }
+      }
+    ],
+    "relations": []
+  },
+  "queries": [
+    {
+      "source": "device:S",
+      "depth": 1
+    },
+    {
+      "source": "device:P",
+      "depth": 1,
+      "spof_removed": [
+        "设备 device:S 失去与故障源相连的 2 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+        "设备 device:U 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+        "设备 device:R 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)"
+      ],
+      "spof_added": [
+        "设备 device:S 失去与故障源相连的 2 条链路，当前已无剩余可用上行，将完全失联 (SPOF)",
+        "设备 device:U 失去与故障源相连的 1 条链路，当前已无剩余可用上行，将完全失联 (SPOF)",
+        "设备 device:R 失去与故障源相连的 1 条链路，当前已无剩余可用上行，将完全失联 (SPOF)"
+      ]
+    }
+  ]
+}

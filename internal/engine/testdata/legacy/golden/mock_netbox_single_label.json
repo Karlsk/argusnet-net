@@ -1,0 +1,1004 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "mock_netbox_single_label",
+  "results": [
+    {
+      "source": "device:SN12345",
+      "depth": 3,
+      "result": {
+        "source_node": "device:SN12345",
+        "source_label": "Device",
+        "blast_radius_level": "HIGH",
+        "risk_score": 45,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 12,
+          "total_links": 2,
+          "total_protocols": 3,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:SN12346",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:SN12347",
+              "label": "Device",
+              "distance": 2
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:SN12345_GE1/0/1",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/2",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/3",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/4",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/1",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/2",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/3",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/4",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/1",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/2",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/3",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/4",
+              "label": "Interface",
+              "distance": 3
+            }
+          ],
+          "links": [
+            {
+              "uri": "link:LINK-001",
+              "label": "Link",
+              "distance": 2
+            },
+            {
+              "uri": "link:LINK-002",
+              "label": "Link",
+              "distance": 2
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:ISIS-001",
+              "label": "ISIS",
+              "distance": 2
+            },
+            {
+              "uri": "isis:ISIS-002",
+              "label": "ISIS",
+              "distance": 2
+            },
+            {
+              "uri": "isis:ISIS-003",
+              "label": "ISIS",
+              "distance": 3
+            }
+          ],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:SN12346 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:SN12347 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:SN12346",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:SN12347",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/2",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/3",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/4",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/1",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/2",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/3",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/4",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/1",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/2",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/3",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/4",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "isis:ISIS-001",
+            "label": "ISIS",
+            "distance": 2
+          },
+          {
+            "uri": "isis:ISIS-002",
+            "label": "ISIS",
+            "distance": 2
+          },
+          {
+            "uri": "isis:ISIS-003",
+            "label": "ISIS",
+            "distance": 3
+          },
+          {
+            "uri": "link:LINK-001",
+            "label": "Link",
+            "distance": 2
+          },
+          {
+            "uri": "link:LINK-002",
+            "label": "Link",
+            "distance": 2
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12346",
+            "to": "device:SN12345"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12347",
+            "to": "device:SN12346"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-001",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-001",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-002",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-002",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/4"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-001",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-002",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-003",
+            "to": "iface:SN12346_GE1/0/2"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:SN12346",
+      "depth": 3,
+      "result": {
+        "source_node": "device:SN12346",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 25,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 12,
+          "total_links": 2,
+          "total_protocols": 3,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:SN12345",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:SN12347",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:SN12345_GE1/0/1",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/2",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/3",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/4",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/1",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/2",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/3",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/4",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/1",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/2",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/3",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/4",
+              "label": "Interface",
+              "distance": 2
+            }
+          ],
+          "links": [
+            {
+              "uri": "link:LINK-001",
+              "label": "Link",
+              "distance": 2
+            },
+            {
+              "uri": "link:LINK-002",
+              "label": "Link",
+              "distance": 2
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:ISIS-001",
+              "label": "ISIS",
+              "distance": 3
+            },
+            {
+              "uri": "isis:ISIS-002",
+              "label": "ISIS",
+              "distance": 3
+            },
+            {
+              "uri": "isis:ISIS-003",
+              "label": "ISIS",
+              "distance": 2
+            }
+          ],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:SN12345",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:SN12347",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/1",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/2",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/3",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/4",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/2",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/3",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/4",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/1",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/2",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/3",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/4",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "isis:ISIS-001",
+            "label": "ISIS",
+            "distance": 3
+          },
+          {
+            "uri": "isis:ISIS-002",
+            "label": "ISIS",
+            "distance": 3
+          },
+          {
+            "uri": "isis:ISIS-003",
+            "label": "ISIS",
+            "distance": 2
+          },
+          {
+            "uri": "link:LINK-001",
+            "label": "Link",
+            "distance": 2
+          },
+          {
+            "uri": "link:LINK-002",
+            "label": "Link",
+            "distance": 2
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12346",
+            "to": "device:SN12345"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12347",
+            "to": "device:SN12346"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-001",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-001",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-002",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-002",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/4"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-001",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-002",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-003",
+            "to": "iface:SN12346_GE1/0/2"
+          }
+        ]
+      }
+    },
+    {
+      "source": "device:SN12347",
+      "depth": 3,
+      "result": {
+        "source_node": "device:SN12347",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 35,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 12,
+          "total_links": 2,
+          "total_protocols": 1,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:SN12345",
+              "label": "Device",
+              "distance": 2
+            },
+            {
+              "uri": "device:SN12346",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:SN12345_GE1/0/1",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/2",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/3",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12345_GE1/0/4",
+              "label": "Interface",
+              "distance": 3
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/1",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/2",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/3",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12346_GE1/0/4",
+              "label": "Interface",
+              "distance": 2
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/1",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/2",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/3",
+              "label": "Interface",
+              "distance": 1
+            },
+            {
+              "uri": "iface:SN12347_GE1/0/4",
+              "label": "Interface",
+              "distance": 1
+            }
+          ],
+          "links": [
+            {
+              "uri": "link:LINK-001",
+              "label": "Link",
+              "distance": 3
+            },
+            {
+              "uri": "link:LINK-002",
+              "label": "Link",
+              "distance": 3
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:ISIS-003",
+              "label": "ISIS",
+              "distance": 3
+            }
+          ],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:SN12345 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险",
+          "设备 device:SN12346 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:SN12345",
+            "label": "Device",
+            "distance": 2
+          },
+          {
+            "uri": "device:SN12346",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/1",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/2",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/3",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12345_GE1/0/4",
+            "label": "Interface",
+            "distance": 3
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/1",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/2",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/3",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12346_GE1/0/4",
+            "label": "Interface",
+            "distance": 2
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/2",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/3",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SN12347_GE1/0/4",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "isis:ISIS-003",
+            "label": "ISIS",
+            "distance": 3
+          },
+          {
+            "uri": "link:LINK-001",
+            "label": "Link",
+            "distance": 3
+          },
+          {
+            "uri": "link:LINK-002",
+            "label": "Link",
+            "distance": 3
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12346",
+            "to": "device:SN12345"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:SN12347",
+            "to": "device:SN12346"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-001",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "ENDPOINT",
+            "from": "link:LINK-002",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12345",
+            "to": "iface:SN12345_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12346",
+            "to": "iface:SN12346_GE1/0/4"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/1"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/3"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:SN12347",
+            "to": "iface:SN12347_GE1/0/4"
+          },
+          {
+            "type": "RUNS_ON",
+            "from": "isis:ISIS-003",
+            "to": "iface:SN12346_GE1/0/2"
+          }
+        ]
+      }
+    }
+  ]
+}

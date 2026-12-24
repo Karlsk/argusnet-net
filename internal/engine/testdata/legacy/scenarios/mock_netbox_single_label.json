@@ -1,0 +1,453 @@
+{
+  "description": "mock_netbox 的单标签对照图：节点、关系与请求完全相同，只把继承链标签换成最具体的一个。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:SN12345",
+        "props": {
+          "chassis_mac": "AA:BB:CC:01:02:03",
+          "device_type": "Core",
+          "hostname": "Router_Core_01",
+          "management_ip": "10.0.0.1",
+          "model": "NE40E",
+          "serial_number": "SN12345",
+          "status": "Up",
+          "vendor": "Huawei"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:SN12346",
+        "props": {
+          "chassis_mac": "AA:BB:CC:01:02:04",
+          "device_type": "Edge",
+          "hostname": "Router_Edge_01",
+          "management_ip": "10.0.0.2",
+          "model": "NE20E",
+          "serial_number": "SN12346",
+          "status": "Up",
+          "vendor": "Huawei"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:SN12347",
+        "props": {
+          "chassis_mac": "AA:BB:CC:01:02:05",
+          "device_type": "Access",
+          "hostname": "Switch_Access_01",
+          "management_ip": "10.0.0.3",
+          "model": "S5700",
+          "serial_number": "SN12347",
+          "status": "Up",
+          "vendor": "Huawei"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12345_GE1/0/1",
+        "props": {
+          "bandwidth": 10000,
+          "description": "Uplink to Edge01",
+          "device_serial": "SN12345",
+          "if_name": "GE1/0/1",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12345_GE1/0/2",
+        "props": {
+          "bandwidth": 10000,
+          "description": "Uplink backup",
+          "device_serial": "SN12345",
+          "if_name": "GE1/0/2",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12345_GE1/0/3",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Unused",
+          "device_serial": "SN12345",
+          "if_name": "GE1/0/3",
+          "status": "Down"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12345_GE1/0/4",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Management",
+          "device_serial": "SN12345",
+          "if_name": "GE1/0/4",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12346_GE1/0/1",
+        "props": {
+          "bandwidth": 10000,
+          "description": "Uplink to Core01",
+          "device_serial": "SN12346",
+          "if_name": "GE1/0/1",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12346_GE1/0/2",
+        "props": {
+          "bandwidth": 10000,
+          "description": "Downlink to Access01",
+          "device_serial": "SN12346",
+          "if_name": "GE1/0/2",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12346_GE1/0/3",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Customer A",
+          "device_serial": "SN12346",
+          "if_name": "GE1/0/3",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12346_GE1/0/4",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Unused",
+          "device_serial": "SN12346",
+          "if_name": "GE1/0/4",
+          "status": "Down"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12347_GE1/0/1",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Uplink to Edge01",
+          "device_serial": "SN12347",
+          "if_name": "GE1/0/1",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12347_GE1/0/2",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Access port 1",
+          "device_serial": "SN12347",
+          "if_name": "GE1/0/2",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12347_GE1/0/3",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Access port 2",
+          "device_serial": "SN12347",
+          "if_name": "GE1/0/3",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:SN12347_GE1/0/4",
+        "props": {
+          "bandwidth": 1000,
+          "description": "Access port 3",
+          "device_serial": "SN12347",
+          "if_name": "GE1/0/4",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "ISIS"
+        ],
+        "uri": "isis:ISIS-001",
+        "props": {
+          "area_id": "49.0001",
+          "isis_id": "ISIS-001",
+          "level": "L1L2",
+          "status": "Active",
+          "system_id": "0000.0000.0001"
+        }
+      },
+      {
+        "labels": [
+          "ISIS"
+        ],
+        "uri": "isis:ISIS-002",
+        "props": {
+          "area_id": "49.0001",
+          "isis_id": "ISIS-002",
+          "level": "L1L2",
+          "status": "Active",
+          "system_id": "0000.0000.0002"
+        }
+      },
+      {
+        "labels": [
+          "ISIS"
+        ],
+        "uri": "isis:ISIS-003",
+        "props": {
+          "area_id": "49.0001",
+          "isis_id": "ISIS-003",
+          "level": "L2",
+          "status": "Inactive",
+          "system_id": "0000.0000.0003"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:LINK-001",
+        "props": {
+          "bandwidth": 10000,
+          "link_id": "LINK-001",
+          "name": "Core-to-Edge-Primary",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:LINK-002",
+        "props": {
+          "bandwidth": 10000,
+          "link_id": "LINK-002",
+          "name": "Core-to-Edge-Backup",
+          "status": "Up"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:SLICE-001",
+        "props": {
+          "name": "Enterprise-Slice",
+          "sla_bandwidth": 10000,
+          "sla_latency": 50,
+          "slice_id": "SLICE-001"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12345",
+        "to": "iface:SN12345_GE1/0/1",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12345",
+        "to": "iface:SN12345_GE1/0/2",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12345",
+        "to": "iface:SN12345_GE1/0/3",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12345",
+        "to": "iface:SN12345_GE1/0/4",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:SN12346",
+        "to": "device:SN12345",
+        "from_label": "Device",
+        "to_label": "Device"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12346",
+        "to": "iface:SN12346_GE1/0/1",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12346",
+        "to": "iface:SN12346_GE1/0/2",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12346",
+        "to": "iface:SN12346_GE1/0/3",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12346",
+        "to": "iface:SN12346_GE1/0/4",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:SN12347",
+        "to": "device:SN12346",
+        "from_label": "Device",
+        "to_label": "Device"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12347",
+        "to": "iface:SN12347_GE1/0/1",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12347",
+        "to": "iface:SN12347_GE1/0/2",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12347",
+        "to": "iface:SN12347_GE1/0/3",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:SN12347",
+        "to": "iface:SN12347_GE1/0/4",
+        "from_label": "Device",
+        "to_label": "Interface"
+      },
+      {
+        "type": "RUNS_ON",
+        "from": "isis:ISIS-001",
+        "to": "iface:SN12345_GE1/0/1",
+        "from_label": "ISIS",
+        "to_label": "Interface"
+      },
+      {
+        "type": "RUNS_ON",
+        "from": "isis:ISIS-002",
+        "to": "iface:SN12345_GE1/0/2",
+        "from_label": "ISIS",
+        "to_label": "Interface"
+      },
+      {
+        "type": "RUNS_ON",
+        "from": "isis:ISIS-003",
+        "to": "iface:SN12346_GE1/0/2",
+        "from_label": "ISIS",
+        "to_label": "Interface"
+      },
+      {
+        "type": "ENDPOINT",
+        "from": "link:LINK-001",
+        "to": "iface:SN12345_GE1/0/1",
+        "from_label": "Link",
+        "to_label": "Interface"
+      },
+      {
+        "type": "ENDPOINT",
+        "from": "link:LINK-001",
+        "to": "iface:SN12346_GE1/0/1",
+        "from_label": "Link",
+        "to_label": "Interface"
+      },
+      {
+        "type": "ENDPOINT",
+        "from": "link:LINK-002",
+        "to": "iface:SN12345_GE1/0/2",
+        "from_label": "Link",
+        "to_label": "Interface"
+      },
+      {
+        "type": "ENDPOINT",
+        "from": "link:LINK-002",
+        "to": "iface:SN12346_GE1/0/2",
+        "from_label": "Link",
+        "to_label": "Interface"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:SN12345",
+      "depth": 3
+    },
+    {
+      "source": "device:SN12346",
+      "depth": 3,
+      "spof_added": [
+        "设备 device:SN12345 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)",
+        "设备 device:SN12347 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)"
+      ]
+    },
+    {
+      "source": "device:SN12347",
+      "depth": 3
+    }
+  ]
+}

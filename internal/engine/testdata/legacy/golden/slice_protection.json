@@ -1,0 +1,225 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "slice_protection",
+  "results": [
+    {
+      "source": "device:PE1",
+      "depth": 1,
+      "result": {
+        "source_node": "device:PE1",
+        "source_label": "Device",
+        "blast_radius_level": "CRITICAL",
+        "risk_score": 100,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 6,
+          "total_vpns": 3,
+          "total_slices": 4,
+          "interrupted_services": 2,
+          "degraded_services": 2
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:PE2",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:PE3",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [
+            {
+              "uri": "slice:A",
+              "label": "Network_Slice",
+              "distance": 3
+            },
+            {
+              "uri": "slice:D",
+              "label": "Network_Slice",
+              "distance": 3
+            }
+          ],
+          "degraded_slices": [
+            {
+              "uri": "slice:B",
+              "label": "Network_Slice",
+              "distance": 3
+            },
+            {
+              "uri": "slice:C",
+              "label": "Network_Slice",
+              "distance": 3
+            }
+          ],
+          "affected_tunnels": [
+            {
+              "uri": "tunnel:T1",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T2",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T3",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T4",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T5",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T6",
+              "label": "Tunnel",
+              "distance": 2
+            }
+          ],
+          "affected_vpns": [
+            {
+              "uri": "vpn:V1",
+              "label": "VPN",
+              "distance": 3
+            },
+            {
+              "uri": "vpn:V2",
+              "label": "VPN",
+              "distance": 3
+            },
+            {
+              "uri": "vpn:V3",
+              "label": "VPN",
+              "distance": 3
+            }
+          ]
+        },
+        "spof_risks": [
+          "设备 device:PE3 失去主上行，当前剩余上行数仅为 1 条，存在单点故障 (SPOF) 风险"
+        ],
+        "suggested_actions": [
+          "【紧急】检测到 2 个网络切片发生硬中断，请立即在网管控制器发起应急重路由调路 (SRv6 Policy Detour) 或业务隔离。",
+          "【注意】2 个业务切片已自动倒换至备用路径并失去保护，请密切监控备用链路丢包与拥塞情况。",
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:PE2",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:PE3",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "tunnel:T1",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T2",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T3",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T4",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T5",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T6",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "vpn:V1",
+            "label": "VPN",
+            "distance": 3
+          },
+          {
+            "uri": "vpn:V2",
+            "label": "VPN",
+            "distance": 3
+          },
+          {
+            "uri": "vpn:V3",
+            "label": "VPN",
+            "distance": 3
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:PE1",
+            "to": "device:PE2"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:PE1",
+            "to": "device:PE3"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T1",
+            "to": "vpn:V1"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T2",
+            "to": "vpn:V2"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T3",
+            "to": "vpn:V2"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T4",
+            "to": "vpn:V1"
+          },
+          {
+            "type": "TUNNEL_FOR",
+            "from": "tunnel:T5",
+            "to": "vpn:V3"
+          }
+        ]
+      }
+    }
+  ]
+}

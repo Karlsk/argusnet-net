@@ -1,0 +1,276 @@
+{
+  "description": "传输与业务层：隧道分别经端点（完整 URI / 设备 ID）、名称、tunnel_id、SegmentList.hops 命中故障源；VPN 与切片分成硬中断和降级；TUNNEL_FOR 指向非 VPN 节点、隧道与切片关联不到故障源的都不出现。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:CE1",
+        "props": {
+          "name": "CE1",
+          "serial_number": "CE1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:PE1",
+        "props": {
+          "name": "PE1",
+          "serial_number": "PE1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:PE2",
+        "props": {
+          "name": "PE2",
+          "serial_number": "PE2"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:PE3",
+        "props": {
+          "name": "PE3",
+          "serial_number": "PE3"
+        }
+      },
+      {
+        "labels": [
+          "SegmentList"
+        ],
+        "uri": "segment_list:SL1",
+        "props": {
+          "hops": [
+            "device:PE2",
+            "PE1",
+            "device:PE3"
+          ]
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:A",
+        "props": {
+          "has_protection": false,
+          "vpn_id": "V1"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:B",
+        "props": {
+          "path_count": 2,
+          "vpn_id": "vpn:V1"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:C",
+        "props": {
+          "has_protection": true,
+          "vpn_id": "V2"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:D",
+        "props": {
+          "path_count": 1,
+          "vpn_id": "V3"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:E",
+        "props": {
+          "vpn_id": "V9"
+        }
+      },
+      {
+        "labels": [
+          "Service"
+        ],
+        "uri": "svc:OTHER",
+        "props": {
+          "name": "other"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T1",
+        "props": {
+          "src_device": "device:PE1"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T2",
+        "props": {
+          "dst_device": "PE1"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T3",
+        "props": {
+          "name": "tun-PE1-primary"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T4",
+        "props": {
+          "tunnel_id": "tid-PE1-777"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T5",
+        "props": {
+          "src_device": "device:PE2"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T6",
+        "props": {
+          "src_device": "device:PE1"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T7",
+        "props": {
+          "src_device": "device:PE2"
+        }
+      },
+      {
+        "labels": [
+          "VPN"
+        ],
+        "uri": "vpn:V1",
+        "props": {
+          "vpn_id": "V1"
+        }
+      },
+      {
+        "labels": [
+          "VPN"
+        ],
+        "uri": "vpn:V2",
+        "props": {
+          "vpn_id": "V2"
+        }
+      },
+      {
+        "labels": [
+          "VPN"
+        ],
+        "uri": "vpn:V3",
+        "props": {
+          "vpn_id": "V3"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:CE1",
+        "to": "device:PE2"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:PE1",
+        "to": "device:PE2"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:PE1",
+        "to": "device:PE3"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:PE2",
+        "to": "device:PE3"
+      },
+      {
+        "type": "SEGMENT_LIST_OF",
+        "from": "segment_list:SL1",
+        "to": "tunnel:T5"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T1",
+        "to": "vpn:V1"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T2",
+        "to": "vpn:V2"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T3",
+        "to": "vpn:V2"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T4",
+        "to": "vpn:V1"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T5",
+        "to": "vpn:V3"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T6",
+        "to": "svc:OTHER"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T7",
+        "to": "vpn:V1"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:PE1",
+      "depth": 1
+    }
+  ]
+}

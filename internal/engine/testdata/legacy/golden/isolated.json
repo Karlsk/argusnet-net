@@ -1,0 +1,49 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "isolated",
+  "results": [
+    {
+      "source": "device:N",
+      "depth": 3,
+      "result": {
+        "source_node": "device:N",
+        "source_label": "Device",
+        "blast_radius_level": "LOW",
+        "risk_score": 0,
+        "max_depth": 3,
+        "summary": {
+          "total_devices": 0,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [],
+        "affected_rels": []
+      }
+    }
+  ]
+}

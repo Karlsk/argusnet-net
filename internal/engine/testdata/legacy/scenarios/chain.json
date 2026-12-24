@@ -1,0 +1,167 @@
+{
+  "description": "六台设备首尾相连的链路（与 scenarioDeviceChain 夹具同源），相邻两台之间既有 CONNECTS_TO 图边也有 Link 节点；深度 1、2、3、5 各查一次。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D0",
+        "props": {
+          "name": "D0",
+          "serial_number": "D0"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D1",
+        "props": {
+          "name": "D1",
+          "serial_number": "D1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D2",
+        "props": {
+          "name": "D2",
+          "serial_number": "D2"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D3",
+        "props": {
+          "name": "D3",
+          "serial_number": "D3"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D4",
+        "props": {
+          "name": "D4",
+          "serial_number": "D4"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D5",
+        "props": {
+          "name": "D5",
+          "serial_number": "D5"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L1",
+        "props": {
+          "dest_node": "D1",
+          "name": "L1",
+          "source_node": "D0"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L2",
+        "props": {
+          "dest_node": "D2",
+          "name": "L2",
+          "source_node": "D1"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L3",
+        "props": {
+          "dest_node": "D3",
+          "name": "L3",
+          "source_node": "D2"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L4",
+        "props": {
+          "dest_node": "D4",
+          "name": "L4",
+          "source_node": "D3"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:L5",
+        "props": {
+          "dest_node": "D5",
+          "name": "L5",
+          "source_node": "D4"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D0",
+        "to": "device:D1"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D1",
+        "to": "device:D2"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D2",
+        "to": "device:D3"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D3",
+        "to": "device:D4"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D4",
+        "to": "device:D5"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:D0",
+      "depth": 1
+    },
+    {
+      "source": "device:D0",
+      "depth": 2
+    },
+    {
+      "source": "device:D0",
+      "depth": 3
+    },
+    {
+      "source": "device:D0",
+      "depth": 5
+    }
+  ]
+}

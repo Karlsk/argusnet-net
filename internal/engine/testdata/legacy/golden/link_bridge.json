@@ -1,0 +1,170 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "link_bridge",
+  "results": [
+    {
+      "source": "device:SRC",
+      "depth": 1,
+      "result": {
+        "source_node": "device:SRC",
+        "source_label": "Device",
+        "blast_radius_level": "CRITICAL",
+        "risk_score": 100,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 1,
+          "total_links": 2,
+          "total_protocols": 0,
+          "total_tunnels": 4,
+          "total_vpns": 0,
+          "total_slices": 4,
+          "interrupted_services": 2,
+          "degraded_services": 2
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:PEER_SAFE",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:PEER_SPOF",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:SRC_GE0/0/1",
+              "label": "Interface",
+              "distance": 1
+            }
+          ],
+          "links": [
+            {
+              "uri": "link:SRC--PEER_SAFE",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:SRC--PEER_SPOF",
+              "label": "Link",
+              "distance": 1
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [
+            {
+              "uri": "tunnel:T_SEG",
+              "label": "Tunnel_Service",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T_SINGLE",
+              "label": "Tunnel_Service",
+              "distance": 2
+            }
+          ],
+          "degraded_slices": [
+            {
+              "uri": "tunnel:T_BACKUP",
+              "label": "Tunnel_Service",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T_FLOAT",
+              "label": "Tunnel_Service",
+              "distance": 2
+            }
+          ],
+          "affected_tunnels": [
+            {
+              "uri": "tunnel:T_BACKUP",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T_FLOAT",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T_SEG",
+              "label": "Tunnel",
+              "distance": 2
+            },
+            {
+              "uri": "tunnel:T_SINGLE",
+              "label": "Tunnel",
+              "distance": 2
+            }
+          ],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:PEER_SPOF 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 1 条，退化为单点故障 (SPOF)"
+        ],
+        "suggested_actions": [
+          "【紧急】检测到 2 个网络切片发生硬中断，请立即在网管控制器发起应急重路由调路 (SRv6 Policy Detour) 或业务隔离。",
+          "【注意】2 个业务切片已自动倒换至备用路径并失去保护，请密切监控备用链路丢包与拥塞情况。",
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:PEER_SAFE",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:PEER_SPOF",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "iface:SRC_GE0/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "link:SRC--PEER_SAFE",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:SRC--PEER_SPOF",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "tunnel:T_BACKUP",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T_FLOAT",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T_SEG",
+            "label": "Tunnel",
+            "distance": 2
+          },
+          {
+            "uri": "tunnel:T_SINGLE",
+            "label": "Tunnel",
+            "distance": 2
+          }
+        ],
+        "affected_rels": []
+      }
+    }
+  ]
+}

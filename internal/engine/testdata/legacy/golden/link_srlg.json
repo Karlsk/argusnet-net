@@ -1,0 +1,95 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "link_srlg",
+  "results": [
+    {
+      "source": "device:L",
+      "depth": 1,
+      "result": {
+        "source_node": "device:L",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 30,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 2,
+          "total_interfaces": 0,
+          "total_links": 2,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:U1",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:U2",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": [
+            {
+              "uri": "link:SL1",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:SL2",
+              "label": "Link",
+              "distance": 1
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:U1 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+          "设备 device:U2 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:U1",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:U2",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "link:SL1",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:SL2",
+            "label": "Link",
+            "distance": 1
+          }
+        ],
+        "affected_rels": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "description": "共享物理路径：L 到 U1、U2 的两条链路同属 srlg_id=F1。两个引擎都只按链路条数判断，不识别共享风险，U1、U2 各自按单条链路处理。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:L",
+        "props": {
+          "name": "L",
+          "serial_number": "L"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:U1",
+        "props": {
+          "name": "U1",
+          "serial_number": "U1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:U2",
+        "props": {
+          "name": "U2",
+          "serial_number": "U2"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:SL1",
+        "props": {
+          "dest_node": "U1",
+          "name": "SL1",
+          "source_node": "L",
+          "srlg_id": "F1"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:SL2",
+        "props": {
+          "dest_node": "U2",
+          "name": "SL2",
+          "source_node": "L",
+          "srlg_id": "F1"
+        }
+      }
+    ],
+    "relations": []
+  },
+  "queries": [
+    {
+      "source": "device:L",
+      "depth": 1,
+      "spof_removed": [
+        "设备 device:U1 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+        "设备 device:U2 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)"
+      ],
+      "spof_added": [
+        "设备 device:U1 失去与故障源相连的 1 条链路，当前已无剩余可用上行，将完全失联 (SPOF)",
+        "设备 device:U2 失去与故障源相连的 1 条链路，当前已无剩余可用上行，将完全失联 (SPOF)"
+      ]
+    }
+  ]
+}

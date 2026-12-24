@@ -1,0 +1,24 @@
+{
+  "description": "孤立的设备：没有任何邻居，结果为空，走低风险默认建议。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:N",
+        "props": {
+          "name": "N",
+          "serial_number": "N"
+        }
+      }
+    ],
+    "relations": []
+  },
+  "queries": [
+    {
+      "source": "device:N",
+      "depth": 3
+    }
+  ]
+}

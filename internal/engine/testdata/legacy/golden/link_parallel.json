@@ -1,0 +1,202 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "link_parallel",
+  "results": [
+    {
+      "source": "device:S",
+      "depth": 1,
+      "result": {
+        "source_node": "device:S",
+        "source_label": "Device",
+        "blast_radius_level": "LOW",
+        "risk_score": 5,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 1,
+          "total_interfaces": 0,
+          "total_links": 2,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:P",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": [
+            {
+              "uri": "link:L1",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:L2",
+              "label": "Link",
+              "distance": 1
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:P",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "link:L1",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:L2",
+            "label": "Link",
+            "distance": 1
+          }
+        ],
+        "affected_rels": []
+      }
+    },
+    {
+      "source": "device:P",
+      "depth": 1,
+      "result": {
+        "source_node": "device:P",
+        "source_label": "Device",
+        "blast_radius_level": "HIGH",
+        "risk_score": 45,
+        "max_depth": 1,
+        "summary": {
+          "total_devices": 3,
+          "total_interfaces": 0,
+          "total_links": 4,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:R",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:S",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:U",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": [
+            {
+              "uri": "link:L1",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:L2",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:L3",
+              "label": "Link",
+              "distance": 1
+            },
+            {
+              "uri": "link:L4",
+              "label": "Link",
+              "distance": 1
+            }
+          ]
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [
+          "设备 device:R 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+          "设备 device:S 失去与故障源相连的 2 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)",
+          "设备 device:U 失去与故障源相连的 1 条链路，当前剩余可用上行仅为 0 条，退化为单点故障 (SPOF)"
+        ],
+        "suggested_actions": [
+          "【预警】多台邻接设备已退化为单挂节点，请严禁在此期间进行相邻拓扑区的并行割接操作。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:R",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:S",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:U",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "link:L1",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:L2",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:L3",
+            "label": "Link",
+            "distance": 1
+          },
+          {
+            "uri": "link:L4",
+            "label": "Link",
+            "distance": 1
+          }
+        ],
+        "affected_rels": []
+      }
+    }
+  ]
+}

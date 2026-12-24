@@ -1,0 +1,115 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "control_plane",
+  "results": [
+    {
+      "source": "device:D1",
+      "depth": 2,
+      "result": {
+        "source_node": "device:D1",
+        "source_label": "Device",
+        "blast_radius_level": "LOW",
+        "risk_score": 15,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 1,
+          "total_interfaces": 1,
+          "total_links": 0,
+          "total_protocols": 2,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:D2",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [
+            {
+              "uri": "iface:D1_GE0/0/1",
+              "label": "Interface",
+              "distance": 1
+            }
+          ],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [
+            {
+              "uri": "isis:100",
+              "label": "ISIS",
+              "distance": 2
+            }
+          ],
+          "bgp": [
+            {
+              "uri": "bgp:10.0.0.2",
+              "label": "BGP",
+              "distance": 1
+            }
+          ]
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "bgp:10.0.0.2",
+            "label": "BGP",
+            "distance": 1
+          },
+          {
+            "uri": "device:D2",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "iface:D1_GE0/0/1",
+            "label": "Interface",
+            "distance": 1
+          },
+          {
+            "uri": "isis:100",
+            "label": "ISIS",
+            "distance": 2
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "BGP_PEER",
+            "from": "bgp:10.0.0.2",
+            "to": "device:D1"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:D1",
+            "to": "device:D2"
+          },
+          {
+            "type": "HAS_INTERFACE",
+            "from": "device:D1",
+            "to": "iface:D1_GE0/0/1"
+          },
+          {
+            "type": "RUNS_ISIS",
+            "from": "iface:D1_GE0/0/1",
+            "to": "isis:100"
+          }
+        ]
+      }
+    }
+  ]
+}

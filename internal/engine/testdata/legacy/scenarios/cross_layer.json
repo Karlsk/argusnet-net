@@ -1,0 +1,240 @@
+{
+  "description": "跨层穿透图（与 crossLayerGraph 夹具同源）：物理、协议、隧道、SegmentList、VPN、Network_Slice 与 SPOF 全部涉及；另以接口为故障源查一次。两台设备带继承链标签，旧版在这份图上取错标签，对比基线是 cross_layer_single_label 的 golden。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "BGP"
+        ],
+        "uri": "bgp:192.168.1.2",
+        "props": {
+          "peer_ip": "192.168.1.2"
+        }
+      },
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:Core-R01",
+        "props": {
+          "name": "Core-R01",
+          "serial_number": "Core-R01"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Core-R03",
+        "props": {
+          "name": "Core-R03",
+          "serial_number": "Core-R03"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Egress-01",
+        "props": {
+          "name": "Egress-01"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:Ingress-01",
+        "props": {
+          "name": "Ingress-01"
+        }
+      },
+      {
+        "labels": [
+          "Resource",
+          "Device"
+        ],
+        "uri": "device:Peer-R02",
+        "props": {
+          "name": "Peer-R02",
+          "serial_number": "Peer-R02"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:Core-R01_GE1/0/1",
+        "props": {
+          "device_serial": "Core-R01",
+          "name": "GE1/0/1"
+        }
+      },
+      {
+        "labels": [
+          "ISIS"
+        ],
+        "uri": "isis:100_GE1/0/1",
+        "props": {
+          "process": "100"
+        }
+      },
+      {
+        "labels": [
+          "Link"
+        ],
+        "uri": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+        "props": {
+          "bandwidth": "100G",
+          "dest_node": "Peer-R02",
+          "source_node": "Core-R01"
+        }
+      },
+      {
+        "labels": [
+          "SegmentList"
+        ],
+        "uri": "segment_list:SL1",
+        "props": {
+          "hops": [
+            "device:Ingress-01",
+            "Core-R01",
+            "device:Egress-01"
+          ]
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:S1",
+        "props": {
+          "has_protection": false,
+          "name": "Critical-Fin-Slice",
+          "vpn_id": "V1"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:S2",
+        "props": {
+          "has_protection": true,
+          "name": "Video-Slice",
+          "vpn_id": "V1"
+        }
+      },
+      {
+        "labels": [
+          "Network_Slice"
+        ],
+        "uri": "slice:S3",
+        "props": {
+          "name": "Cloud-Slice",
+          "path_count": 2,
+          "vpn_id": "V2"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T1",
+        "props": {
+          "name": "SRv6-Policy-01",
+          "src_device": "device:Core-R01"
+        }
+      },
+      {
+        "labels": [
+          "Tunnel"
+        ],
+        "uri": "tunnel:T2",
+        "props": {
+          "dst_device": "device:Egress-01",
+          "name": "SRv6-Policy-02",
+          "src_device": "device:Ingress-01"
+        }
+      },
+      {
+        "labels": [
+          "VPN"
+        ],
+        "uri": "vpn:V1",
+        "props": {
+          "name": "Finance-L3VPN",
+          "vpn_id": "V1"
+        }
+      },
+      {
+        "labels": [
+          "VPN"
+        ],
+        "uri": "vpn:V2",
+        "props": {
+          "name": "Cloud-L3VPN",
+          "vpn_id": "V2"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "BGP_PEER",
+        "from": "bgp:192.168.1.2",
+        "to": "device:Core-R01"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Core-R01",
+        "to": "device:Peer-R02"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:Core-R01",
+        "to": "iface:Core-R01_GE1/0/1"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:Peer-R02",
+        "to": "device:Core-R03"
+      },
+      {
+        "type": "RUNS_ISIS",
+        "from": "iface:Core-R01_GE1/0/1",
+        "to": "isis:100_GE1/0/1"
+      },
+      {
+        "type": "ENDPOINT",
+        "from": "link:Core-R01_GE1/0/1--Peer-R02_GE1/0/1",
+        "to": "iface:Core-R01_GE1/0/1"
+      },
+      {
+        "type": "SEGMENT_LIST_OF",
+        "from": "segment_list:SL1",
+        "to": "tunnel:T2"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T1",
+        "to": "vpn:V1"
+      },
+      {
+        "type": "TUNNEL_FOR",
+        "from": "tunnel:T2",
+        "to": "vpn:V2"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:Core-R01",
+      "depth": 2
+    },
+    {
+      "source": "iface:Core-R01_GE1/0/1",
+      "depth": 2
+    }
+  ]
+}

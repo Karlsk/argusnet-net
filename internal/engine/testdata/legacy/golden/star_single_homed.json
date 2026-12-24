@@ -1,0 +1,127 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "star_single_homed",
+  "results": [
+    {
+      "source": "device:S",
+      "depth": 2,
+      "result": {
+        "source_node": "device:S",
+        "source_label": "Device",
+        "blast_radius_level": "MEDIUM",
+        "risk_score": 25,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 5,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [
+            {
+              "uri": "device:P1",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:P2",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:P3",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:P4",
+              "label": "Device",
+              "distance": 1
+            },
+            {
+              "uri": "device:P5",
+              "label": "Device",
+              "distance": 1
+            }
+          ],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:P1",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:P2",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:P3",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:P4",
+            "label": "Device",
+            "distance": 1
+          },
+          {
+            "uri": "device:P5",
+            "label": "Device",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:P1"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:P2"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:P3"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:P4"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:P5"
+          }
+        ]
+      }
+    }
+  ]
+}

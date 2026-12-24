@@ -1,0 +1,86 @@
+{
+  "captured_from": "d55f611",
+  "scenario": "multi_label",
+  "results": [
+    {
+      "source": "device:S",
+      "depth": 2,
+      "result": {
+        "source_node": "device:S",
+        "source_label": "Resource",
+        "blast_radius_level": "LOW",
+        "risk_score": 0,
+        "max_depth": 2,
+        "summary": {
+          "total_devices": 0,
+          "total_interfaces": 0,
+          "total_links": 0,
+          "total_protocols": 0,
+          "total_tunnels": 0,
+          "total_vpns": 0,
+          "total_slices": 0,
+          "interrupted_services": 0,
+          "degraded_services": 0
+        },
+        "physical_impact": {
+          "devices": [],
+          "interfaces": [],
+          "links": []
+        },
+        "protocol_impact": {
+          "isis": [],
+          "bgp": []
+        },
+        "service_layer": {
+          "interrupted_slices": [],
+          "degraded_slices": [],
+          "affected_tunnels": [],
+          "affected_vpns": []
+        },
+        "spof_risks": [],
+        "suggested_actions": [
+          "影响范围仅限于边缘节点或局部拓扑，控制面协议已完成收敛，建议在操作完成后创建快照做状态核验。"
+        ],
+        "affected_nodes": [
+          {
+            "uri": "device:A",
+            "label": "Resource",
+            "distance": 1
+          },
+          {
+            "uri": "device:B",
+            "label": "Resource",
+            "distance": 2
+          },
+          {
+            "uri": "device:C",
+            "label": "Resource",
+            "distance": 1
+          }
+        ],
+        "affected_rels": [
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:A",
+            "to": "device:B"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:B",
+            "to": "device:C"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:C",
+            "to": "device:S"
+          },
+          {
+            "type": "CONNECTS_TO",
+            "from": "device:S",
+            "to": "device:A"
+          }
+        ]
+      }
+    }
+  ]
+}

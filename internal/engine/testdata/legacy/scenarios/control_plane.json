@@ -1,0 +1,86 @@
+{
+  "description": "带接口与控制面会话的单挂邻居：HAS_INTERFACE、RUNS_ISIS、入向的 BGP_PEER 与 CONNECTS_TO 混合。旧版对只连着故障源的 D2 不输出 SPOF，当前按完全失联告警。",
+  "graph": {
+    "nodes": [
+      {
+        "labels": [
+          "BGP"
+        ],
+        "uri": "bgp:10.0.0.2",
+        "props": {
+          "peer_ip": "10.0.0.2"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D1",
+        "props": {
+          "name": "D1",
+          "serial_number": "D1"
+        }
+      },
+      {
+        "labels": [
+          "Device"
+        ],
+        "uri": "device:D2",
+        "props": {
+          "name": "D2",
+          "serial_number": "D2"
+        }
+      },
+      {
+        "labels": [
+          "Interface"
+        ],
+        "uri": "iface:D1_GE0/0/1",
+        "props": {
+          "device_serial": "D1",
+          "name": "GE0/0/1"
+        }
+      },
+      {
+        "labels": [
+          "ISIS"
+        ],
+        "uri": "isis:100",
+        "props": {
+          "process": "100"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "type": "BGP_PEER",
+        "from": "bgp:10.0.0.2",
+        "to": "device:D1"
+      },
+      {
+        "type": "CONNECTS_TO",
+        "from": "device:D1",
+        "to": "device:D2"
+      },
+      {
+        "type": "HAS_INTERFACE",
+        "from": "device:D1",
+        "to": "iface:D1_GE0/0/1"
+      },
+      {
+        "type": "RUNS_ISIS",
+        "from": "iface:D1_GE0/0/1",
+        "to": "isis:100"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "source": "device:D1",
+      "depth": 2,
+      "spof_added": [
+        "设备 device:D2 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)"
+      ]
+    }
+  ]
+}
