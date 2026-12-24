@@ -29,7 +29,7 @@ type ImpactResult struct {
 	PhysicalImpact   PhysicalImpact `json:"physical_impact"`    // 物理层波及 (设备、接口、链路)
 	ProtocolImpact   ProtocolImpact `json:"protocol_impact"`    // 路由协议层波及 (ISIS会话、BGP对等体)
 	ServiceImpact    ServiceImpact  `json:"service_layer"`      // 业务层波及 (完全中断业务 vs 降级切换业务)
-	SPOFRisks        []string       `json:"spof_risks"`         // 失去冗余退化为单挂的设备/节点列表
+	SPOFRisks        []string       `json:"spof_risks"`         // 失去冗余退化为单挂或完全失联的邻居设备告警
 	SuggestedActions []string       `json:"suggested_actions"`  // 算法给出的应急处置建议
 	AffectedNodes    []AffectedNode `json:"affected_nodes"`     // 受影响节点扁平列表 (保持向后兼容)
 	AffectedRels     []AffectedRel  `json:"affected_rels"`      // 受影响关系列表 (保持向后兼容)
@@ -569,75 +569,113 @@ func (e *ImpactEngine) evaluateSliceRedundancy(idx *impactGraphIndex, res *Impac
 	}
 }
 
-// evaluateSPOFRisks 检测失去冗余退化为单挂（Single Point of Failure）的邻居节点。
+// SPOF 告警文案。剩余 1 条是失去冗余后的降级，剩余 0 条是完全失联，两者分开表述。
+const (
+	// spofMsgDegradedDirect：图边模型下邻居失去连向故障源的边后只剩 1 条上行。
+	spofMsgDegradedDirect = "设备 %s 失去主上行，当前剩余上行数仅为 %d 条，存在单点故障 (SPOF) 风险"
+	// spofMsgIsolatedDirect：图边模型下邻居与故障源直连且再无其他设备边。
+	spofMsgIsolatedDirect = "设备 %s 已失去与故障源相连的全部链路，当前剩余可用链路为 0 条，将完全失联 (SPOF)"
+	// spofMsgDegradedLink：Link 模型下邻居失去连向故障源的链路后只剩 1 条上行。
+	spofMsgDegradedLink = "设备 %s 失去与故障源相连的 %d 条链路，当前剩余可用上行仅为 %d 条，退化为单点故障 (SPOF)"
+	// spofMsgIsolatedLink：Link 模型下邻居失去连向故障源的链路后已无剩余上行。
+	spofMsgIsolatedLink = "设备 %s 失去与故障源相连的 %d 条链路，当前已无剩余可用上行，将完全失联 (SPOF)"
+)
+
+// connectsWith 设备之间承载拓扑邻接的图边类型。
+const connectsWith = "CONNECTS_TO"
+
+// spofEdgeCount 设备的无向 CONNECTS_TO 图边统计。
+type spofEdgeCount struct {
+	lost      int // 连向故障源的边数
+	remaining int // 其余对端为 Device 的边数
+}
+
+// spofLinkCount 设备参与的现实 Link 统计。
+type spofLinkCount struct {
+	total  int // 去重后的链路总数
+	failed int // 其中一端是故障源的链路数
+}
+
+// evaluateSPOFRisks 检测失去冗余退化为单挂（Single Point of Failure）或完全失联的邻居设备。
+// 每台设备最多输出一条告警：剩余 1 条按降级告警，与故障源直连且剩余 0 条按完全失联告警。
+// 设备同时建模了 Link 节点时，剩余 0 条的场景以 Link 统计为准，避免重复告警或在链路仍有冗余时误报。
 func (e *ImpactEngine) evaluateSPOFRisks(idx *impactGraphIndex, sourceURI string, res *ImpactResult) {
-	rawSourceID := cleanEntityID(sourceURI)
-
 	for _, dev := range res.PhysicalImpact.Devices {
-		peerRawID := cleanEntityID(dev.URI)
-
-		// 1. 直接图边统计（无向 CONNECTS_TO，同时遍历 outRels 与 inRels）
-		var remainingConnectsTo int
-		for _, r := range idx.outRels[dev.URI] {
-			if r.Type != "CONNECTS_TO" || r.To == sourceURI {
-				continue
-			}
-			if other, ok := idx.nodeByURI[r.To]; ok && hasLabel(other, "Device") {
-				remainingConnectsTo++
-			}
-		}
-		for _, r := range idx.inRels[dev.URI] {
-			if r.Type != "CONNECTS_TO" || r.From == sourceURI {
-				continue
-			}
-			if other, ok := idx.nodeByURI[r.From]; ok && hasLabel(other, "Device") {
-				remainingConnectsTo++
-			}
-		}
-		if remainingConnectsTo > 0 {
-			if remainingConnectsTo <= 1 {
-				res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(
-					"设备 %s 失去主上行，当前剩余上行数仅为 %d 条，存在单点故障 (SPOF) 风险",
-					dev.URI, remainingConnectsTo,
-				))
-				continue
-			}
+		edges := countDeviceEdges(idx, dev.URI, sourceURI)
+		if edges.remaining == 1 {
+			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgDegradedDirect, dev.URI, edges.remaining))
+			continue
 		}
 
-		// 2. 现实 Link 桥接统计（去重统计总链路数与连接源节点的故障链路数）
-		seenLinks := make(map[string]struct{})
-		var total, failed int
-		countLinks := func(links []*assembler.Node) {
-			for _, l := range links {
-				if _, dup := seenLinks[l.URI]; dup {
-					continue
-				}
-				seenLinks[l.URI] = struct{}{}
-				total++
-				src := propString(l.Props, "source_node")
-				dst := propString(l.Props, "dest_node")
-				matchesPeerSrc := src == peerRawID || src == dev.URI
-				matchesPeerDst := dst == peerRawID || dst == dev.URI
-				matchesSrcEnd := src == rawSourceID || src == sourceURI
-				matchesDstEnd := dst == rawSourceID || dst == sourceURI
-				if (matchesPeerSrc && matchesDstEnd) || (matchesSrcEnd && matchesPeerDst) {
-					failed++
-				}
-			}
-		}
-		countLinks(idx.linksByEndpoint[peerRawID])
-		if dev.URI != peerRawID {
-			countLinks(idx.linksByEndpoint[dev.URI])
-		}
-
-		remaining := total - failed
-		if total > 0 && remaining <= 1 {
-			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(
-				"设备 %s 失去与故障源相连的 %d 条链路，当前剩余可用上行仅为 %d 条，退化为单点故障 (SPOF)",
-				dev.URI, failed, remaining,
-			))
+		links := countPeerLinks(idx, dev.URI, sourceURI)
+		linkRemaining := links.total - links.failed
+		switch {
+		case links.total > 0 && linkRemaining <= 0:
+			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgIsolatedLink, dev.URI, links.failed))
+		case links.total > 0 && linkRemaining == 1:
+			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgDegradedLink, dev.URI, links.failed, linkRemaining))
+		case links.total == 0 && edges.remaining == 0 && edges.lost > 0:
+			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgIsolatedDirect, dev.URI))
 		}
 	}
+}
+
+// countDeviceEdges 统计设备的无向 CONNECTS_TO 图边（同时遍历出向与入向）。
+func countDeviceEdges(idx *impactGraphIndex, devURI, sourceURI string) spofEdgeCount {
+	count := spofEdgeCount{}
+	countPeer := func(peerURI string) {
+		if peerURI == sourceURI {
+			count.lost++
+			return
+		}
+		if other, ok := idx.nodeByURI[peerURI]; ok && hasLabel(other, "Device") {
+			count.remaining++
+		}
+	}
+	for _, r := range idx.outRels[devURI] {
+		if r.Type == connectsWith {
+			countPeer(r.To)
+		}
+	}
+	for _, r := range idx.inRels[devURI] {
+		if r.Type == connectsWith {
+			countPeer(r.From)
+		}
+	}
+	return count
+}
+
+// countPeerLinks 统计设备参与的现实 Link，按 URI 去重。
+func countPeerLinks(idx *impactGraphIndex, devURI, sourceURI string) spofLinkCount {
+	peerRawID := cleanEntityID(devURI)
+	rawSourceID := cleanEntityID(sourceURI)
+	count := spofLinkCount{}
+	seen := make(map[string]struct{})
+
+	countLinks := func(links []*assembler.Node) {
+		for _, l := range links {
+			if _, dup := seen[l.URI]; dup {
+				continue
+			}
+			seen[l.URI] = struct{}{}
+			count.total++
+			src := propString(l.Props, "source_node")
+			dst := propString(l.Props, "dest_node")
+			peerAtSrc := src == peerRawID || src == devURI
+			peerAtDst := dst == peerRawID || dst == devURI
+			sourceAtSrc := src == rawSourceID || src == sourceURI
+			sourceAtDst := dst == rawSourceID || dst == sourceURI
+			if (peerAtSrc && sourceAtDst) || (sourceAtSrc && peerAtDst) {
+				count.failed++
+			}
+		}
+	}
+
+	countLinks(idx.linksByEndpoint[peerRawID])
+	if devURI != peerRawID {
+		countLinks(idx.linksByEndpoint[devURI])
+	}
+	return count
 }
 
 // calculateRiskAndRecommendations 计算综合风险得分并输出处置建议。
