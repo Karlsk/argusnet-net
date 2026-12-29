@@ -1032,8 +1032,8 @@ type mockBastionShell struct {
 	output string
 }
 
-func (s *mockBastionShell) Exec(_ context.Context, cmd string, _ int) (string, bool, error) {
-	return cmd + "\r\n" + s.output + "\r\n<NE8000>\r\n", false, nil
+func (s *mockBastionShell) Exec(_ context.Context, cmd string, _ int) (string, bastion.ShellReadState, error) {
+	return cmd + "\r\n" + s.output + "\r\n<NE8000>\r\n", bastion.ShellReadState{}, nil
 }
 func (s *mockBastionShell) Close() error { return nil }
 

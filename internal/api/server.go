@@ -42,7 +42,7 @@ func NewServer() *Server {
 
 	// 全局中间件链：Recovery → CORS → RequestID → Logger → Tracing → Metrics → RateLimit → CircuitBreaker
 	engine.Use(
-		gin.Recovery(),              // panic 恢复
+		middleware.Recovery(),       // panic 恢复
 		middleware.CORS(),           // 跨域
 		middleware.RequestID(),      // 请求 ID
 		middleware.Logger(),         // 请求日志
@@ -99,6 +99,7 @@ type HandlerDeps struct {
 	BastionGateway    *bastion.Gateway
 	WebSSHTicketStore *bastion.TicketStore
 	WebSSHDialer      bastion.InteractiveDialer
+	CastStore         *bastion.CastStore
 }
 
 // RegisterRoutes 注册全部 API 路由。
@@ -237,9 +238,12 @@ func (s *Server) RegisterRoutes(deps *HandlerDeps) {
 			deps.WebSSHTicketStore,
 			deps.BastionConfig,
 			deps.WebSSHDialer,
+			handlers.WithCastStore(deps.CastStore),
 		)
 		s.router.POST("/webssh/tickets", webSSHH.IssueTicket)
 		s.router.GET("/webssh/:device_uid", webSSHH.ServeWebSSH)
+		// 显式匹配尾斜杠，避免 Gin 在进入中间件前将含票据的重定向地址写入调试日志。
+		s.router.GET("/webssh/:device_uid/", webSSHH.ServeWebSSH)
 		s.router.GET("/bastion/audits/:id/cast", webSSHH.DownloadAuditCast)
 	}
 

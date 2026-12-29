@@ -142,13 +142,13 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 		{
 			Name:        "run_huawei_readonly_cli",
 			DisplayName: "华为设备受控只读 CLI 诊断",
-			Description: "经 AI 专属只读 SSH 连接池、单设备 1+8 有界串行队列、15s 缓存与白名单硬拦截执行华为 VRPv8 只读诊断命令，并记录全量 PG17 审计",
+			Description: "经 AI 专属只读 SSH 连接池、单设备 1+8 有界串行队列、15s 缓存与白名单硬拦截执行华为 VRPv8 只读诊断命令，并记录全量 PG17 审计。无过滤的路由表全表查询（display ip/ipv6/bgp … routing-table）会被拦截（400061），请带前缀等查询参数或 | include 管道过滤",
 			Category:    "受控终端诊断",
 			Type:        "read_only",
 			RiskLevel:   "low",
 			Parameters: []MCPParameter{
 				{Name: "device_uid", Type: "string", Required: true, Description: "目标设备 UID 或 serial_number（自动剥离 device: 前缀）", Example: "NJ-SCT-R01"},
-				{Name: "command", Type: "string", Required: true, Description: "白名单允许的华为 VRPv8 只读命令（display/安全 ping/tracert）", Example: "display optical-module brief"},
+				{Name: "command", Type: "string", Required: true, Description: "白名单允许的华为 VRPv8 只读命令（display/安全 ping/tracert）；无过滤的路由表全表（display ip/ipv6/bgp … routing-table）会被拦截，请带前缀等查询参数或 | include 管道过滤", Example: "display optical-module brief"},
 				{Name: "trace_id", Type: "string", Required: false, Description: "链路追踪 ID，用于关联审计日志", Example: "inc-20261215-001"},
 				{Name: "caller_id", Type: "string", Required: false, Description: "调用方 Agent 标识", Example: "p4_rca_agent"},
 			},

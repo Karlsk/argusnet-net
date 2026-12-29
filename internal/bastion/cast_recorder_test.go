@@ -17,7 +17,7 @@ import (
 
 func TestCastRecorder_ValidAsciinemaV2AndMonotonicTimestamps(t *testing.T) {
 	baseDir := t.TempDir()
-	rec, err := NewCastRecorder(baseDir, "sess-001", 120, 36, "NJ-PE-01 (10.0.0.1)", DefaultCastMaxBytes)
+	rec, err := NewCastStore(baseDir).NewRecorder("sess-001", 120, 36, "NJ-PE-01 (10.0.0.1)", DefaultCastMaxBytes)
 	require.NoError(t, err)
 
 	rel := rec.RelPath()
@@ -80,7 +80,7 @@ func TestCastRecorder_ValidAsciinemaV2AndMonotonicTimestamps(t *testing.T) {
 func TestCastRecorder_MaxBytesStopWritingGracefully(t *testing.T) {
 	baseDir := t.TempDir()
 	// 设极小上限（256 字节）验证超限止写且文件保持合法 JSONL
-	rec, err := NewCastRecorder(baseDir, "sess-cap", 80, 24, "cap-test", 256)
+	rec, err := NewCastStore(baseDir).NewRecorder("sess-cap", 80, 24, "cap-test", 256)
 	require.NoError(t, err)
 
 	for range 20 {
@@ -105,7 +105,7 @@ func TestCastRecorder_MaxBytesStopWritingGracefully(t *testing.T) {
 
 func TestCastRecorder_InvalidSessionIDRejected(t *testing.T) {
 	baseDir := t.TempDir()
-	_, err := NewCastRecorder(baseDir, "../../etc/passwd", 80, 24, "bad", 1024)
+	_, err := NewCastStore(baseDir).NewRecorder("../../etc/passwd", 80, 24, "bad", 1024)
 	assert.Error(t, err)
 }
 
@@ -125,7 +125,7 @@ func TestCleanupExpiredCasts(t *testing.T) {
 	require.NoError(t, os.WriteFile(oldFile, []byte(`{"version":2}`+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(recentFile, []byte(`{"version":2}`+"\n"), 0o600))
 
-	removed, err := CleanupExpiredCasts(baseDir, 90)
+	removed, err := NewCastStore(baseDir).CleanupExpiredCasts(90)
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
 
@@ -138,7 +138,7 @@ func TestCleanupExpiredCasts(t *testing.T) {
 
 func TestCastRecorder_GzipOnClose_AtomicityAndIntegrity(t *testing.T) {
 	baseDir := t.TempDir()
-	rec, err := NewCastRecorder(baseDir, "sess-gz-01", 120, 36, "hw-64 (10.0.0.1)", DefaultCastMaxBytes)
+	rec, err := NewCastStore(baseDir).NewRecorder("sess-gz-01", 120, 36, "hw-64 (10.0.0.1)", DefaultCastMaxBytes)
 	require.NoError(t, err)
 	rec.EnableGzipOnClose(true)
 
@@ -198,7 +198,7 @@ func TestCleanupExpiredCasts_IncludesGzippedFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(oldGz, []byte("gz-old"), 0o600))
 	require.NoError(t, os.WriteFile(recentGz, []byte("gz-new"), 0o600))
 
-	removed, err := CleanupExpiredCasts(baseDir, 90)
+	removed, err := NewCastStore(baseDir).CleanupExpiredCasts(90)
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
 
@@ -231,13 +231,13 @@ func TestEnforceCastDiskQuota_OldestFirstAndEmptyDirCleanup(t *testing.T) {
 	require.NoError(t, os.Chtimes(f3, now.Add(-1*time.Hour), now.Add(-1*time.Hour)))
 
 	// 配额 <= 0 不淘汰
-	rem0, freed0, err := EnforceCastDiskQuota(baseDir, 0)
+	rem0, freed0, err := NewCastStore(baseDir).EnforceCastDiskQuota(0)
 	require.NoError(t, err)
 	assert.Equal(t, 0, rem0)
 	assert.Equal(t, int64(0), freed0)
 
 	// 配额 1500 字节（当前 3072 字节）-> 必须按 ModTime 依次删除 oldest.cast 与 middle.cast.gz，保留 newest.cast.gz
-	removed, freed, err := EnforceCastDiskQuota(baseDir, 1500)
+	removed, freed, err := NewCastStore(baseDir).EnforceCastDiskQuota(1500)
 	require.NoError(t, err)
 	assert.Equal(t, 2, removed)
 	assert.Equal(t, int64(2048), freed)
@@ -256,12 +256,12 @@ func TestEnforceCastDiskQuota_OldestFirstAndEmptyDirCleanup(t *testing.T) {
 	assert.NoError(t, err, "baseDir itself must never be removed")
 
 	// 不存在的目录与配额充足场景均返回 0, 0, nil
-	remMissing, freedMissing, err := EnforceCastDiskQuota(filepath.Join(baseDir, "missing"), 1024)
+	remMissing, freedMissing, err := NewCastStore(filepath.Join(baseDir, "missing")).EnforceCastDiskQuota(1024)
 	require.NoError(t, err)
 	assert.Equal(t, 0, remMissing)
 	assert.Equal(t, int64(0), freedMissing)
 
-	remUnder, freedUnder, err := EnforceCastDiskQuota(baseDir, 1024*1024)
+	remUnder, freedUnder, err := NewCastStore(baseDir).EnforceCastDiskQuota(1024 * 1024)
 	require.NoError(t, err)
 	assert.Equal(t, 0, remUnder)
 	assert.Equal(t, int64(0), freedUnder)
@@ -269,7 +269,7 @@ func TestEnforceCastDiskQuota_OldestFirstAndEmptyDirCleanup(t *testing.T) {
 
 func TestCastRecorder_GzipFailureKeepsOriginalRelPath(t *testing.T) {
 	baseDir := t.TempDir()
-	rec, err := NewCastRecorder(baseDir, "sess-gz-fail", 80, 24, "fail-fallback", DefaultCastMaxBytes)
+	rec, err := NewCastStore(baseDir).NewRecorder("sess-gz-fail", 80, 24, "fail-fallback", DefaultCastMaxBytes)
 	require.NoError(t, err)
 	rec.EnableGzipOnClose(true)
 

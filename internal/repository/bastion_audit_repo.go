@@ -19,6 +19,10 @@ import (
 // MaxAuditRawOutputBytes 审计原文落库截断上限（64KB，防止单行过大）。
 const MaxAuditRawOutputBytes = 64 * 1024
 
+// MaxAuditCmdTextBytes 审计命令摘要落库上限（16KB，按字节计且不切断 UTF-8 字符）。
+// AI 单命令与 WebSSH 会话摘要共用该上限；列本身自迁移 000025 起为 TEXT，上限只在这里约束。
+const MaxAuditCmdTextBytes = 16 * 1024
+
 // SSHExecAudit 表示一条受控只读 CLI 或 WebSSH 会话审计记录。
 type SSHExecAudit struct {
 	ID           int64          `json:"id"`
@@ -65,8 +69,9 @@ func truncateAuditRawOutput(raw string) string {
 	return truncateUTF8Bytes(raw, MaxAuditRawOutputBytes)
 }
 
+// truncateAuditCmdText 将超长命令摘要按 16KB 安全截断至完整 UTF-8 字符边界。
 func truncateAuditCmdText(cmd string) string {
-	return truncateUTF8Bytes(cmd, 1024)
+	return truncateUTF8Bytes(cmd, MaxAuditCmdTextBytes)
 }
 
 // ---------------------------------------------------------------------------

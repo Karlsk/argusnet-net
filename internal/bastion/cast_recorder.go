@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +30,7 @@ type castHeader struct {
 // CastRecorder 负责将 WebSSH 终端输出以 Asciinema v2 JSONL 格式按日落盘，
 // 支持单文件体积上限安全止写（不中断人工终端会话）。
 type CastRecorder struct {
+	store       *CastStore
 	mu          sync.Mutex
 	file        *os.File
 	absPath     string
@@ -46,14 +45,25 @@ type CastRecorder struct {
 	nowFn       func() time.Time
 }
 
-// NewCastRecorder 在 <baseDir>/YYYY/MM/DD/<sessionID>.cast 创建 Asciinema v2 录像文件并写入 Header。
-func NewCastRecorder(baseDir, sessionID string, cols, rows int, title string, maxBytes int64) (*CastRecorder, error) {
-	if strings.TrimSpace(baseDir) == "" {
-		return nil, errors.New("cast recorder: baseDir must not be empty")
-	}
+// NewRecorder 在日期目录下创建录像，并在文件可见前登记保护其原始和压缩路径。
+func (s *CastStore) NewRecorder(sessionID string, cols, rows int, title string, maxBytes int64) (*CastRecorder, error) {
 	if !isSafeSessionID(sessionID) {
 		return nil, fmt.Errorf("cast recorder: invalid sessionID %q", sessionID)
 	}
+	now := time.Now()
+	relPath := now.Format("2006/01/02") + "/" + sessionID + ".cast"
+	absPath := filepath.Join(s.baseDir, filepath.FromSlash(relPath))
+	if !s.reserve(absPath) {
+		return nil, fmt.Errorf("cast recorder: session already active: %w", os.ErrExist)
+	}
+	rec, err := s.openRecorder(absPath, relPath, now, cols, rows, title, maxBytes)
+	if err != nil {
+		s.release(absPath)
+	}
+	return rec, err
+}
+
+func (s *CastStore) openRecorder(absPath, relPath string, now time.Time, cols, rows int, title string, maxBytes int64) (*CastRecorder, error) {
 	if cols <= 0 {
 		cols = 120
 	}
@@ -64,18 +74,9 @@ func NewCastRecorder(baseDir, sessionID string, cols, rows int, title string, ma
 		maxBytes = DefaultCastMaxBytes
 	}
 
-	now := time.Now()
-	dateRelDir := now.Format("2006/01/02")
-	relPath := dateRelDir + "/" + sessionID + ".cast"
-	absDir := filepath.Join(baseDir, filepath.FromSlash(dateRelDir))
-	if err := os.MkdirAll(absDir, 0o750); err != nil {
-		return nil, fmt.Errorf("cast recorder: mkdir %s: %w", absDir, err)
-	}
-
-	absPath := filepath.Join(absDir, sessionID+".cast")
-	f, err := os.OpenFile(absPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := s.create(absPath)
 	if err != nil {
-		return nil, fmt.Errorf("cast recorder: open %s: %w", absPath, err)
+		return nil, err
 	}
 
 	hdr := castHeader{
@@ -101,6 +102,7 @@ func NewCastRecorder(baseDir, sessionID string, cols, rows int, title string, ma
 	}
 
 	return &CastRecorder{
+		store:     s,
 		file:      f,
 		absPath:   absPath,
 		relPath:   filepath.ToSlash(relPath),
@@ -182,7 +184,7 @@ func (r *CastRecorder) Capped() bool {
 }
 
 // Close 安全刷盘并关闭底层录像文件（幂等）。
-// 若启用了 Gzip 离线压缩，关闭后原子压缩为 .cast.gz 并删除原明文文件；压缩失败则安全保留原 .cast 绝不丢审计。
+// 若启用了 Gzip 离线压缩，关闭后原子压缩为 .cast.gz 并删除原明文文件；压缩失败时保留仍存在的原文件。
 func (r *CastRecorder) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -194,29 +196,48 @@ func (r *CastRecorder) Close() error {
 	if r.file == nil {
 		return nil
 	}
+	// defer 在此捕获压缩前的原始路径。
+	defer r.store.release(r.absPath)
 	err := r.file.Close()
 	r.file = nil
 	if err != nil {
 		return err
 	}
 
-	if r.gzipOnClose && r.absPath != "" {
-		gzAbs, gzErr := compressCastFileGzip(r.absPath)
-		if gzErr != nil {
-			slog.Warn("cast recorder: gzip compression failed, keeping original .cast",
-				"rel_path", r.relPath,
-				"error", gzErr,
-			)
+	if !r.gzipOnClose {
+		r.checkSource()
+		return nil
+	}
+	gzAbs, gzErr := compressCastFileGzip(r.absPath)
+	if gzErr != nil {
+		if !r.checkSource() {
 			return nil
 		}
-		r.absPath = gzAbs
-		r.relPath += ".gz"
+		slog.Warn("cast recorder: gzip compression failed, keeping original .cast",
+			"rel_path", r.relPath,
+			"error", gzErr,
+		)
+		return nil
 	}
+	r.absPath = gzAbs
+	r.relPath += ".gz"
 	return nil
 }
 
+func (r *CastRecorder) checkSource() bool {
+	if _, err := os.Stat(r.absPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			slog.Error("cast recorder: recording lost, source missing", "rel_path", r.relPath, "error", err)
+		} else {
+			slog.Error("cast recorder: cannot verify source", "rel_path", r.relPath, "error", err)
+		}
+		return false
+	}
+	return true
+}
+
 func compressCastFileGzip(srcPath string) (string, error) {
-	src, err := os.Open(srcPath) //nolint:gosec // srcPath 由 NewCastRecorder 严格校验后生成
+	src, err := os.Open(srcPath) //nolint:gosec // srcPath 由 NewRecorder 严格校验后生成
 	if err != nil {
 		return "", fmt.Errorf("open source cast: %w", err)
 	}
@@ -258,180 +279,6 @@ func compressCastFileGzip(srcPath string) (string, error) {
 		slog.Warn("cast recorder: remove original .cast after gzip failed", "error", rmErr)
 	}
 	return gzPath, nil
-}
-
-// CleanupExpiredCasts 清理 baseDir 下超过 retentionDays 天的过期 .cast / .cast.gz 录像文件及空日期目录。
-func CleanupExpiredCasts(baseDir string, retentionDays int) (int, error) {
-	if strings.TrimSpace(baseDir) == "" || retentionDays <= 0 {
-		return 0, nil
-	}
-	info, err := os.Stat(baseDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("cleanup expired casts: stat %s: %w", baseDir, err)
-	}
-	if !info.IsDir() {
-		return 0, fmt.Errorf("cleanup expired casts: %s is not a directory", baseDir)
-	}
-
-	now := time.Now()
-	cutoff := now.AddDate(0, 0, -retentionDays)
-	cutoffDay := time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, cutoff.Location())
-
-	removed := 0
-	var dirs []string
-
-	walkErr := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != baseDir {
-				dirs = append(dirs, path)
-			}
-			return nil
-		}
-		if !isCastRecordingFile(d.Name()) {
-			return nil
-		}
-
-		expired := false
-		if rel, relErr := filepath.Rel(baseDir, path); relErr == nil {
-			parts := strings.Split(filepath.ToSlash(rel), "/")
-			if len(parts) >= 4 {
-				dateStr := parts[0] + "/" + parts[1] + "/" + parts[2]
-				if day, parseErr := time.ParseInLocation("2006/01/02", dateStr, cutoff.Location()); parseErr == nil {
-					expired = day.Before(cutoffDay)
-				}
-			}
-		}
-		if !expired {
-			if fi, fiErr := d.Info(); fiErr == nil && fi.ModTime().Before(cutoff) {
-				expired = true
-			}
-		}
-
-		if expired {
-			if rmErr := os.Remove(path); rmErr == nil {
-				removed++
-			}
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return removed, fmt.Errorf("cleanup expired casts: walk %s: %w", baseDir, walkErr)
-	}
-
-	// 按路径深度倒序尝试清理空目录，绝不删除 baseDir 本身
-	removeEmptySubdirs(dirs)
-
-	return removed, nil
-}
-
-type castDiskEntry struct {
-	path    string
-	size    int64
-	modTime time.Time
-}
-
-// EnforceCastDiskQuota 检查 baseDir 下全部 .cast / .cast.gz 录像总容量；
-// 当总字节数超过 maxTotalBytes 时，按 ModTime 从最旧优先淘汰直至满足配额并清理空日期目录。
-// maxTotalBytes <= 0 表示不限制总配额。
-func EnforceCastDiskQuota(baseDir string, maxTotalBytes int64) (int, int64, error) {
-	if strings.TrimSpace(baseDir) == "" || maxTotalBytes <= 0 {
-		return 0, 0, nil
-	}
-	info, err := os.Stat(baseDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, 0, nil
-		}
-		return 0, 0, fmt.Errorf("enforce cast disk quota: stat %s: %w", baseDir, err)
-	}
-	if !info.IsDir() {
-		return 0, 0, fmt.Errorf("enforce cast disk quota: %s is not a directory", baseDir)
-	}
-
-	var entries []castDiskEntry
-	var dirs []string
-	var totalBytes int64
-
-	walkErr := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != baseDir {
-				dirs = append(dirs, path)
-			}
-			return nil
-		}
-		if !isCastRecordingFile(d.Name()) {
-			return nil
-		}
-		if fi, fiErr := d.Info(); fiErr == nil {
-			entries = append(entries, castDiskEntry{
-				path:    path,
-				size:    fi.Size(),
-				modTime: fi.ModTime(),
-			})
-			totalBytes += fi.Size()
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return 0, 0, fmt.Errorf("enforce cast disk quota: walk %s: %w", baseDir, walkErr)
-	}
-
-	if totalBytes <= maxTotalBytes {
-		return 0, 0, nil
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		if !entries[i].modTime.Equal(entries[j].modTime) {
-			return entries[i].modTime.Before(entries[j].modTime)
-		}
-		return entries[i].path < entries[j].path
-	})
-
-	removed := 0
-	var freedBytes int64
-	for _, entry := range entries {
-		if totalBytes <= maxTotalBytes {
-			break
-		}
-		if rmErr := os.Remove(entry.path); rmErr == nil {
-			removed++
-			freedBytes += entry.size
-			totalBytes -= entry.size
-		}
-	}
-
-	if removed > 0 {
-		removeEmptySubdirs(dirs)
-		slog.Warn("bastion cast disk quota exceeded: evicted oldest recordings",
-			"removed_files", removed,
-			"freed_bytes", freedBytes,
-			"remaining_bytes", totalBytes,
-			"quota_bytes", maxTotalBytes,
-		)
-	}
-	return removed, freedBytes, nil
-}
-
-func isCastRecordingFile(name string) bool {
-	return strings.HasSuffix(name, ".cast") || strings.HasSuffix(name, ".cast.gz")
-}
-
-func removeEmptySubdirs(dirs []string) {
-	sort.Slice(dirs, func(i, j int) bool {
-		return len(dirs[i]) > len(dirs[j])
-	})
-	for _, dir := range dirs {
-		_ = os.Remove(dir) // 仅空目录会被删除，非空目录忽略错误
-	}
 }
 
 func isSafeSessionID(id string) bool {

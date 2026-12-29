@@ -32,12 +32,12 @@ const testAESKey = "0123456789abcdef0123456789abcdef"
 
 type mockShell struct {
 	id         int
-	execFn     func(ctx context.Context, cmd string) (string, bool, error)
+	execFn     func(ctx context.Context, cmd string) (string, ShellReadState, error)
 	closed     atomic.Bool
 	closeCount atomic.Int32
 }
 
-func (s *mockShell) Exec(ctx context.Context, cmd string, _ int) (string, bool, error) {
+func (s *mockShell) Exec(ctx context.Context, cmd string, _ int) (string, ShellReadState, error) {
 	return s.execFn(ctx, cmd)
 }
 
@@ -119,7 +119,7 @@ func TestGateway_BoundedQueue_1Plus8_AndFastFail(t *testing.T) {
 		dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 			return &mockShell{
 				id: seq,
-				execFn: func(_ context.Context, cmd string) (string, bool, error) {
+				execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
 					cur := active.Add(1)
 					for {
 						prev := maxActive.Load()
@@ -129,7 +129,7 @@ func TestGateway_BoundedQueue_1Plus8_AndFastFail(t *testing.T) {
 					}
 					time.Sleep(15 * time.Millisecond)
 					active.Add(-1)
-					return cmd + "\r\nOK-" + cmd + "\r\n<R1>\r\n", false, nil
+					return cmd + "\r\nOK-" + cmd + "\r\n<R1>\r\n", ShellReadState{}, nil
 				},
 			}, nil
 		},
@@ -178,12 +178,12 @@ func TestGateway_BoundedQueue_1Plus8_AndFastFail(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	firstEntered := make(chan struct{})
 	var firstOnce sync.Once
-	dialer.shells[0].execFn = func(_ context.Context, cmd string) (string, bool, error) {
+	dialer.shells[0].execFn = func(_ context.Context, cmd string) (string, ShellReadState, error) {
 		firstOnce.Do(func() {
 			close(firstEntered)
 			<-releaseFirst
 		})
-		return cmd + "\r\nOK\r\n<R1>\r\n", false, nil
+		return cmd + "\r\nOK\r\n<R1>\r\n", ShellReadState{}, nil
 	}
 
 	var busyCount atomic.Int32
@@ -259,11 +259,11 @@ func TestGateway_Singleflight_CoalesceCancelIsolation_AndCache(t *testing.T) {
 		dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 			return &mockShell{
 				id: seq,
-				execFn: func(_ context.Context, cmd string) (string, bool, error) {
+				execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
 					execHits.Add(1)
 					startOnce.Do(func() { close(execStarted) })
 					<-releaseExec
-					return cmd + "\r\nShared-Output\r\n<R2>\r\n", false, nil
+					return cmd + "\r\nShared-Output\r\n<R2>\r\n", ShellReadState{}, nil
 				},
 			}, nil
 		},
@@ -370,13 +370,13 @@ func TestGateway_DirtyShellDestroyedOnTimeoutAndRebuild(t *testing.T) {
 		dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 			return &mockShell{
 				id: seq,
-				execFn: func(ctx context.Context, cmd string) (string, bool, error) {
+				execFn: func(ctx context.Context, cmd string) (string, ShellReadState, error) {
 					if seq == 1 {
 						// 第 1 个 Shell 模拟卡死超时
 						<-ctx.Done()
-						return "PARTIAL-DIRTY-BYTES", true, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
+						return "PARTIAL-DIRTY-BYTES", ShellReadState{Dirty: true}, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
 					}
-					return cmd + "\r\nCLEAN-FROM-SHELL-2\r\n<R3>\r\n", false, nil
+					return cmd + "\r\nCLEAN-FROM-SHELL-2\r\n<R3>\r\n", ShellReadState{}, nil
 				},
 			}, nil
 		},
@@ -418,8 +418,8 @@ func TestPool_IdleCleanupAndCredSignatureInvalidation(t *testing.T) {
 		dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 			return &mockShell{
 				id: seq,
-				execFn: func(_ context.Context, cmd string) (string, bool, error) {
-					return cmd + "\r\nOK\r\n<R1>\r\n", false, nil
+				execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
+					return cmd + "\r\nOK\r\n<R1>\r\n", ShellReadState{}, nil
 				},
 			}, nil
 		},
@@ -433,12 +433,12 @@ func TestPool_IdleCleanupAndCredSignatureInvalidation(t *testing.T) {
 	defer func() { _ = p.Close() }()
 
 	t1 := DialTarget{Host: "10.0.0.1", Port: 22, Username: "u1", CredSig: "sig-v1"}
-	if _, err := p.Exec(context.Background(), "R1", t1, "display version", maxStreamReadBytes); err != nil {
+	if _, _, err := p.Exec(context.Background(), "R1", t1, "display version", maxStreamReadBytes); err != nil {
 		t.Fatalf("Exec #1 error = %v", err)
 	}
 	// 凭据签名变化 -> 关闭旧连接并重拨
 	t2 := DialTarget{Host: "10.0.0.1", Port: 22, Username: "u1", CredSig: "sig-v2"}
-	if _, err := p.Exec(context.Background(), "R1", t2, "display version", maxStreamReadBytes); err != nil {
+	if _, _, err := p.Exec(context.Background(), "R1", t2, "display version", maxStreamReadBytes); err != nil {
 		t.Fatalf("Exec #2 error = %v", err)
 	}
 	if !dialer.shells[0].closed.Load() || dialer.dialHits.Load() != 2 {
@@ -616,7 +616,7 @@ func TestDefaultSSHDialer_MockSSHServer_EndToEnd(t *testing.T) {
 		Host: host, Port: port, Username: "netops", AuthType: "PASSWORD", Secret: "huawei-pass",
 		CredSig: ComputeCredSignature(host, port, "netops", "PASSWORD", "enc-pass"),
 	}
-	out1, err := pool.Exec(context.Background(), "NE1", passTarget, "display version", maxStreamReadBytes)
+	out1, _, err := pool.Exec(context.Background(), "NE1", passTarget, "display version", maxStreamReadBytes)
 	if err != nil {
 		t.Fatalf("PASSWORD Exec #1 error = %v", err)
 	}
@@ -624,10 +624,13 @@ func TestDefaultSSHDialer_MockSSHServer_EndToEnd(t *testing.T) {
 		t.Errorf("unexpected output #1: %q", out1)
 	}
 
-	// 2. 命中 ---- More ---- 自动发 'q' 退出并销毁脏 Shell
-	outMore, err := pool.Exec(context.Background(), "NE1", passTarget, "display more-test", maxStreamReadBytes)
+	// 2. 命中 ---- More ---- 自动发 'q' 退出并销毁脏 Shell，输出在设备侧不完整
+	outMore, incomplete, err := pool.Exec(context.Background(), "NE1", passTarget, "display more-test", maxStreamReadBytes)
 	if err != nil || !strings.Contains(outMore, "Page1-Line1") {
 		t.Fatalf("More test = (%q, %v)", outMore, err)
+	}
+	if !incomplete {
+		t.Error("More 'q' quit must report incomplete=true at pool level")
 	}
 	pool.mu.Lock()
 	_, stillPooled := pool.conns["NE1"]
@@ -637,7 +640,7 @@ func TestDefaultSSHDialer_MockSSHServer_EndToEnd(t *testing.T) {
 	}
 
 	// 3. 命中系统视图提示符 [NE8000-Mock] 返回错误并销毁脏 Shell
-	if _, err := pool.Exec(context.Background(), "NE1", passTarget, "display dirty-prompt", maxStreamReadBytes); !errors.Is(err, ErrSSHExecutionFailed) {
+	if _, _, err := pool.Exec(context.Background(), "NE1", passTarget, "display dirty-prompt", maxStreamReadBytes); !errors.Is(err, ErrSSHExecutionFailed) {
 		t.Errorf("dirty prompt expected ErrSSHExecutionFailed, got: %v", err)
 	}
 
@@ -646,7 +649,7 @@ func TestDefaultSSHDialer_MockSSHServer_EndToEnd(t *testing.T) {
 		Host: host, Port: port, Username: "netops", AuthType: "PRIVATE_KEY", Secret: privPEM,
 		CredSig: ComputeCredSignature(host, port, "netops", "PRIVATE_KEY", "enc-key"),
 	}
-	outKey, err := pool.Exec(context.Background(), "NE2", keyTarget, "display interface brief", maxStreamReadBytes)
+	outKey, _, err := pool.Exec(context.Background(), "NE2", keyTarget, "display interface brief", maxStreamReadBytes)
 	if err != nil || !strings.Contains(outKey, "ECHO:display interface brief") {
 		t.Fatalf("PRIVATE_KEY Exec = (%q, %v)", outKey, err)
 	}

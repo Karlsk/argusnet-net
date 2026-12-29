@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,9 +44,21 @@ func ComputeCredSignature(host string, port int, username, authType, encryptedSe
 	return hex.EncodeToString(sum[:])
 }
 
+// ShellReadState 描述一次 Shell 命令读取结束后的流状态，供连接池与网关区分
+// “脏 Shell 必须销毁”与“输出不完整但仍返回给调用方”两种脏情形。
+type ShellReadState struct {
+	// Dirty 表示 Shell 已不可信（超时、断流、脏提示符、读流截断或分页退出），
+	// 必须立即 Close() 销毁，绝不放回复用池。
+	Dirty bool
+	// Incomplete 表示返回的输出不完整：超过读流上限被截断，或分页提示被 'q'
+	// 提前退出丢弃了后续页。Incomplete 为 true 时 Dirty 必为 true；
+	// 上层仅在 err == nil 时关注 Incomplete，错误路径一律以错误为准。
+	Incomplete bool
+}
+
 // SSHShell 抽象单条 AI 专属只读交互式 Shell，便于连接池与单元测试解耦。
 type SSHShell interface {
-	Exec(ctx context.Context, cmd string, maxBytes int) (rawOutput string, dirty bool, err error)
+	Exec(ctx context.Context, cmd string, maxBytes int) (rawOutput string, state ShellReadState, err error)
 	Close() error
 }
 
@@ -69,96 +79,23 @@ func NewDefaultSSHDialer() SSHDialer {
 }
 
 func (d *defaultSSHDialer) Dial(ctx context.Context, target DialTarget) (SSHShell, error) {
-	if target.Host == "" {
-		return nil, fmt.Errorf("%w: empty ssh host", ErrSSHExecutionFailed)
-	}
-	port := target.Port
-	if port <= 0 {
-		port = 22
-	}
-
-	authMethods, err := buildSSHAuthMethods(target)
+	setup, err := dialSSHSession(ctx, target, sshTerminal{name: "vt100", rows: 50, cols: 200, echo: 0})
 	if err != nil {
 		return nil, err
 	}
-
-	dialTimeout := defaultDialTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		if rem := time.Until(deadline); rem > 0 && rem < dialTimeout {
-			dialTimeout = rem
-		}
-	}
-
-	addr := net.JoinHostPort(target.Host, strconv.Itoa(port))
-	rawConn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: tcp dial %s: %w", ErrSSHExecutionFailed, addr, err)
-	}
-
-	sshCfg := &ssh.ClientConfig{
-		Config:          huaweiCompatibleSSHConfig(),
-		User:            target.Username,
-		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // 内网受控设备台账 IP 轮换场景，无 TOFU known_hosts 存储
-		Timeout:         dialTimeout,
-	}
-
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
-	if err != nil {
-		_ = rawConn.Close()
-		return nil, fmt.Errorf("%w: ssh handshake %s: %w", ErrSSHExecutionFailed, addr, err)
-	}
-	client := ssh.NewClient(c, chans, reqs)
-
-	session, err := client.NewSession()
-	if err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: new ssh session: %w", ErrSSHExecutionFailed, err)
-	}
-
-	modes := ssh.TerminalModes{
-		ssh.ECHO:          0,
-		ssh.TTY_OP_ISPEED: 14400,
-		ssh.TTY_OP_OSPEED: 14400,
-	}
-	if err := session.RequestPty("vt100", 50, 200, modes); err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: request pty: %w", ErrSSHExecutionFailed, err)
-	}
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: stdin pipe: %w", ErrSSHExecutionFailed, err)
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: stdout pipe: %w", ErrSSHExecutionFailed, err)
-	}
-
-	if err := session.Shell(); err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: start shell: %w", ErrSSHExecutionFailed, err)
-	}
-
 	sh := &vrpSSHShell{
-		client:  client,
-		session: session,
-		stdin:   stdin,
-		stdout:  stdout,
+		client:  setup.client,
+		session: setup.session,
+		stdin:   setup.stdin,
+		stdout:  setup.stdout,
 	}
 
 	// 读取初始欢迎语与用户视图提示符 <sysname>，并下发 screen-length 0 temporary 关闭分页
-	if _, dirty, err := sh.readUntilPrompt(ctx, maxStreamReadBytes); err != nil || dirty {
+	if _, st, err := sh.readUntilPrompt(ctx, maxStreamReadBytes); err != nil || st.Dirty {
 		_ = sh.Close()
 		return nil, fmt.Errorf("%w: wait initial prompt: %w", ErrSSHExecutionFailed, err)
 	}
-	if _, dirty, err := sh.Exec(ctx, "screen-length 0 temporary", maxStreamReadBytes); err != nil || dirty {
+	if _, st, err := sh.Exec(ctx, "screen-length 0 temporary", maxStreamReadBytes); err != nil || st.Dirty {
 		_ = sh.Close()
 		return nil, fmt.Errorf("%w: disable paging failed: %w", ErrSSHExecutionFailed, err)
 	}
@@ -240,17 +177,17 @@ type vrpSSHShell struct {
 	closeOnce sync.Once
 }
 
-func (s *vrpSSHShell) Exec(ctx context.Context, cmd string, maxBytes int) (string, bool, error) {
+func (s *vrpSSHShell) Exec(ctx context.Context, cmd string, maxBytes int) (string, ShellReadState, error) {
 	if maxBytes <= 0 {
 		maxBytes = maxStreamReadBytes
 	}
 	if _, err := io.WriteString(s.stdin, cmd+"\n"); err != nil {
-		return "", true, fmt.Errorf("%w: write command: %w", ErrSSHExecutionFailed, err)
+		return "", ShellReadState{Dirty: true}, fmt.Errorf("%w: write command: %w", ErrSSHExecutionFailed, err)
 	}
 	return s.readUntilPrompt(ctx, maxBytes)
 }
 
-func (s *vrpSSHShell) readUntilPrompt(ctx context.Context, maxBytes int) (string, bool, error) {
+func (s *vrpSSHShell) readUntilPrompt(ctx context.Context, maxBytes int) (string, ShellReadState, error) {
 	done := make(chan struct{})
 	defer close(done)
 
@@ -273,9 +210,9 @@ func (s *vrpSSHShell) readUntilPrompt(ctx context.Context, maxBytes int) (string
 			buf.Write(chunk[:n])
 			cur := buf.String()
 
-			// 1. 256KB 读流上限防爆内存，强制标记 dirty 销毁 Shell 杜绝残留串话
+			// 1. 256KB 读流上限防爆内存：标记 Dirty 销毁 Shell 杜绝残留串话，并标记 Incomplete 表示输出不完整
 			if buf.Len() > maxBytes {
-				return cur[:maxBytes], true, nil
+				return cur[:maxBytes], ShellReadState{Dirty: true, Incomplete: true}, nil
 			}
 
 			// 2. 残留分页提示 ---- More ----：立即发送 'q' 退出分页并标记 dirty
@@ -287,21 +224,22 @@ func (s *vrpSSHShell) readUntilPrompt(ctx context.Context, maxBytes int) (string
 			cleanTail := lastNonEmptyLine(ansiEscapeRe.ReplaceAllString(cur, ""))
 			// 3. 检测非预期的系统视图 [sysname] 或交互确认 [Y/N] -> 脏 Shell 必须销毁
 			if dirtySystemPromptRe.MatchString(cleanTail) || confirmPromptRe.MatchString(cleanTail) {
-				return cur, true, fmt.Errorf("%w: dirty shell prompt detected (%q)", ErrSSHExecutionFailed, cleanTail)
+				return cur, ShellReadState{Dirty: true}, fmt.Errorf("%w: dirty shell prompt detected (%q)", ErrSSHExecutionFailed, cleanTail)
 			}
-			// 4. 完整读到用户视图提示符 <sysname>
+			// 4. 完整读到用户视图提示符 <sysname>；sawMore 表示本轮曾用 'q' 退出分页：
+			// Shell 同样不可复用（Dirty），且后续分页内容被丢弃（Incomplete）
 			if userPromptLine.MatchString(cleanTail) {
-				return cur, sawMore, nil
+				return cur, ShellReadState{Dirty: sawMore, Incomplete: sawMore}, nil
 			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return buf.String(), true, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
+				return buf.String(), ShellReadState{Dirty: true}, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
 			}
 			if errors.Is(err, io.EOF) {
-				return buf.String(), true, fmt.Errorf("%w: unexpected eof before prompt", ErrSSHExecutionFailed)
+				return buf.String(), ShellReadState{Dirty: true}, fmt.Errorf("%w: unexpected eof before prompt", ErrSSHExecutionFailed)
 			}
-			return buf.String(), true, fmt.Errorf("%w: read shell: %w", ErrSSHExecutionFailed, err)
+			return buf.String(), ShellReadState{Dirty: true}, fmt.Errorf("%w: read shell: %w", ErrSSHExecutionFailed, err)
 		}
 	}
 }
@@ -411,31 +349,34 @@ func (p *sshPool) cleanupIdle() {
 }
 
 // Exec 在单设备串行保护下复用或新建 AI 专属 Shell 执行命令；
-// 凡超时、取消、断流或脏状态（dirty=true）一律立即 Close() 销毁，绝不放回复用。
-func (p *sshPool) Exec(ctx context.Context, deviceUID string, target DialTarget, cmd string, maxBytes int) (string, error) {
+// 凡超时、取消、断流或脏状态（state.Dirty）一律立即 Close() 销毁，绝不放回复用。
+// 返回的 incomplete 仅在 err 为 nil 时有意义：true 表示输出在设备侧已不完整
+// （超 256KB 读流上限截断或分页提示被 'q' 提前退出），上层不得把内容当作全量结果。
+func (p *sshPool) Exec(ctx context.Context, deviceUID string, target DialTarget, cmd string, maxBytes int) (string, bool, error) {
 	sh, err := p.acquire(ctx, deviceUID, target)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	raw, dirty, execErr := sh.Exec(ctx, cmd, maxBytes)
-	if execErr != nil || dirty || ctx.Err() != nil {
+	raw, state, execErr := sh.Exec(ctx, cmd, maxBytes)
+	if execErr != nil || state.Dirty || ctx.Err() != nil {
 		// 脏 Shell 强销毁铁律：立即 Close，绝不归还池中
 		if closeErr := sh.Close(); closeErr != nil {
 			slog.Warn("bastion pool: close dirty shell failed", "device_uid", deviceUID, "error", closeErr)
 		}
 		if execErr != nil {
-			return raw, execErr
+			return raw, false, execErr
 		}
 		if ctx.Err() != nil {
-			return raw, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
+			return raw, false, fmt.Errorf("%w: %w", ErrSSHExecutionFailed, ctx.Err())
 		}
-		// dirty==true 但读到了截断后的合法文本（如超 256KB 或触发 More 'q'）仍返回文本但已销毁旧 Shell
-		return raw, nil
+		// Dirty 但读到了截断后的合法文本（如超 256KB 或触发 More 'q'）仍返回文本，旧 Shell 已销毁；
+		// Incomplete 透传给上层用于降级提示
+		return raw, state.Incomplete, nil
 	}
 
 	p.release(deviceUID, sh, target.CredSig)
-	return raw, nil
+	return raw, false, nil
 }
 
 func (p *sshPool) acquire(ctx context.Context, deviceUID string, target DialTarget) (SSHShell, error) {

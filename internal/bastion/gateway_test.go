@@ -115,14 +115,14 @@ func TestGateway_SecurityPrivilegeLocatorAndBinaryDegradation(t *testing.T) {
 				dialedHost = target.Host
 				return &mockShell{
 					id: seq,
-					execFn: func(_ context.Context, cmd string) (string, bool, error) {
+					execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
 						var b strings.Builder
 						b.WriteString(cmd + "\r\n")
 						for i := 1; i <= 200; i++ {
 							b.WriteString(fmt.Sprintf("ROW-%03d data payload 0123456789012345678901234567890123456789\r\n", i))
 						}
 						b.WriteString("<Core-Override>\r\n")
-						return b.String(), false, nil
+						return b.String(), ShellReadState{}, nil
 					},
 				}, nil
 			},
@@ -167,10 +167,10 @@ func TestGateway_SecurityPrivilegeLocatorAndBinaryDegradation(t *testing.T) {
 			dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 				return &mockShell{
 					id: seq,
-					execFn: func(_ context.Context, cmd string) (string, bool, error) {
+					execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
 						close(entered)
 						<-release
-						return cmd + "\r\nOK\r\n<R-QT>\r\n", false, nil
+						return cmd + "\r\nOK\r\n<R-QT>\r\n", ShellReadState{}, nil
 					},
 				}, nil
 			},
@@ -206,8 +206,8 @@ func TestGateway_SecurityPrivilegeLocatorAndBinaryDegradation(t *testing.T) {
 			dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
 				return &mockShell{
 					id: seq,
-					execFn: func(_ context.Context, cmd string) (string, bool, error) {
-						return cmd + "\r\n5 packet(s) transmitted, 5 packet(s) received\r\n<R-PROBE>\r\n", false, nil
+					execFn: func(_ context.Context, cmd string) (string, ShellReadState, error) {
+						return cmd + "\r\n5 packet(s) transmitted, 5 packet(s) received\r\n<R-PROBE>\r\n", ShellReadState{}, nil
 					},
 				}, nil
 			},
@@ -242,4 +242,91 @@ func TestGateway_SecurityPrivilegeLocatorAndBinaryDegradation(t *testing.T) {
 			t.Errorf("bad private key dial -> %v", err)
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// S2 不完整输出语义：设备侧截断/分页退出的输出必须降级为 text、跳过解析并提示 AI
+// ---------------------------------------------------------------------------
+
+// newIncompleteDialer 返回一个所有 Exec 都返回“脏且不完整”输出的 mockDialer。
+func newIncompleteDialer(output func() string) *mockDialer {
+	return &mockDialer{
+		dialFn: func(_ context.Context, _ DialTarget, seq int) (*mockShell, error) {
+			return &mockShell{
+				id: seq,
+				execFn: func(_ context.Context, _ string) (string, ShellReadState, error) {
+					// 模拟设备侧不完整输出（超 256KB 读流截断或 More 'q' 提前退出）
+					return output(), ShellReadState{Dirty: true, Incomplete: true}, nil
+				},
+			}, nil
+		},
+	}
+}
+
+func TestGateway_IncompleteShellOutput_DegradesToTextAndSkipsParser(t *testing.T) {
+	ctx := context.Background()
+	repo := seedBastionRepo(ctx, t, "R-INC", "10.0.0.6", "READ_ONLY", "PASSWORD", "pass")
+	loc := &staticLocator{devices: map[string][2]string{"R-INC": {"R-INC", "10.0.0.6"}}}
+	dialer := newIncompleteDialer(func() string {
+		return "display interface brief\r\nTRUNCATED-AT-DEVICE\r\n<R-INC>\r\n"
+	})
+
+	// parser 本可 complete=true 命中，残缺输出必须跳过解析
+	gw := NewGateway(repo, loc, config.BastionConfig{AESKey: testAESKey, EnforceReadonlyCred: true}, dialer, &stubParser{
+		complete: true,
+		data:     map[string]any{"interfaces": 2},
+	})
+	defer func() { _ = gw.Close() }()
+
+	res, err := gw.ExecReadonlyCLI(ctx, ExecRequest{DeviceUID: "R-INC", Command: "display interface brief", TraceID: "tr-inc"})
+	if err != nil {
+		t.Fatalf("ExecReadonlyCLI() error = %v", err)
+	}
+	if !res.Truncated {
+		t.Errorf("incomplete device output must set Truncated=true: %+v", res)
+	}
+	if res.OutputFormat != "text" || res.StructuredOutput != nil {
+		t.Errorf("parser must be skipped for incomplete output, got format=%q structured=%v", res.OutputFormat, res.StructuredOutput)
+	}
+	if !strings.Contains(res.AIHint, "设备侧输出不完整") {
+		t.Errorf("AIHint must mention device-side incompleteness: %q", res.AIHint)
+	}
+	if strings.Contains(res.AIHint, "8KB") {
+		t.Errorf("small output must not claim 8KB truncation: %q", res.AIHint)
+	}
+	if !strings.Contains(res.RawOutput, "TRUNCATED-AT-DEVICE") {
+		t.Errorf("partial raw output must be preserved: %q", res.RawOutput)
+	}
+
+	// 不完整结果仍写缓存：同命令二次请求命中缓存且保留降级标记
+	res2, err := gw.ExecReadonlyCLI(ctx, ExecRequest{DeviceUID: "R-INC", Command: "display interface brief", TraceID: "tr-inc-2"})
+	if err != nil {
+		t.Fatalf("cached ExecReadonlyCLI() error = %v", err)
+	}
+	if !res2.Cached || !res2.Truncated || res2.OutputFormat != "text" {
+		t.Errorf("cached incomplete response lost degradation flags: %+v", res2)
+	}
+}
+
+func TestGateway_IncompleteAndTruncated_BothHintsJoined(t *testing.T) {
+	ctx := context.Background()
+	repo := seedBastionRepo(ctx, t, "R-INC2", "10.0.0.7", "READ_ONLY", "PASSWORD", "pass")
+	loc := &staticLocator{devices: map[string][2]string{"R-INC2": {"R-INC2", "10.0.0.7"}}}
+	dialer := newIncompleteDialer(func() string {
+		// 输出超过 8KB 清洗上限：设备侧不完整 + 网关 8KB 截断同时成立，两条提示必须都在
+		return "display arp all\r\n" + strings.Repeat("ROW-LONG-PADDING-FOR-8KB-CUT-", 300) + "\r\n<R-INC2>\r\n"
+	})
+	gw := NewGateway(repo, loc, config.BastionConfig{AESKey: testAESKey, EnforceReadonlyCred: true}, dialer, nil)
+	defer func() { _ = gw.Close() }()
+
+	res, err := gw.ExecReadonlyCLI(ctx, ExecRequest{DeviceUID: "R-INC2", Command: "display arp all", TraceID: "tr-inc2"})
+	if err != nil {
+		t.Fatalf("ExecReadonlyCLI() error = %v", err)
+	}
+	if !res.Truncated {
+		t.Errorf("incomplete + 8KB truncated output must set Truncated=true: %+v", res)
+	}
+	if !strings.Contains(res.AIHint, "设备侧输出不完整") || !strings.Contains(res.AIHint, "8KB") {
+		t.Errorf("AIHint must contain both device-incomplete and 8KB hints: %q", res.AIHint)
+	}
 }

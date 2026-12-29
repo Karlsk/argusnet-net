@@ -427,7 +427,7 @@ func (h *toolHandlers) handleRestoreSnapshot(
 // RunHuaweiReadonlyCLIInput 定义 run_huawei_readonly_cli 工具的输入参数。
 type RunHuaweiReadonlyCLIInput struct {
 	DeviceUID string `json:"device_uid" jsonschema:"目标设备 UID 或 serial_number（自动剥离 device: 前缀，如 NJ-SCT-R01）"`
-	Command   string `json:"command" jsonschema:"华为 VRPv8 白名单只读命令（如 display optical-module brief、display bfd session all、ping -c 3 10.0.0.1）"`
+	Command   string `json:"command" jsonschema:"华为 VRPv8 白名单只读命令（如 display optical-module brief、display bfd session all、ping -c 3 10.0.0.1）；无过滤的路由表全表（display ip/ipv6/bgp … routing-table）会被拦截，请带前缀等查询参数或 | include 管道过滤"`
 	TraceID   string `json:"trace_id,omitempty" jsonschema:"可选链路追踪 ID，用于关联审计日志"`
 	CallerID  string `json:"caller_id,omitempty" jsonschema:"可选调用 Agent 标识，默认 mcp_agent"`
 }

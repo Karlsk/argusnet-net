@@ -28,6 +28,7 @@ const (
 	defaultPerDeviceQueue   = 8
 	defaultQueueWaitTimeout = 15 * time.Second
 	truncatedAIHint         = "输出超过 8KB 已按前 80 行 + 后 40 行智能截断；建议在命令末尾追加 '| include <关键字>' 精准过滤，或通过 audit_id 检索完整原文。"
+	incompleteAIHint        = "设备侧输出不完整：已超 256KB 读流上限截断或分页输出被 'q' 提前退出，仅返回已获取的部分内容；请勿把该结果当作全量数据，建议在命令末尾追加 '| include <关键字>' 缩小输出范围后重试。"
 )
 
 // DeviceLocator 薄接口，用于按规范化 deviceUID 解析设备主机名与图库管理 IP，
@@ -441,32 +442,41 @@ func (g *Gateway) runQueuedSSH(
 	cmdCtx, cancel := context.WithTimeout(sfCtx, cmdTimeout)
 	defer cancel()
 
-	rawOut, err := g.pool.Exec(cmdCtx, uid, target, cleanCmd, g.maxStreamBytes)
+	rawOut, incomplete, err := g.pool.Exec(cmdCtx, uid, target, cleanCmd, g.maxStreamBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	// 4. 清洗并按二元降级契约构造响应
+	// 4. 清洗并按二元降级契约构造响应；设备侧输出不完整时跳过结构化解析，避免残缺数据误导诊断
 	cleaned, totalLines, truncated := CleanAndTruncateOutput(rawOut, cleanCmd, g.maxCleanBytes)
 	resp := ExecResponse{
 		DeviceUID:  uid,
 		Command:    cleanCmd,
 		Cached:     false,
 		TotalLines: totalLines,
-		Truncated:  truncated,
+		Truncated:  truncated || incomplete,
 	}
 
-	if g.parser != nil {
-		if structured, complete := g.parser.Parse(cleanCmd, cleaned); complete {
-			resp.OutputFormat = "json"
-			resp.StructuredOutput = structured
-		}
-	}
-	if resp.OutputFormat == "" {
+	if incomplete {
 		resp.OutputFormat = "text"
 		resp.RawOutput = cleaned
+		resp.AIHint = incompleteAIHint
 		if truncated {
-			resp.AIHint = truncatedAIHint
+			resp.AIHint += truncatedAIHint
+		}
+	} else {
+		if g.parser != nil {
+			if structured, complete := g.parser.Parse(cleanCmd, cleaned); complete {
+				resp.OutputFormat = "json"
+				resp.StructuredOutput = structured
+			}
+		}
+		if resp.OutputFormat == "" {
+			resp.OutputFormat = "text"
+			resp.RawOutput = cleaned
+			if truncated {
+				resp.AIHint = truncatedAIHint
+			}
 		}
 	}
 

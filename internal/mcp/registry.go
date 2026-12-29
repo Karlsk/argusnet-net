@@ -101,7 +101,7 @@ func newServer(h *toolHandlers) *mcpsdk.Server {
 	if h.bastionGW != nil {
 		mcpsdk.AddTool(s, &mcpsdk.Tool{
 			Name:        "run_huawei_readonly_cli",
-			Description: "通过内嵌受控 Bastion 只读 SSH 连接池在华为 VRPv8 设备上执行白名单只读命令（如 display optical-module/bfd/srv6-te/isis/bgp 及安全 ping/tracert），自动缓存、并发排队与全量审计",
+			Description: "通过内嵌受控 Bastion 只读 SSH 连接池在华为 VRPv8 设备上执行白名单只读命令（如 display optical-module/bfd/srv6-te/isis/bgp 及安全 ping/tracert），自动缓存、并发排队与全量审计。无过滤的路由表全表查询（display ip/ipv6/bgp … routing-table）会被拦截（400061），请带前缀等查询参数或 | include 管道过滤",
 		}, h.handleRunHuaweiReadonlyCLI)
 	}
 

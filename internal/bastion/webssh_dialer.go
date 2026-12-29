@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -40,13 +37,6 @@ func NewDefaultInteractiveDialer() InteractiveDialer {
 }
 
 func (d *defaultInteractiveDialer) DialInteractive(ctx context.Context, target DialTarget, cols, rows int) (InteractiveShell, error) {
-	if target.Host == "" {
-		return nil, fmt.Errorf("%w: empty ssh host", ErrSSHExecutionFailed)
-	}
-	port := target.Port
-	if port <= 0 {
-		port = 22
-	}
 	if cols <= 0 {
 		cols = 120
 	}
@@ -54,80 +44,15 @@ func (d *defaultInteractiveDialer) DialInteractive(ctx context.Context, target D
 		rows = 36
 	}
 
-	authMethods, err := buildSSHAuthMethods(target)
+	setup, err := dialSSHSession(ctx, target, sshTerminal{name: "xterm-256color", rows: rows, cols: cols, echo: 1})
 	if err != nil {
 		return nil, err
 	}
-
-	dialTimeout := defaultDialTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		if rem := time.Until(deadline); rem > 0 && rem < dialTimeout {
-			dialTimeout = rem
-		}
-	}
-
-	addr := net.JoinHostPort(target.Host, strconv.Itoa(port))
-	rawConn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: tcp dial %s: %w", ErrSSHExecutionFailed, addr, err)
-	}
-
-	sshCfg := &ssh.ClientConfig{
-		Config:          huaweiCompatibleSSHConfig(),
-		User:            target.Username,
-		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // 内网受控设备台账 IP 轮换场景，无 TOFU known_hosts 存储
-		Timeout:         dialTimeout,
-	}
-
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
-	if err != nil {
-		_ = rawConn.Close()
-		return nil, fmt.Errorf("%w: ssh handshake %s: %w", ErrSSHExecutionFailed, addr, err)
-	}
-	client := ssh.NewClient(c, chans, reqs)
-
-	session, err := client.NewSession()
-	if err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: new ssh session: %w", ErrSSHExecutionFailed, err)
-	}
-
-	modes := ssh.TerminalModes{
-		ssh.ECHO:          1,
-		ssh.TTY_OP_ISPEED: 14400,
-		ssh.TTY_OP_OSPEED: 14400,
-	}
-	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: request pty: %w", ErrSSHExecutionFailed, err)
-	}
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: stdin pipe: %w", ErrSSHExecutionFailed, err)
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: stdout pipe: %w", ErrSSHExecutionFailed, err)
-	}
-
-	if err := session.Shell(); err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w: start shell: %w", ErrSSHExecutionFailed, err)
-	}
-
 	return &directInteractiveShell{
-		client:  client,
-		session: session,
-		stdin:   stdin,
-		stdout:  stdout,
+		client:  setup.client,
+		session: setup.session,
+		stdin:   setup.stdin,
+		stdout:  setup.stdout,
 	}, nil
 }
 

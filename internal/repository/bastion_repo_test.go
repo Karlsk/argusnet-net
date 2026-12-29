@@ -545,9 +545,9 @@ func TestMemBastionRepository_AuditsLifecycleAndTruncation(t *testing.T) {
 			t.Errorf("prefixLen=%d: truncated string is not valid UTF-8", prefixLen)
 		}
 	}
-	cmdCN := strings.Repeat("a", 1023) + "中文"
+	cmdCN := strings.Repeat("a", MaxAuditCmdTextBytes-1) + "中文"
 	truncCmd := truncateAuditCmdText(cmdCN)
-	if len(truncCmd) != 1023 || !utf8.ValidString(truncCmd) {
+	if len(truncCmd) != MaxAuditCmdTextBytes-1 || !utf8.ValidString(truncCmd) {
 		t.Errorf("truncateAuditCmdText UTF-8 boundary failed: len=%d valid=%v", len(truncCmd), utf8.ValidString(truncCmd))
 	}
 

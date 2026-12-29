@@ -438,7 +438,13 @@ export default function BastionAudit() {
       key: 'command_text',
       ellipsis: true,
       render: (val: string) => (
-        <Tooltip title={<pre style={{ margin: 0, maxWidth: 480, whiteSpace: 'pre-wrap' }}>{val || '(无命令)'}</pre>}>
+        <Tooltip
+          title={
+            <pre style={{ margin: 0, maxWidth: 480, maxHeight: 320, whiteSpace: 'pre-wrap', overflow: 'auto' }}>
+              {val || '(无命令)'}
+            </pre>
+          }
+        >
           <Text code style={{ fontSize: 12 }}>
             {val ? val.split('\n')[0] : '-'}
           </Text>

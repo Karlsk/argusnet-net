@@ -491,16 +491,17 @@ func main() {
 	// 10.4.5 初始化人类 WebSSH 一次性票据存储与后台 .cast 过期/磁盘配额清理任务（与 AI 池 100% 物理隔离）
 	webSSHTickets := bastion.NewTicketStore(bastion.DefaultTicketTTL)
 	defer webSSHTickets.Close()
+	castStore := bastion.NewCastStore(cfg.Bastion.CastDir)
 	go func() {
 		runCastMaintenance := func(stage string) {
-			if removed, err := bastion.CleanupExpiredCasts(cfg.Bastion.CastDir, cfg.Bastion.CastRetentionDays); err != nil {
+			if removed, err := castStore.CleanupExpiredCasts(cfg.Bastion.CastRetentionDays); err != nil {
 				slog.Warn("bastion cast expiration cleanup failed", "stage", stage, "error", err)
 			} else if removed > 0 {
 				slog.Info("bastion cast expiration cleanup completed", "stage", stage, "removed", removed)
 			}
 			if cfg.Bastion.CastMaxTotalMB > 0 {
 				maxBytes := int64(cfg.Bastion.CastMaxTotalMB) * 1024 * 1024
-				if removed, freed, err := bastion.EnforceCastDiskQuota(cfg.Bastion.CastDir, maxBytes); err != nil {
+				if removed, freed, err := castStore.EnforceCastDiskQuota(maxBytes); err != nil {
 					slog.Warn("bastion cast disk quota cleanup failed", "stage", stage, "error", err)
 				} else if removed > 0 {
 					slog.Warn("bastion cast disk quota cleanup completed", "stage", stage, "removed", removed, "freed_bytes", freed)
@@ -614,6 +615,7 @@ func main() {
 		BastionConfig:      cfg.Bastion,
 		BastionGateway:     bastionGW,
 		WebSSHTicketStore:  webSSHTickets,
+		CastStore:          castStore,
 		WebSSHDialer:       bastion.NewDefaultInteractiveDialer(),
 	})
 

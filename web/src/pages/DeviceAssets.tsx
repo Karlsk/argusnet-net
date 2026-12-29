@@ -4,7 +4,8 @@ import {
   Row, Segmented, Select, Space, Table, Tag, Typography, message,
 } from 'antd';
 import DeviceBatchImportModal from '../components/DeviceBatchImportModal';
-import { UploadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import WebSSHTerminalDrawer from '../components/Bastion/WebSSHTerminalDrawer';
+import { CodeOutlined, UploadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { deleteDevice, listDevices, saveDevice, type DeviceAsset, type ManualDevice } from '../api/cmdb';
 import {
   getDeviceExt, listCredentials, normalizeDeviceUid, upsertDeviceExt,
@@ -32,6 +33,8 @@ export default function DeviceAssets() {
   const [editing, setEditing] = useState<DeviceAsset | null>();
   const [extension, setExtension] = useState<DeviceExtAttr>();
   const [credentials, setCredentials] = useState<SSHCredential[]>([]);
+  /** 要打开 WebSSH 终端的设备；为空表示终端抽屉关闭 */
+  const [terminal, setTerminal] = useState<{ deviceUid: string; hostname: string }>();
   const [deviceForm] = Form.useForm<ManualDevice & { overwrite?: boolean }>();
   const [extForm] = Form.useForm<DeviceExtAttr>();
   const request = useRef(0);
@@ -117,7 +120,7 @@ export default function DeviceAssets() {
       </Row>
       {error ? <Alert type="error" showIcon title={error} /> :
         <Table<DeviceAsset> rowKey="device_uri" dataSource={visible} loading={loading}
-          scroll={{ x: 1040 }} pagination={{ showSizeChanger: true, showTotal: n => '共 ' + n + ' 台' }}
+          scroll={{ x: 1090 }} pagination={{ showSizeChanger: true, showTotal: n => '共 ' + n + ' 台' }}
           columns={[
             { title: '设备', render: (_, r) => <><strong>{r.effective.hostname}</strong><br />
               <Typography.Text type="secondary">{normalizeDeviceUid(r.device_uri)}</Typography.Text></> },
@@ -129,7 +132,9 @@ export default function DeviceAssets() {
               {r.manual && <Tag color="cyan">{sources[r.source_mode]}</Tag>}</> },
             { title: '字段保护', render: (_, r) => r.manual?.locked_fields?.length ?
               <Tag color="gold">{r.manual.locked_fields.length} 项</Tag> : r.manual?.is_manual_locked ? <Tag color="gold">默认四项</Tag> : '—' },
-            { title: '操作', fixed: 'right', width: 255, render: (_, r) => <Space size={4}>
+            { title: '操作', fixed: 'right', width: 290, render: (_, r) => <Space size={4}>
+              <Button type="link" size="small" icon={<CodeOutlined />}
+                onClick={() => setTerminal({ deviceUid: r.device_uri, hostname: r.effective.hostname })}>终端</Button>
               <Button type="link" size="small" onClick={() => openExtension(r)}>扩展与凭据</Button>
               {r.manual && <>
                 <Button type="link" size="small" onClick={() => openDevice(r)}>编辑</Button>
@@ -178,5 +183,9 @@ export default function DeviceAssets() {
         <Typography.Text type="secondary">清空凭据并保存即解绑。后续控制器同步可自动补绑。</Typography.Text>
       </Form>
     </Modal>
+    {terminal && (
+      <WebSSHTerminalDrawer deviceUid={terminal.deviceUid} hostname={terminal.hostname} open
+        onClose={() => setTerminal(undefined)} />
+    )}
   </Space>;
 }

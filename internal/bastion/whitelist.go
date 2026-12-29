@@ -61,8 +61,16 @@ var allowedPipeVerbs = map[string]struct{}{
 	"section": {},
 }
 
-// ValidateHuaweiReadonlyCommand 对华为 VRPv8 CLI 命令执行严格的只读白名单、防注入与
-// ping/tracert 发包上限校验；大输出路由表由底层 256KB 读流上限、10s 超时与 8KB 头尾截断共同兜底。
+// ValidateHuaweiReadonlyCommand 对华为 VRPv8 CLI 命令执行严格的只读白名单、防注入、
+// 大表保护与 ping/tracert 发包上限校验。
+//
+// 大表保护（Spec 02）针对 display ip/ipv6 routing-table 与 display bgp … routing-table 的全表查询：
+// 既没有缩小范围的查询参数（前缀/IP、statistics、summary、peer、单个 vpn-instance 等），
+// 也没有合法管道过滤时，在建连前拦截并返回 ErrCommandBlocked（400061）及缩小范围的提示。
+// verbose、all 一类只放大输出的修饰词不算查询参数；掩码长度为 0 的查询目标后面只要还跟着别的关键字
+// （如 display ip routing-table 0.0.0.0 0 longer-match）就覆盖整张表，同样按全表拦截。
+// 带管道过滤算已缩小范围，但设备侧仍要遍历整张表，
+// 输出由底层 256KB 读流上限、10s 超时与 8KB 头尾截断兜底。
 // 返回规范化后的命令文本、是否为探测命令（ping/tracert -> 放宽超时至 15s）及校验错误。
 func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 	// 1. 原始串防多行、命令拼接与重定向注入
@@ -115,6 +123,10 @@ func ValidateHuaweiReadonlyCommand(rawCmd string) (string, bool, error) {
 	case "display":
 		if len(mainTokens) < 2 {
 			return "", false, fmt.Errorf("%w: incomplete display command", ErrCommandBlocked)
+		}
+		// 大表保护只看主命令段；带合法管道过滤的命令已在上面逐段校验，视为已缩小范围
+		if len(segments) == 1 && isUnfilteredRoutingTableDump(lowerAll(mainTokens[1:])) {
+			return "", false, fmt.Errorf("%w: unfiltered routing-table dump %q; %s", ErrCommandBlocked, cleanCmd, routingTableNarrowHint)
 		}
 		return cleanCmd, false, nil
 

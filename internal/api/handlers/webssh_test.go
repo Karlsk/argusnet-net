@@ -111,9 +111,9 @@ type fakeAISSHShell struct {
 	execFn func(ctx context.Context, cmd string) (string, error)
 }
 
-func (s *fakeAISSHShell) Exec(ctx context.Context, cmd string, _ int) (string, bool, error) {
+func (s *fakeAISSHShell) Exec(ctx context.Context, cmd string, _ int) (string, bastion.ShellReadState, error) {
 	out, err := s.execFn(ctx, cmd)
-	return out, false, err
+	return out, bastion.ShellReadState{}, err
 }
 
 func (s *fakeAISSHShell) Close() error { return nil }
@@ -531,8 +531,85 @@ func TestWebSSH_IdleTimeoutClosesSessionAndUpdatesAudit(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 }
 
+func TestWebSSH_KeepaliveFramesDoNotRefreshIdleTimer(t *testing.T) {
+	repo, locator, cfg := setupWebSSHTestFixture(t)
+	tickets := bastion.NewTicketStore(30 * time.Second)
+	defer tickets.Close()
+
+	var shellRef *fakeInteractiveShell
+	dialer := &fakeInteractiveDialer{
+		dialFn: func(_ context.Context, _ bastion.DialTarget, _, _ int) (bastion.InteractiveShell, error) {
+			shellRef = newFakeInteractiveShell("<NJ-PE-01>", nil)
+			return shellRef, nil
+		},
+	}
+
+	h := NewWebSSHHandler(repo, locator, tickets, cfg, dialer)
+	h.idleTimeout = 150 * time.Millisecond
+
+	srv := httptest.NewServer(newWebSSHTestRouter(h, &auth.CustomClaims{Username: "idle-user"}))
+	defer srv.Close()
+
+	dialWS := func() *websocket.Conn {
+		tk := tickets.Issue(&auth.CustomClaims{Username: "idle-user"}, "NJ-PE-01")
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/webssh/NJ-PE-01?ticket=" + tk
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		require.NoError(t, err)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return conn
+	}
+
+	// 1. resize、空 input 与空纯文本帧属于保活/噪声帧：不算键盘活动，空闲超时后必须被关闭
+	conn := dialWS()
+	noise := []string{
+		`{"type":"resize","cols":100,"rows":30}`,
+		`{"type":"input","data":""}`,
+		``,
+	}
+	deadline := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		for _, frame := range noise {
+			if werr := conn.WriteMessage(websocket.TextMessage, []byte(frame)); werr != nil {
+				// 服务端已按空闲超时关闭连接，写入失败即超时已生效
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.True(t, shellRef != nil && shellRef.closed.Load(),
+		"resize/empty-input frames must not refresh the idle timer: session should have timed out")
+	_ = conn.Close()
+
+	// 2a. JSON input 帧是真实键盘输入：必须刷新空闲计时
+	conn2 := dialWS()
+	for i := 0; i < 8; i++ {
+		require.NoError(t, conn2.WriteMessage(websocket.TextMessage, []byte(`{"type":"input","data":" "}`)))
+		time.Sleep(50 * time.Millisecond)
+	}
+	require.False(t, shellRef.closed.Load(), "real keyboard input via input frame must keep the session alive")
+
+	// 2a 之后不再有键盘活动且连接保持打开：会话必须在最后一次真实输入的 idleTimeout 内
+	// 被空闲超时关闭（防止只 Stop 不 Reset 导致计时器永久停摆、空闲超时永不触发）
+	require.Eventually(t, func() bool { return shellRef.closed.Load() }, 2*time.Second, 20*time.Millisecond,
+		"session must close within idleTimeout after the last real input")
+	_ = conn2.Close()
+
+	// 2b. 纯文本帧同样是真实键盘输入：必须刷新空闲计时
+	conn3 := dialWS()
+	for i := 0; i < 8; i++ {
+		require.NoError(t, conn3.WriteMessage(websocket.TextMessage, []byte(" ")))
+		time.Sleep(50 * time.Millisecond)
+	}
+	require.False(t, shellRef.closed.Load(), "real keyboard input via plain-text frame must keep the session alive")
+	require.Eventually(t, func() bool { return shellRef.closed.Load() }, 2*time.Second, 20*time.Millisecond,
+		"session must close within idleTimeout after the last plain-text input")
+	_ = conn3.Close()
+}
+
 func TestCmdSummaryTracker_StripsANSIEscapeAndMasksPasswords(t *testing.T) {
-	tr := bastion.NewPTYCommandExtractor(maxCommandSummaryBytes)
+	tr := bastion.NewPTYCommandExtractor(repository.MaxAuditCmdTextBytes)
 	// 方向键 CSI (\x1b[A)、带参数 CSI (\x1b[1;5C)、SS3 (\x1bOH) 跨帧拆分不应污染命令摘要
 	tr.ObserveInput("display ")
 	tr.ObserveInput("\x1b")

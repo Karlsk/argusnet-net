@@ -1,18 +1,21 @@
 package bastion
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+
+	"gitlab.com/pml/network-digital-twin/internal/repository"
 )
 
-const (
-	defaultMaxSummaryBytes = 16 * 1024
-	maxVirtualLineRunes    = 2048
-	maxFallbackStdinRunes  = 1024
-	maxCSIBufBytes         = 64
-)
+// maxCSIBufBytes 是跨帧 CSI 序列参数缓冲的字节数上限。
+const maxCSIBufBytes = 64
+
+// maxPromptRunes 是行缓冲为「命令本体」预留的提示符字符余量：
+// stripCLIPrompt 支持的提示符正则最长约 66 字符（如 <64 字符设备名>），取 80 留余量。
+const maxPromptRunes = 80
 
 const (
 	ansiStateNormal = iota
@@ -33,8 +36,15 @@ var (
 // 支持华为 VRPv8 Tab 补全重绘、\x1b[1D \x1b[1D 退格、---- More ---- 翻页屏蔽、↑ 历史命令还原及密码行严格脱敏。
 // 线程安全：ObserveOutput（SSH 读协程）与 ObserveInput（WS 读协程）可安全并发调用。
 type PTYCommandExtractor struct {
-	mu              sync.Mutex
+	mu sync.Mutex
+	// maxSummaryBytes 是命令摘要的字节上限（0 表示默认 16KB，与审计落库上限一致）。
 	maxSummaryBytes int
+	// maxLineRunes 是 stdout 虚拟单行与 stdin 兜底缓冲共用的字符数上限，取「摘要字节上限 +
+	// 提示符余量 + 1」：保证任何未超摘要上限的命令加上同行提示符后也不会被行缓冲静默截断
+	// （旧行为 2048/1024 会把长命令截成假完整命令落库）；超过摘要上限的命令行则会超出该缓冲
+	// 被截短，截短后的片段必然超过剩余字节预算，进而在 appendCommandLocked 整条丢弃并计入
+	// droppedCommands。
+	maxLineRunes int
 
 	// stdout 虚拟单行缓冲及跨帧 ANSI 状态机
 	lineBuf     []rune
@@ -50,15 +60,19 @@ type PTYCommandExtractor struct {
 	inPager      bool
 	lines        []string
 	totalBytes   int
+	// droppedCommands 是因摘要已达上限而未记入的命令条数
+	droppedCommands int
 }
 
-// NewPTYCommandExtractor 创建 PTY 命令提取器；maxSummaryBytes <= 0 时默认使用 16KB 上限。
+// NewPTYCommandExtractor 创建 PTY 命令提取器；maxSummaryBytes <= 0 时默认使用 16KB 上限
+// （repository.MaxAuditCmdTextBytes，与审计落库上限一致）。
 func NewPTYCommandExtractor(maxSummaryBytes int) *PTYCommandExtractor {
 	if maxSummaryBytes <= 0 {
-		maxSummaryBytes = defaultMaxSummaryBytes
+		maxSummaryBytes = repository.MaxAuditCmdTextBytes
 	}
 	return &PTYCommandExtractor{
 		maxSummaryBytes: maxSummaryBytes,
+		maxLineRunes:    maxSummaryBytes + maxPromptRunes + 1,
 	}
 }
 
@@ -94,7 +108,7 @@ func (e *PTYCommandExtractor) ObserveOutput(chunk string) {
 				if e.cursor < len(e.lineBuf) {
 					e.lineBuf[e.cursor] = r
 					e.cursor++
-				} else if len(e.lineBuf) < maxVirtualLineRunes {
+				} else if len(e.lineBuf) < e.maxLineRunes {
 					e.lineBuf = append(e.lineBuf, r)
 					e.cursor++
 				}
@@ -142,7 +156,7 @@ func (e *PTYCommandExtractor) ObserveInput(data string) {
 				e.stdinBuf = e.stdinBuf[:len(e.stdinBuf)-1]
 			}
 		default:
-			if r >= 0x20 && len(e.stdinBuf) < maxFallbackStdinRunes {
+			if r >= 0x20 && len(e.stdinBuf) < e.maxLineRunes {
 				e.stdinBuf = append(e.stdinBuf, r)
 			}
 		}
@@ -150,10 +164,48 @@ func (e *PTYCommandExtractor) ObserveInput(data string) {
 }
 
 // Summary 返回以换行符拼接的已提取命令摘要。
+// 摘要未超限时原样返回；一旦有命令因超限未记入，末尾追加一行标识说明未记录的条数。
+// 标识计入上限：放不下时从末尾起整条让出已记入的命令，不让出半条。
+// 上限小到连标识本身都放不下时只返回标识，此时摘要会超出上限。
 func (e *PTYCommandExtractor) Summary() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return strings.Join(e.lines, "\n")
+	return e.summaryLocked()
+}
+
+func (e *PTYCommandExtractor) summaryLocked() string {
+	if e.droppedCommands == 0 {
+		return strings.Join(e.lines, "\n")
+	}
+	kept, dropped := e.fitMarkerLocked()
+	marker := summaryTruncationMarker(dropped)
+	if kept == 0 {
+		return marker
+	}
+	return strings.Join(e.lines[:kept], "\n") + "\n" + marker
+}
+
+// summaryTruncationMarker 生成摘要截断标识行，dropped 为未记入的命令条数。
+func summaryTruncationMarker(dropped int) string {
+	return fmt.Sprintf("... [%d more command(s) not recorded: summary limit reached]", dropped)
+}
+
+// fitMarkerLocked 计算为容纳截断标识应保留的命令条数，以及标识应报告的未记录条数。
+// 从末尾起整条让出已记入的命令，让出的命令与原先就未记入的命令一起计入标识。
+func (e *PTYCommandExtractor) fitMarkerLocked() (kept, dropped int) {
+	kept, dropped, used := len(e.lines), e.droppedCommands, e.totalBytes
+	for kept > 0 {
+		if used+1+len(summaryTruncationMarker(dropped)) <= e.maxSummaryBytes {
+			return kept, dropped
+		}
+		used -= len(e.lines[kept-1])
+		kept--
+		if kept > 0 {
+			used-- // 让出后不再需要该命令前的换行符
+		}
+		dropped++
+	}
+	return 0, dropped
 }
 
 func (e *PTYCommandExtractor) consumeOutputEscape(r rune) {
@@ -296,6 +348,7 @@ func (e *PTYCommandExtractor) appendCommandLocked(cmd string) {
 		added++ // 换行分隔符
 	}
 	if e.totalBytes+added > e.maxSummaryBytes {
+		e.droppedCommands++
 		return
 	}
 	e.lines = append(e.lines, cmd)

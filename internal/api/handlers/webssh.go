@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -36,8 +35,6 @@ const (
 	defaultWebSSHMaxPerDevice = 3
 	defaultWebSSHIdleTimeout  = 15 * time.Minute
 	defaultWebSSHDialTimeout  = 10 * time.Second
-	defaultCastDir            = "data/casts"
-	maxCommandSummaryBytes    = 16 * 1024
 )
 
 var (
@@ -53,7 +50,7 @@ type WebSSHHandler struct {
 	tickets           *bastion.TicketStore
 	dialer            bastion.InteractiveDialer
 	aesKey            []byte
-	castDir           string
+	castStore         *bastion.CastStore
 	castCompressGzip  bool
 	castMaxTotalBytes int64
 	maxPerDevice      int
@@ -63,7 +60,17 @@ type WebSSHHandler struct {
 
 	activeMu       sync.Mutex
 	activeByDevice map[string]int
-	quotaChecking  atomic.Bool
+	quotaMu        sync.Mutex
+	quotaChecking  bool
+	quotaPending   bool
+}
+
+// WebSSHOption 注入 WebSSH 可选依赖。
+type WebSSHOption func(*WebSSHHandler)
+
+// WithCastStore 让录像和异步配额检查共用定时清理任务的登记表。
+func WithCastStore(store *bastion.CastStore) WebSSHOption {
+	return func(h *WebSSHHandler) { h.castStore = store }
 }
 
 // NewWebSSHHandler 创建 WebSSHHandler 实例。
@@ -73,13 +80,10 @@ func NewWebSSHHandler(
 	tickets *bastion.TicketStore,
 	cfg config.BastionConfig,
 	dialer bastion.InteractiveDialer,
+	opts ...WebSSHOption,
 ) *WebSSHHandler {
 	if dialer == nil {
 		dialer = bastion.NewDefaultInteractiveDialer()
-	}
-	castDir := strings.TrimSpace(cfg.CastDir)
-	if castDir == "" {
-		castDir = defaultCastDir
 	}
 	maxPerDevice := cfg.WebSSHMaxPerDevice
 	if maxPerDevice <= 0 {
@@ -90,13 +94,12 @@ func NewWebSSHHandler(
 		maxTotalBytes = int64(cfg.CastMaxTotalMB) * 1024 * 1024
 	}
 
-	return &WebSSHHandler{
+	h := &WebSSHHandler{
 		repo:              repo,
 		locator:           locator,
 		tickets:           tickets,
 		dialer:            dialer,
 		aesKey:            []byte(cfg.AESKey),
-		castDir:           castDir,
 		castCompressGzip:  cfg.CastCompressGzip,
 		castMaxTotalBytes: maxTotalBytes,
 		maxPerDevice:      maxPerDevice,
@@ -109,6 +112,13 @@ func NewWebSSHHandler(
 		},
 		activeByDevice: make(map[string]int),
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	if h.castStore == nil {
+		h.castStore = bastion.NewCastStore(cfg.CastDir)
+	}
+	return h
 }
 
 type issueWebSSHTicketRequest struct {
@@ -236,7 +246,7 @@ func (h *WebSSHHandler) ServeWebSSH(c *gin.Context) {
 
 	sessionID := buildSessionID(uid)
 	title := fmt.Sprintf("%s (%s)", hostname, target.Host)
-	recorder, err := bastion.NewCastRecorder(h.castDir, sessionID, cols, rows, title, h.maxCastBytes)
+	recorder, err := h.castStore.NewRecorder(sessionID, cols, rows, title, h.maxCastBytes)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "init cast recorder failed: "+err.Error())
 		return
@@ -275,7 +285,8 @@ func (h *WebSSHHandler) ServeWebSSH(c *gin.Context) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	tracker := bastion.NewPTYCommandExtractor(maxCommandSummaryBytes)
+	// 命令摘要上限与审计落库上限共用同一常量，摘要（含截断标识）不会在落库时被再次截断
+	tracker := bastion.NewPTYCommandExtractor(repository.MaxAuditCmdTextBytes)
 	h.runDuplexBridge(conn, shell, recorder, tracker)
 
 	// 落库顺序红线：必须先 Close() 完成刷盘与 .cast.gz 原子压缩，再读取终态 RelPath() 写入审计表
@@ -322,7 +333,7 @@ func (h *WebSSHHandler) DownloadAuditCast(c *gin.Context) {
 		return
 	}
 
-	safePath, err := resolveSafeCastPath(h.castDir, audit.CastFilePath)
+	safePath, err := resolveSafeCastPath(h.castStore.BaseDir(), audit.CastFilePath)
 	if err != nil {
 		switch {
 		case errors.Is(err, errCastPathForbidden):
@@ -427,11 +438,8 @@ func (h *WebSSHHandler) runDuplexBridge(
 				continue
 			}
 
-			select {
-			case activityCh <- struct{}{}:
-			default:
-			}
-
+			// 注意：resize 与空 input 等保活/噪声帧不算键盘活动，只有真实输入才刷新空闲计时，
+			// 否则前端周期性保活帧会让 15 分钟空闲超时永不触发。
 			var frame webSSHControlFrame
 			if jsonErr := json.Unmarshal(payload, &frame); jsonErr == nil && frame.Type != "" {
 				switch frame.Type {
@@ -446,6 +454,10 @@ func (h *WebSSHHandler) runDuplexBridge(
 					if frame.Data == "" {
 						continue
 					}
+					select {
+					case activityCh <- struct{}{}:
+					default:
+					}
 					tracker.ObserveInput(frame.Data)
 					if _, wErr := shell.Write([]byte(frame.Data)); wErr != nil {
 						return
@@ -454,7 +466,14 @@ func (h *WebSSHHandler) runDuplexBridge(
 				}
 			}
 
-			// 兼容直接发送纯文本输入帧
+			// 兼容直接发送纯文本输入帧（空载荷同样不算键盘活动）
+			if len(payload) == 0 {
+				continue
+			}
+			select {
+			case activityCh <- struct{}{}:
+			default:
+			}
 			tracker.ObserveInput(string(payload))
 			if _, wErr := shell.Write(payload); wErr != nil {
 				return
@@ -504,20 +523,42 @@ func (h *WebSSHHandler) finalizeAudit(ctx context.Context, auditID int64, status
 }
 
 func (h *WebSSHHandler) triggerAsyncQuotaCheck() {
-	if h.castMaxTotalBytes <= 0 || h.castDir == "" {
+	if h.castMaxTotalBytes <= 0 {
 		return
 	}
-	if !h.quotaChecking.CompareAndSwap(false, true) {
-		return
-	}
-	castDir := h.castDir
-	maxBytes := h.castMaxTotalBytes
-	go func() {
-		defer h.quotaChecking.Store(false)
-		if _, _, err := bastion.EnforceCastDiskQuota(castDir, maxBytes); err != nil {
+	h.scheduleQuotaCheck(func() {
+		if _, _, err := h.castStore.EnforceCastDiskQuota(h.castMaxTotalBytes); err != nil {
 			slog.Warn("webssh: async cast disk quota check failed", "error", err)
 		}
+	})
+}
+
+// 同一轮扫描可能已跳过刚结束的录像，合并期间的所有请求为一次补扫。
+func (h *WebSSHHandler) scheduleQuotaCheck(check func()) {
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
+	if h.quotaChecking {
+		h.quotaPending = true
+		return
+	}
+	h.quotaChecking = true
+	go func() {
+		for {
+			check()
+			if !h.nextQuotaCheck() {
+				return
+			}
+		}
 	}()
+}
+
+// 领取待处理请求和转为空闲必须在同一把锁下完成。
+func (h *WebSSHHandler) nextQuotaCheck() bool {
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
+	h.quotaChecking = h.quotaPending
+	h.quotaPending = false
+	return h.quotaChecking
 }
 
 func (h *WebSSHHandler) acquireDeviceSlot(deviceUID string) bool {
