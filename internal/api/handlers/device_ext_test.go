@@ -477,3 +477,75 @@ func TestDeviceExtHandler_EdgeAndErrorBranches(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceExtHandler_SSHPortOmittedDefaultsTo22AndExplicitZeroRejected(t *testing.T) {
+	repo := repository.NewMemBastionRepository()
+	router := setupDeviceExtRouter(repo, testBastionAESKey, "ops")
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bastion/credentials", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. ssh_port 省略 -> 默认 22
+	w := post(`{"cred_name":"port-omitted","username":"u1","secret":"p"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("omitted ssh_port: status = %d, want 201, body = %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"ssh_port":22`) {
+		t.Errorf("omitted ssh_port must default to 22, body = %s", w.Body.String())
+	}
+
+	// 2. ssh_port 显式 null -> 默认 22
+	w = post(`{"cred_name":"port-null","username":"u1","ssh_port":null,"secret":"p"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("null ssh_port: status = %d, want 201, body = %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"ssh_port":22`) {
+		t.Errorf("null ssh_port must default to 22, body = %s", w.Body.String())
+	}
+
+	// 3. ssh_port 显式 0 -> 400（0 不是合法端口，静默改成 22 会掩盖调用方的错误）
+	w = post(`{"cred_name":"port-zero","username":"u1","ssh_port":0,"secret":"p"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("explicit ssh_port 0: status = %d, want 400, body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDeviceExtHandler_CredentialFieldLengthLimits(t *testing.T) {
+	repo := repository.NewMemBastionRepository()
+	router := setupDeviceExtRouter(repo, testBastionAESKey, "ops")
+
+	long := func(n int) string { return strings.Repeat("x", n) }
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"cred_name_too_long", `{"cred_name":"` + long(65) + `","username":"u1","secret":"p"}`},
+		{"username_too_long", `{"cred_name":"len-1","username":"` + long(65) + `","secret":"p"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/bastion/credentials", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400, body = %s", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	// 64 个字符恰好是上限：必须通过
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bastion/credentials",
+		strings.NewReader(`{"cred_name":"`+long(64)+`","username":"u1","secret":"p"}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Errorf("cred_name of exactly 64 chars must be accepted, status = %d, body = %s", w.Code, w.Body.String())
+	}
+}

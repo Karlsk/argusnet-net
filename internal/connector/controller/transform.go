@@ -598,8 +598,9 @@ func extractDeviceCredential(connectorName string, raw map[string]any, fieldMap 
 		return connector.DeviceCredentialRecord{}, false
 	}
 
-	privateKey := firstMappedString(raw, fieldMap["private_key"], "ssh-private-key", "ssh_private_key", "private_key", "private-key")
-	password := firstMappedString(raw, fieldMap["password"], "ssh-password", "ssh_password", "password", "login-password")
+	// 密码与私钥是原值字段：不能 TrimSpace（纯空白密码是合法密码，首尾空格也是密码的一部分）
+	privateKey := firstMappedRawString(raw, fieldMap["private_key"], "ssh-private-key", "ssh_private_key", "private_key", "private-key")
+	password := firstMappedRawString(raw, fieldMap["password"], "ssh-password", "ssh_password", "password", "login-password")
 
 	authType := "PASSWORD"
 	plainSecret := password
@@ -641,6 +642,22 @@ func firstMappedString(raw map[string]any, customKey string, defaults ...string)
 	for _, k := range defaults {
 		if v, ok := raw[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// firstMappedRawString 按字段映射取原值字符串：仅当值非空（未 TrimSpace）时返回，绝不裁剪空白。
+// 仅用于密码/私钥这类原值字段；标识类字段请用 firstMappedString。
+func firstMappedRawString(raw map[string]any, customKey string, defaults ...string) string {
+	keys := make([]string, 0, len(defaults)+1)
+	if customKey != "" {
+		keys = append(keys, customKey)
+	}
+	keys = append(keys, defaults...)
+	for _, k := range keys {
+		if v, ok := raw[k].(string); ok && v != "" {
+			return v
 		}
 	}
 	return ""

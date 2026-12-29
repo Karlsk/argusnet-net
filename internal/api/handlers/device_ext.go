@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,9 +31,14 @@ func NewDeviceExtHandler(repo repository.BastionRepository, cfg config.BastionCo
 	}
 }
 
+// credentialFieldMaxRunes 是凭据名与用户名的字符数上限，与 ssh_credentials 表的 VARCHAR(64) 一致。
+// 入口处拦截，避免超长值在落库时才被数据库拒绝（返回 500）。
+const credentialFieldMaxRunes = 64
+
 type credentialRequest struct {
-	CredName       string `json:"cred_name"`
-	SSHPort        int    `json:"ssh_port"`
+	CredName string `json:"cred_name"`
+	// SSHPort 用指针区分「未传 / null」（取默认 22）与「显式传 0」（非法，返回 400）。
+	SSHPort        *int   `json:"ssh_port"`
 	Username       string `json:"username"`
 	AuthType       string `json:"auth_type"`
 	Secret         string `json:"secret"`
@@ -56,15 +62,23 @@ func validateCredentialInput(req *credentialRequest, requireSecret bool) (string
 	if req.Username == "" {
 		return "username must not be empty", false
 	}
+	if utf8.RuneCountInString(req.CredName) > credentialFieldMaxRunes {
+		return "cred_name must not exceed 64 characters", false
+	}
+	if utf8.RuneCountInString(req.Username) > credentialFieldMaxRunes {
+		return "username must not exceed 64 characters", false
+	}
 	if requireSecret && req.Secret == "" {
 		return "secret must not be empty", false
 	}
-	if req.SSHPort == 0 {
-		req.SSHPort = 22
+	sshPort := 22
+	if req.SSHPort != nil {
+		sshPort = *req.SSHPort
 	}
-	if req.SSHPort < 1 || req.SSHPort > 65535 {
+	if sshPort < 1 || sshPort > 65535 {
 		return "ssh_port must be between 1 and 65535", false
 	}
+	req.SSHPort = &sshPort
 	if req.AuthType == "" {
 		req.AuthType = "PASSWORD"
 	}
@@ -151,7 +165,7 @@ func (h *DeviceExtHandler) CreateCredential(c *gin.Context) {
 
 	cred := &repository.SSHCredential{
 		CredName:        req.CredName,
-		SSHPort:         req.SSHPort,
+		SSHPort:         *req.SSHPort,
 		Username:        req.Username,
 		AuthType:        req.AuthType,
 		EncryptedSecret: cipherB64,
@@ -221,7 +235,7 @@ func (h *DeviceExtHandler) UpdateCredential(c *gin.Context) {
 	cred := &repository.SSHCredential{
 		ID:              id,
 		CredName:        req.CredName,
-		SSHPort:         req.SSHPort,
+		SSHPort:         *req.SSHPort,
 		Username:        req.Username,
 		AuthType:        req.AuthType,
 		EncryptedSecret: cipherB64,

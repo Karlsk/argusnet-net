@@ -632,9 +632,15 @@ func (s *SyncService) syncDeviceCredentials(ctx context.Context, result *SyncRes
 				privLevel = "READ_ONLY"
 			}
 
-			fp := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s",
-				connName, username, authType, port, privLevel, rec.PlainSecret)))
-			credName := fmt.Sprintf("sync:%s:%s:%s", connName, username, hex.EncodeToString(fp[:6]))
+			credName, nameErr := syncedCredentialName(s.bastionAESKey, connName, username, authType, port, privLevel, rec.PlainSecret)
+			if nameErr != nil {
+				slog.Warn("name synced credential failed", "connector", connName, "device_uid", uid, "error", nameErr)
+				result.Warnings = append(result.Warnings, assembler.ValidationWarning{
+					Type:   "credential_sync_error",
+					Detail: fmt.Sprintf("device %s: name credential failed", uid),
+				})
+				continue
+			}
 
 			credID, cached := syncedCredIDs[credName]
 			if !cached {

@@ -389,3 +389,50 @@ func TestVPNPartialFailure(t *testing.T) {
 	_, err := newTestConnector(t, proxy.URL).Collect(t.Context(), "VPN")
 	require.Error(t, err)
 }
+
+func TestControllerConnector_FetchDeviceCredentials_WhitespacePasswordKeptVerbatim(t *testing.T) {
+	// 密码是原值字段：纯空白密码是合法密码，必须原样进入凭据记录，不能被当成“空”丢弃；
+	// 标识类字段（用户名）仍去空白。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+		case "/api/custom/device-creds":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"data": [
+					{"dev_code": "SH-CR-01", "acct": "  ro_user  ", "pwd": "   "},
+					{"dev_code": "SH-CR-02", "acct": "ops", "pwd": " Pwd#2026 "}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	httpClient := connector.NewHTTPClient(connector.WithBaseURL(srv.URL))
+	client := NewControllerClient("ctrl-custom", httpClient, map[string]any{
+		"base_url": srv.URL,
+		"username": "u",
+		"password": "p",
+		"api_paths": map[string]any{
+			"device_credentials": "/api/custom/device-creds",
+		},
+		"credential_field_map": map[string]any{
+			"device_uid": "dev_code",
+			"username":   "acct",
+			"password":   "pwd",
+		},
+	})
+	conn := NewControllerConnector("ctrl-custom", client, []string{"Device"}, srv.URL)
+
+	creds, err := conn.FetchDeviceCredentials(context.Background())
+	require.NoError(t, err)
+	require.Len(t, creds, 2)
+	assert.Equal(t, "ro_user", creds[0].Username, "identifier fields keep trimming")
+	assert.Equal(t, "   ", creds[0].PlainSecret, "whitespace-only password must be kept verbatim")
+	assert.Equal(t, "ops", creds[1].Username)
+	assert.Equal(t, " Pwd#2026 ", creds[1].PlainSecret, "password with surrounding spaces must be kept verbatim")
+}
