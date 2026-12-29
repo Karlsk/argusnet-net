@@ -59,9 +59,9 @@ func (s *RCAService) SetConfigManager(cm *ConfigManager) {
 
 func (s *RCAService) getStrategy() string {
 	if s.configMgr != nil {
-		strat := s.configMgr.Get().RCAStrategy
-		if strat != "" {
-			return strat
+		strategy := s.configMgr.Get().RCAStrategy
+		if strategy != "" {
+			return strategy
 		}
 	}
 	return "sop"
@@ -211,7 +211,7 @@ func (s *RCAService) AnalyzeIncidentStream(
 	}
 
 	// 5. 检查当前是否已有正在后台执行的任务，或创建新任务
-	task := s.getOrCreateTask(inc, force)
+	task := s.getOrCreateTask(ctx, inc, force)
 
 	// 4. 注册当前客户端 listener 并补发历史已完成的 steps
 	listenerCh := make(chan sop.SOPStreamEvent, 100)
@@ -283,8 +283,9 @@ func (s *RCAService) AnalyzeIncidentStream(
 	}
 }
 
-// getOrCreateTask 获取正在执行的后台任务或启动新的后台 Worker
-func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActiveTask {
+// getOrCreateTask 获取正在执行的后台任务或启动新的后台 Worker。
+// ctx 是发起排障的上下文：后台任务继承它的取值（如链路追踪），但不随它取消。
+func (s *RCAService) getOrCreateTask(ctx context.Context, inc *alert.Incident, force bool) *rcaActiveTask {
 	s.tasksMu.Lock()
 	defer s.tasksMu.Unlock()
 
@@ -299,7 +300,7 @@ func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActive
 		}
 	}
 
-	// 创建新的数据库报告记录
+	// 创建新的数据库报告记录。报告要留给后台任务写结果，不能随发起请求结束而建不出来
 	var reportID int64
 	if s.rcaRepo != nil {
 		repRecord := &repository.RCAReportRecord{
@@ -309,7 +310,10 @@ func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActive
 			ImpactScope: inc.AffectedURIs,
 			CreatedAt:   time.Now(),
 		}
-		if rep, err := s.rcaRepo.CreateReport(context.Background(), repRecord); err == nil {
+		writeCtx, cancel := detachedTimeoutCtx(ctx, detachedWriteTimeout)
+		rep, err := s.rcaRepo.CreateReport(writeCtx, repRecord)
+		cancel()
+		if err == nil {
 			reportID = rep.ID
 		} else {
 			slog.Warn("create rca report in db failed", "error", err)
@@ -324,7 +328,7 @@ func (s *RCAService) getOrCreateTask(inc *alert.Incident, force bool) *rcaActive
 	s.tasks[inc.ID] = task
 
 	// 启动不受 HTTP 请求生命周期约束的独立后台 Worker 协程
-	go s.runBackgroundTask(inc, task)
+	go s.runBackgroundTask(ctx, inc, task)
 
 	return task
 }
@@ -350,19 +354,22 @@ func (s *RCAService) StartAutoAnalysis(ctx context.Context, inc *alert.Incident)
 		}
 	}
 
-	_ = s.getOrCreateTask(inc, false)
+	// 没有可复用的报告：在后台启动新的排障任务
+	s.getOrCreateTask(ctx, inc, false)
 	slog.Info("auto rca task dispatched in background", "incident_id", inc.ID)
 	return nil
 }
 
-// runBackgroundTask 在后台独立运行 SOP 流水线，并实时将结果持久化入库与广播
-func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask) {
-	// 后台独立 Context，按系统设置配置的超时时间执行（默认 120s，最大兜底 5 分钟）
+// runBackgroundTask 在后台独立运行 SOP 流水线，并实时将结果持久化入库与广播。
+// ctx 是发起排障的上下文：任务继承它的取值，但不随它取消，只受排障超时约束。
+func (s *RCAService) runBackgroundTask(ctx context.Context, inc *alert.Incident, task *rcaActiveTask) {
+	// 后台独立 Context，按系统设置配置的超时时间执行（默认 120s，最大兜底 5 分钟）。
+	// 用户断开连接不打断排障，所以不随发起它的请求取消。
 	timeout := 120 * time.Second
 	if s.configMgr != nil && s.configMgr.Get().RCATimeoutSeconds > 0 {
 		timeout = time.Duration(s.configMgr.Get().RCATimeoutSeconds) * time.Second
 	}
-	bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	bgCtx, cancel := detachedTimeoutCtx(ctx, timeout)
 	defer cancel()
 
 	task.mu.Lock()
@@ -444,7 +451,7 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 						ElapsedMs:  event.Node.DurationMs,
 						CreatedAt:  time.Now(),
 					}
-					if sErr := s.rcaRepo.SaveStep(context.Background(), stepRec); sErr != nil {
+					if sErr := s.saveStepDetached(bgCtx, stepRec); sErr != nil {
 						slog.Warn("save rca step to db failed", "step", event.Node.Name, "error", sErr)
 					}
 				}
@@ -477,7 +484,7 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 						DurationMs:       dur,
 						CompletedAt:      &now,
 					}
-					if uErr := s.rcaRepo.UpdateReport(context.Background(), repUpdate); uErr != nil {
+					if uErr := s.updateReportDetached(bgCtx, repUpdate); uErr != nil {
 						slog.Warn("update rca report completed state failed", "error", uErr)
 					} else {
 						slog.Info("background RCA completed and persisted to database",
@@ -494,7 +501,7 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 			task.err = fmt.Errorf("rca failed: %s", event.Error)
 			task.isDone = true
 			if s.rcaRepo != nil && task.reportID > 0 && task.result == nil {
-				_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+				if err := s.updateReportDetached(bgCtx, &repository.RCAReportRecord{
 					ID:               task.reportID,
 					IncidentID:       inc.ID,
 					RootCauseURI:     inc.PrimaryURI,
@@ -503,7 +510,9 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 					Conclusion:       event.Error,
 					MitigationAction: "排障过程发生错误，建议检查告警与排障引擎日志。",
 					Status:           "failed",
-				})
+				}); err != nil {
+					slog.Warn("mark rca report failed in db failed", "incident_id", inc.ID, "report_id", task.reportID, "error", err)
+				}
 			}
 		}
 
@@ -540,7 +549,7 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 				"report_id", task.reportID,
 				"error", err,
 			)
-			_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+			if err := s.updateReportDetached(bgCtx, &repository.RCAReportRecord{
 				ID:               task.reportID,
 				IncidentID:       inc.ID,
 				RootCauseURI:     inc.PrimaryURI,
@@ -549,7 +558,9 @@ func (s *RCAService) runBackgroundTask(inc *alert.Incident, task *rcaActiveTask)
 				Conclusion:       fmt.Sprintf("排障执行异常中断: %v", err),
 				MitigationAction: "外部排障服务通信异常，建议检查服务状态后重试。",
 				Status:           "failed",
-			})
+			}); err != nil {
+				slog.Warn("mark rca report failed in db failed", "incident_id", inc.ID, "report_id", task.reportID, "error", err)
+			}
 		}
 		task.mu.Unlock()
 	}
@@ -676,11 +687,12 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 		return errors.New("排障任务已结束或已被中止")
 	}
 
-	// 1. 若外部 SOP 平台的 taskID 存在，向第三方平台发送取消请求
+	// 1. 若外部 SOP 平台的 taskID 存在，向第三方平台发送取消请求。
+	// 取消请求要活过本次 HTTP 请求：继承请求的取值，但不随请求取消。
 	taskID := task.taskID
 	if taskID != "" && s.sopClient != nil {
 		go func() {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			if err := s.sopClient.CancelTask(cancelCtx, taskID); err != nil {
 				slog.Warn("call sop cancel task failed", "task_id", taskID, "error", err)
@@ -705,7 +717,7 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 			}
 			n.Logs = append(n.Logs, "[SOP] 当前排障流程已被用户手动取消")
 			if s.rcaRepo != nil && task.reportID > 0 {
-				_ = s.rcaRepo.SaveStep(context.Background(), &repository.RCAStepRecord{
+				stepRec := &repository.RCAStepRecord{
 					ReportID:   task.reportID,
 					IncidentID: incidentID,
 					StepIndex:  idx + 1, // 正确关联当前节点的实际 step 序号（1-indexed）
@@ -718,7 +730,11 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 					Logs:       n.Logs,
 					ElapsedMs:  n.DurationMs,
 					CreatedAt:  time.Now(),
-				})
+				}
+				// 内存里的任务已经中止，数据库必须跟上：写入不随本次请求取消
+				if err := s.saveStepDetached(ctx, stepRec); err != nil {
+					slog.Warn("save canceled rca step to db failed", "incident_id", incidentID, "node", n.ID, "error", err)
+				}
 			}
 		}
 	}
@@ -759,7 +775,7 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 
 	// 4. 落库更新报告状态为 failed，并记录详细结论与终止时间
 	if s.rcaRepo != nil && task.reportID > 0 {
-		_ = s.rcaRepo.UpdateReport(context.Background(), &repository.RCAReportRecord{
+		if err := s.updateReportDetached(ctx, &repository.RCAReportRecord{
 			ID:               task.reportID,
 			IncidentID:       incidentID,
 			RootCauseURI:     primaryURI,
@@ -771,7 +787,9 @@ func (s *RCAService) CancelIncidentAnalysis(ctx context.Context, incidentID stri
 			MitigationAction: mitigation,
 			Status:           "failed",
 			CompletedAt:      &now,
-		})
+		}); err != nil {
+			slog.Warn("update canceled rca report in db failed", "incident_id", incidentID, "report_id", task.reportID, "error", err)
+		}
 	}
 
 	// 5. 广播给当前所有监听客户端

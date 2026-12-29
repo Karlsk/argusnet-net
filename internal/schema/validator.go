@@ -132,16 +132,6 @@ func isEmpty(val any) bool {
 	return false
 }
 
-// containsString 判断切片中是否包含指定字符串。
-func containsString(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
-}
-
 // findEnumMatch 忽略大小写寻找匹配的枚举值，并返回标准的 Schema 字符串。
 func findEnumMatch(slice []string, item string) (string, bool) {
 	for _, s := range slice {

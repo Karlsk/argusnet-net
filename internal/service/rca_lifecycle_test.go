@@ -82,7 +82,7 @@ func TestManualCancellationPersistsAndNotifies(t *testing.T) {
 	defer cancel()
 	task := &rcaActiveTask{reportID: report.ID, cancel: cancel, listeners: map[chan sop.SOPStreamEvent]struct{}{ch: {}}, nodes: []*sop.RCASOPNode{{ID: "step", Status: sop.NodeStatusRunning}}}
 	s.tasks[inc.ID] = task
-	require.Same(t, task, s.getOrCreateTask(inc, false))
+	require.Same(t, task, s.getOrCreateTask(ctx, inc, false))
 	require.NoError(t, s.CancelIncidentAnalysis(ctx, inc.ID))
 	require.ErrorIs(t, child.Err(), context.Canceled)
 	require.Len(t, ch, 1)
@@ -91,7 +91,7 @@ func TestManualCancellationPersistsAndNotifies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", saved.Status)
 	failed := &rcaActiveTask{reportID: report.ID}
-	s.runBackgroundTask(inc, failed)
+	s.runBackgroundTask(ctx, inc, failed)
 	require.Error(t, failed.err)
 	empty := NewRCAService(a, nil, nil)
 	_, _, err = empty.GetReportDetail(ctx, 0)

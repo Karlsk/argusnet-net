@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -84,10 +84,7 @@ func NewConfigManager(
 	baseCfg config.Config,
 ) *ConfigManager {
 	// 初始化默认值（从 baseCfg 转换）
-	cbCooldown := 30
-	if baseCfg.Postgres.Enabled {
-		// 默认 30s
-	}
+	cbCooldown := 30 // 熔断冷却时间，默认 30s
 
 	mgr := &ConfigManager{
 		repo:        repo,
@@ -135,9 +132,9 @@ func (m *ConfigManager) LoadAndApply(ctx context.Context) error {
 
 	rec, err := m.repo.Get(ctx, "system.all")
 	if err != nil {
-		if err == repository.ErrConfigNotFound {
+		if errors.Is(err, repository.ErrConfigNotFound) {
 			slog.Info("config manager: no config in database, using default settings")
-			m.applyLocked()
+			m.applyLocked(ctx)
 			return nil
 		}
 		return fmt.Errorf("load config: %w", err)
@@ -162,7 +159,7 @@ func (m *ConfigManager) LoadAndApply(ctx context.Context) error {
 	}
 
 	m.current = loaded
-	m.applyLocked()
+	m.applyLocked(ctx)
 	slog.Info("config manager: loaded and applied settings from database")
 	return nil
 }
@@ -200,7 +197,7 @@ func (m *ConfigManager) SaveAndApply(ctx context.Context, cfg DynamicConfig) err
 	m.current = cfg
 
 	// 2. 热重载运行参数
-	m.applyLocked()
+	m.applyLocked(ctx)
 
 	// 3. 异步回写本地 YAML 备份
 	go m.writeBackYAML()
@@ -208,18 +205,19 @@ func (m *ConfigManager) SaveAndApply(ctx context.Context, cfg DynamicConfig) err
 	return nil
 }
 
-// applyLocked 执行内部模块的配置重载（调用此方法时需持有 m.mu 写锁）
-func (m *ConfigManager) applyLocked() {
+// applyLocked 执行内部模块的配置重载（调用此方法时需持有 m.mu 写锁）。
+// ctx 只为触发的后台清理提供取值：清理不随触发重配的请求取消。
+func (m *ConfigManager) applyLocked(ctx context.Context) {
 	// A. 刷新定时调度器
 	if m.scheduler != nil {
-		m.scheduler.Reconfigure(m.current.SyncEnabled, m.current.SyncInterval)
+		m.scheduler.Reconfigure(m.current.SyncEnabled, m.current.SyncInterval) //nolint:contextcheck // 定时协程的生命周期属于调度器，不属于触发重配的请求
 	}
 
 	// B. 刷新快照管理器 RetentionDays 并立即触发超期清理
 	if m.snapshotMgr != nil {
 		m.snapshotMgr.SetRetentionDays(m.current.SnapshotRetentionDays)
 		if m.current.SnapshotRetentionDays > 0 {
-			go m.snapshotMgr.CleanupExpired(context.Background())
+			go m.snapshotMgr.CleanupExpired(context.WithoutCancel(ctx))
 		}
 	}
 
@@ -276,14 +274,4 @@ func (d DynamicConfig) MarshalJSON() ([]byte, error) {
 		SyncInterval: d.SyncInterval.String(),
 		Alias:        (Alias)(d),
 	})
-}
-
-// writeYAML helper 供将来扩展用，如果本地配置文件有写入权限则执行
-func (m *ConfigManager) writeYAML() error {
-	// 为防破坏 yaml 的现有格式，仅在此输出提示，保持生产环境 config.yaml 配置安全
-	_, err := os.Stat(m.configPath)
-	if err != nil {
-		return err
-	}
-	return nil
 }

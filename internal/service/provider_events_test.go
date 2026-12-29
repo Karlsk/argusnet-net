@@ -10,6 +10,7 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/alert"
 	"gitlab.com/pml/network-digital-twin/internal/provider"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
+	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 )
 
 type eventSession struct {
@@ -35,12 +36,15 @@ func (eventClaim) Messages() <-chan *sarama.ConsumerMessage {
 	close(ch)
 	return ch
 }
+
+// TestProviderConsumerOffsets 验证位移重置与提交：initial offset 为 latest 时，Setup 把消费组重置到最新；
+// 三条消息（解析不了的、没有动作的、能处理的）在两个类别下都能提交位移，两个类别各提交三条。
 func TestProviderConsumerOffsets(t *testing.T) {
 	ctx := t.Context()
 	repo := repository.NewMemProviderRepository()
 	p := provider.DataProvider{ID: "events", ProviderType: provider.ProviderTypeKafka}
 	require.NoError(t, repo.Create(ctx, &p))
-	m := NewProviderManager(repo, NewAlertService(nil, repository.NewMemAlertRepository()), nil)
+	m := NewProviderManager(repo, NewAlertService(nil, repository.NewMemAlertRepository()), newKafkaSyncService(t, &mockGraphDB{}, snapshot.NewGraphLock()))
 	for _, cfg := range []string{"{", "{}"} {
 		p.Config = []byte(cfg)
 		m.runKafkaWorker(ctx, p)
@@ -48,7 +52,7 @@ func TestProviderConsumerOffsets(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "ERROR", saved.Status)
 	}
-	h := providerKafkaHandler{manager: m, provider: p, resetToLatest: true}
+	h := &providerKafkaHandler{manager: m, provider: p, resetToLatest: true}
 	s := &eventSession{}
 	for _, category := range []provider.ProviderCategory{provider.CategoryTopology, provider.CategoryAlert} {
 		h.provider.Category = category

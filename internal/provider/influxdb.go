@@ -113,7 +113,7 @@ func (c *InfluxClient) pingV1(ctx context.Context) (*InfluxPingResult, error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInfluxUnreachable, err)
+		return nil, fmt.Errorf("%w: %w", ErrInfluxUnreachable, err)
 	}
 	defer resp.Body.Close()
 
@@ -179,7 +179,7 @@ func (c *InfluxClient) pingV2(ctx context.Context) (*InfluxPingResult, error) {
 		if pingResp, pingErr := c.httpClient.Do(pingReq); pingErr == nil {
 			_ = pingResp.Body.Close()
 		} else {
-			return nil, fmt.Errorf("%w: %v", ErrInfluxUnreachable, err)
+			return nil, fmt.Errorf("%w: %w", ErrInfluxUnreachable, err)
 		}
 	} else {
 		defer resp.Body.Close()

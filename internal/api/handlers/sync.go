@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -91,11 +93,12 @@ func (h *SyncHandler) FullSync(c *gin.Context) {
 
 // WebhookRequest Webhook 增量事件请求体。
 type WebhookRequest struct {
-	Action     string           `json:"action"`      // "update", "delete", "delete_relation"
-	EntityType string           `json:"entity_type"` // 实体类型
-	Connector  string           `json:"connector"`   // 连接器名称
-	Data       []map[string]any `json:"data,omitempty"`
-	URIs       []string         `json:"uris,omitempty"`
+	Relations  []events.Relation `json:"relations,omitempty"`
+	Action     string            `json:"action"`      // "update", "delete", "delete_relation"
+	EntityType string            `json:"entity_type"` // 实体类型
+	Connector  string            `json:"connector"`   // 连接器名称
+	Data       []map[string]any  `json:"data,omitempty"`
+	URIs       []string          `json:"uris,omitempty"`
 }
 
 // Webhook 接收 Webhook 增量事件。
@@ -118,7 +121,26 @@ func (h *SyncHandler) Webhook(c *gin.Context) {
 		return
 	}
 
+	switch req.Action {
+	case "update":
+		if strings.TrimSpace(req.EntityType) == "" {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "entity_type is required for update")
+			return
+		}
+	case "delete_relation":
+		if !validWebhookRelations(req.Relations) {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "delete_relation requires valid type, from and to")
+			return
+		}
+	case "delete":
+	// 节点删除只使用 URIs。
+	default:
+		response.Fail(c, http.StatusBadRequest, response.CodeSyncUnsupportedAction, "unsupported webhook action")
+		return
+	}
+
 	event := events.SyncEvent{
+		Relations:  req.Relations,
 		Action:     req.Action,
 		EntityType: req.EntityType,
 		Connector:  req.Connector,
@@ -132,6 +154,20 @@ func (h *SyncHandler) Webhook(c *gin.Context) {
 	}
 
 	response.Accepted(c, gin.H{"message": "event queued"})
+}
+
+// 关系类型与图驱动的标识符规则一致，整批检查通过后才能入队。
+func validWebhookRelations(relations []events.Relation) bool {
+	if len(relations) == 0 {
+		return false
+	}
+	identifier := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	for _, rel := range relations {
+		if !identifier.MatchString(rel.Type) || strings.TrimSpace(rel.From) == "" || strings.TrimSpace(rel.To) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // GetSyncLogs 获取最近的同步历史日志记录。

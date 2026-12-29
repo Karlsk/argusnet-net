@@ -74,3 +74,16 @@ func TestProviderReload(t *testing.T) {
 	require.Error(t, m.ReloadProvider(ctx, "missing"))
 	require.Equal(t, []string{"a", "b"}, splitBrokers("a, , b"))
 }
+
+// TestProviderReloadBeforeStart 钉住管理器尚未启动时的重载不 panic 也不拉起 Worker：
+// 此时没有可供 Worker 挂靠的生命周期上下文。
+func TestProviderReloadBeforeStart(t *testing.T) {
+	ctx := t.Context()
+	repo := repository.NewMemProviderRepository()
+	m := NewProviderManager(repo, nil, nil)
+	p := &provider.DataProvider{ID: "early", ProviderType: provider.ProviderTypeKafka, Enabled: true, Config: []byte("{}")}
+	require.NoError(t, repo.Create(ctx, p))
+
+	require.NotPanics(t, func() { require.NoError(t, m.ReloadProvider(ctx, p.ID)) })
+	require.Empty(t, m.workers)
+}

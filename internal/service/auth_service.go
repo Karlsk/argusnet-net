@@ -98,7 +98,7 @@ func (s *AuthService) HandleOAuthCallback(ctx context.Context, code string) (*Lo
 
 	token, err := s.oauthCfg.Exchange(ctx, code)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidOAuthCode, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidOAuthCode, err)
 	}
 
 	// 若未配置 UserInfoURL，使用 Token 派生默认身份

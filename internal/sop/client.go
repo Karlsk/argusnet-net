@@ -360,7 +360,7 @@ func (c *HTTPClient) callRemoteXWRCA(
 				status = NodeStatusCompleted
 			case "failed", "error":
 				status = NodeStatusFailed
-			case "canceled", "cancelled":
+			case "canceled", "cancelled": //nolint:misspell // cancelled 是外部 SOP 平台返回的状态字面量，两种拼写都要兼容
 				status = NodeStatusFailed
 			default:
 				if strings.ToLower(step.NodeType) == "cancel" {
@@ -656,15 +656,6 @@ func (c *HTTPClient) fetchAndCompleteTaskStatus(
 	}
 
 	return fmt.Errorf("timeout waiting for task %s to reach completed status", taskID)
-}
-
-// extractDeviceFromURI 从实体 URI 中提取设备名称（如 "interface:NJ-SCT-R01:ge-0-0-1" -> "NJ-SCT-R01"）
-func extractDeviceFromURI(uri string) string {
-	parts := strings.Split(uri, ":")
-	if len(parts) >= 2 {
-		return parts[1]
-	}
-	return uri
 }
 
 // FormatNodeName 将后台节点英文标识转换为可读性更好的显示名称

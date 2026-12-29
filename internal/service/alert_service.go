@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -77,6 +78,8 @@ func (s *AlertService) InitFromRepo(ctx context.Context) error {
 }
 
 // IngestAlerts 接入原始告警流，执行指纹去重、事件化收敛并持久化落盘。
+// 归一化告警或事件落盘失败时返回错误，调用方据此向数据源报告失败以便重投；落盘失败时不触发 Incident 回调。
+// 内存聚合状态此时已经更新，重投同一条告警不会产生重复事件，只会补上没存进去的记录。
 func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert) ([]*alert.Incident, error) {
 	if len(alerts) == 0 {
 		return nil, nil
@@ -87,10 +90,13 @@ func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert
 		return nil, fmt.Errorf("ingest alerts: %w", err)
 	}
 
+	var persistErrs []error
+
 	// 1. 同步持久化 Incidents 到数据库 (若存在生成的事件)
 	if len(incidents) > 0 {
 		if err := s.repo.SaveIncidentsBatch(ctx, incidents); err != nil {
 			slog.Error("persist incidents to repo failed", "error", err)
+			persistErrs = append(persistErrs, fmt.Errorf("save incidents: %w", err))
 		}
 	}
 
@@ -98,14 +104,20 @@ func (s *AlertService) IngestAlerts(ctx context.Context, alerts []alert.RawAlert
 	if len(normList) > 0 {
 		if err := s.repo.SaveAlertsBatch(ctx, normList); err != nil {
 			slog.Error("persist normalized alerts to repo failed", "error", err)
+			persistErrs = append(persistErrs, fmt.Errorf("save alerts: %w", err))
 		}
+	}
+
+	if err := errors.Join(persistErrs...); err != nil {
+		return incidents, fmt.Errorf("persist ingested alerts: %w", err)
 	}
 
 	// 3. 若注册了 Incident 回调，异步触发（用于后台自动化诊断等场景）
 	if s.onIncidentHook != nil && len(incidents) > 0 {
 		for _, inc := range incidents {
 			if inc.Status != alert.IncidentStatusResolved {
-				go s.onIncidentHook(context.Background(), inc)
+				// 回调在接入请求结束后仍要执行：继承请求的取值，但不随请求取消
+				go s.onIncidentHook(context.WithoutCancel(ctx), inc)
 			}
 		}
 	}

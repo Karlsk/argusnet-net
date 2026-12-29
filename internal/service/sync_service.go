@@ -33,6 +33,7 @@ import (
 // 由 SyncService.FullSync / IncrementalSync 产出，
 // 上报给 MCP 层或日志系统。
 type SyncResult struct {
+	NodesSkipped             int // 增量更新中归一化失败的资源数
 	NodesCreated             int
 	RelationsCreated         int
 	OrphanEdgesSkipped       int                           // 孤儿边计数 (可观测)
@@ -53,6 +54,9 @@ type SyncEvent struct {
 	URIs       []string             // delete 时的 URI 列表
 	Relations  []assembler.Relation // delete_relation 时的关系列表
 }
+
+// ErrUnknownSyncAction 表示同步事件的动作不在支持范围内，原样重试多少次结果都一样。
+var ErrUnknownSyncAction = errors.New("unknown sync action")
 
 // SyncService 同步服务编排层。
 // 编排 Connector → Normalizer → GraphAssembler → GraphDB 的完整数据流。
@@ -238,9 +242,14 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 }
 
 // IncrementalSync 增量同步：根据 event.Action 分发处理。
-// 本方法不加锁，由 StartConsumer 在消费循环中管理 GraphLock。
+// 本方法自己持有 GraphLock 写锁，写图期间与 FullSync 发布、Restore 和其他增量写图互斥。
+// GraphLock 不可重入，调用方不要再加锁；等锁期间不响应取消。
 // Action 支持: "update" (MERGE), "delete" (DETACH DELETE), "delete_relation" (仅删除关系)。
+// 动作不在支持范围内时返回包裹 ErrUnknownSyncAction 的错误。
 func (s *SyncService) IncrementalSync(ctx context.Context, event SyncEvent) (*SyncResult, error) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
 	// V2-16: OpenTelemetry 手动 Span
 	tracer := otel.Tracer(observability.TracerName)
 	ctx, span := tracer.Start(ctx, "sync.incremental_sync",
@@ -255,46 +264,31 @@ func (s *SyncService) IncrementalSync(ctx context.Context, event SyncEvent) (*Sy
 
 	switch event.Action {
 	case "update":
-		// 1. 构造 Resource
-		resources := make([]connector.Resource, 0, len(event.Data))
-		for _, data := range event.Data {
-			resources = append(resources, connector.Resource{
-				Kind:       event.EntityType,
-				Properties: data,
-			})
-		}
-
-		// 2. Normalizer（单条失败 slog.Warn 跳过，不阻断）
-		var normalized []normalizer.NormalizedResource
-		for _, r := range resources {
-			norm, err := s.normalizer.Normalize(r)
-			if err != nil {
-				slog.Warn("normalize failed in incremental sync",
-					"kind", r.Kind, "error", err)
-				continue
-			}
-			normalized = append(normalized, *norm)
-		}
-
-		// 3. Assembler
+		normalized, firstFailure := s.normalizeUpdate(event)
 		model, warnings, err := s.assembler.Assemble(normalized)
 		if err != nil {
 			observability.SyncOperationsTotal.WithLabelValues("incremental", "error").Inc()
 			return nil, fmt.Errorf("assemble graph: %w", err)
 		}
 
-		// 4. Upsert (MERGE + SET +=)
 		if err := s.graph.Upsert(ctx, "default", model.Nodes, model.Relations); err != nil {
 			observability.SyncOperationsTotal.WithLabelValues("incremental", "error").Inc()
 			return nil, fmt.Errorf("upsert: %w", err)
 		}
 
 		result := &SyncResult{
+			NodesSkipped:       len(event.Data) - len(normalized),
 			NodesCreated:       len(model.Nodes),
 			RelationsCreated:   len(model.Relations),
 			OrphanEdgesSkipped: len(warnings),
 			Warnings:           warnings,
 			Duration:           time.Since(start),
+		}
+
+		if result.NodesSkipped > 0 {
+			detail := fmt.Sprintf("%d of %d %s resources skipped by normalizer (%s)", result.NodesSkipped, len(event.Data), event.EntityType, firstFailure)
+			result.Warnings = append(result.Warnings, assembler.ValidationWarning{Type: "resource_skipped", Detail: detail})
+			slog.Warn("incremental sync skipped resources", "detail", detail)
 		}
 
 		// V2-15: Prometheus 指标上报
@@ -334,25 +328,25 @@ func (s *SyncService) IncrementalSync(ctx context.Context, event SyncEvent) (*Sy
 		return result, nil
 
 	default:
-		return nil, fmt.Errorf("unknown action: %s", event.Action)
+		return nil, fmt.Errorf("%w: %s", ErrUnknownSyncAction, event.Action)
 	}
 }
 
 // StartConsumer 启动消费者协程，通过 EventConsumer 接口串行消费事件。
-// 每个事件处理前获取 GraphLock 写锁，处理后释放，保证与 FullSync/Restore 互斥。
+// 每个事件由 IncrementalSync 在 GraphLock 写锁内处理，保证与 FullSync/Restore 互斥。
 // context 取消后消费者停止，不再处理新事件。
 func (s *SyncService) StartConsumer(ctx context.Context) {
 	go func() {
 		err := s.consumer.Consume(ctx, func(ctx context.Context, event events.SyncEvent) error {
-			s.lock.Lock()
-			defer s.lock.Unlock()
-
 			svcEvent := s.toServiceEvent(event)
 			result, err := s.IncrementalSync(ctx, svcEvent)
 			if err != nil {
 				slog.Error("incremental sync failed",
 					"action", event.Action, "error", err)
 				return err
+			}
+			if result.NodesSkipped > 0 {
+				return nil
 			}
 			slog.Info("incremental sync completed",
 				"action", event.Action,

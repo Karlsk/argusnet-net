@@ -206,22 +206,3 @@ func mapSeverity(lvl string) Severity {
 		return SeverityWarning
 	}
 }
-
-// parseTimeFlexible 支持多种时间格式解析。
-func parseTimeFlexible(val string) (time.Time, error) {
-	val = strings.TrimSpace(val)
-	formats := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05.999999999",
-		"2006/01/02 15:04:05",
-	}
-	for _, f := range formats {
-		if t, err := time.Parse(f, val); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("unrecognized time format: %s", val)
-}

@@ -32,9 +32,6 @@ type AlertAggregator struct {
 	incidents map[string]*Incident
 }
 
-// 内部常量保底 (限制内存中最多保留活跃告警条数，防 OOM)
-const defaultMaxAlerts = 2000
-
 // NewAlertAggregator 创建 AlertAggregator 实例（无 Schema 集成，URI 使用旧格式兜底）。
 // 向后兼容保留；新代码请优先使用 NewAlertAggregatorWithSchema。
 func NewAlertAggregator(cfg AggregatorConfig) *AlertAggregator {

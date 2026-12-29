@@ -9,7 +9,7 @@ dist/
 
 # Build output
 build/
-server
+/server
 
 # Test
 *.test
