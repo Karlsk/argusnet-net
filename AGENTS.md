@@ -27,7 +27,7 @@
 | HTTP API | Gin v1.12 (`internal/api/`) | REST API + 中间件链（CORS/RequestID/Logger/Tracing/Metrics/RateLimit/CircuitBreaker/Auth）+ Swagger (`swaggo`) |
 | 前端 UI | React 19 + TypeScript 6 + Vite 8 + Ant Design 6 + Cytoscape + Three.js + Zustand (`web/`) | `oxlint` 校验，生产构建产物由 `internal/webfs/` (`//go:embed all:dist`) 嵌入 Go 二进制 |
 | 本体定义 | YAML Schema Registry (`ontology/`, `gopkg.in/yaml.v3`) | K8s CRD 风格单一数据源，支持 `Extends` 继承，新增实体/关系零代码 |
-| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000024`+） |
+| 持久化与元数据 | PostgreSQL 17 (`jackc/pgx/v5` + `golang-migrate/migrate/v4`) | 主库存储快照/审计/同步日志/告警/事件/RCA/配置/用户/布局/Provider/设备配置，以及 v5 凭据/图持久化/业务台账（`000001`~`000026`+） |
 | 图数据库引擎 | `GraphDB` 接口双驱动：`PGMemoryGraph`（默认 `graph.driver: pg_memory`，PG17 + Go `RWMutex` 内存邻接图）/ Neo4j CE（可选 `graph.driver: neo4j`，支持 `GRAPH_DRIVER` 覆盖） | 逻辑多 DB 隔离（`db_name` / `_db`），强类型 `GraphDB` 查询（`GetNodeByURI`/`ListNodes`/`GetNeighbors`/`GetFullGraph`/`DiffDBs`），v5 起业务代码零原始 Cypher |
 | 事件总线 | 两层架构：DataSource (Webhook/Kafka) + EventBus (`channel` / `IBM/sarama` Kafka) | 支持 Kafka 不可用自动降级内存 Channel |
 | 时序监控 | InfluxDB Provider (`internal/provider/`) | 动态数据接入与骨干语义模板查询 |
@@ -50,7 +50,7 @@
 | 4 | 图数据库驱动 | `internal/graph/` | `GraphDB` 强类型接口 + 双驱动（v5 默认 `PGMemoryGraph` + `Neo4jClient` 兼容）、逻辑多 DB 隔离与属性级 Diff |
 | 5 | 快照管理与并发锁 | `internal/snapshot/` | 快照创建/恢复/列表/删除/属性级对比（基于强类型 `GetFullGraph`/`DiffDBs`）、PG17 Gzip Blob + `graph_hash` 与 YAML 双源归档、MetaCache、AuditLog 与 `GraphLock` (`sync.RWMutex`) |
 | 6 | 事件总线 | `internal/events/` | 两层事件架构：Webhook/Kafka DataSource 与 Channel/Kafka EventBus（含自动降级） |
-| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000024`+）及各领域 PG/内存仓储实现 |
+| 7 | PostgreSQL 仓储 | `internal/repository/` | `pgxpool`、`golang-migrate` 迁移（`migrations/000001~000026`+）及各领域 PG/内存仓储实现 |
 | 8 | 分析与仿真引擎 | `internal/engine/` | 只读图分析：爆炸半径（`ImpactEngine`）、SPOF 与主备冗余评估、RCA/Simulation 扩展 |
 | 9 | 告警与根因排障 | `internal/alert/`, `internal/sop/` | 告警归一化/去重/聚合/关联/静默防抖、事件收敛（Incident）、外部 SOP 流式 RCA 与 v5 `IncidentHandler`/Outbox |
 | 10 | 数据源与遥测 | `internal/provider/` | 外部数据源管理与 InfluxDB 时序指标查询 |
@@ -90,7 +90,7 @@ network-digital-twin/
 │   ├── provider/                    # 外部时序/数据源适配器 (InfluxDB 等)
 │   ├── user/                        # 用户与角色领域模型
 │   ├── bastion/                     # [v5] AES 凭据、AI 只读 SSH 池、VRPv8 解析器、WebSSH Ticket & .cast
-│   ├── repository/                  # PG17 连接池、migrations/000001~000024+ 与各域 PG/Mem Repository（含 bastion_repo.go 和 manual_cmdb_repo.go）
+│   ├── repository/                  # PG17 连接池、migrations/000001~000026+ 与各域 PG/Mem Repository（含 bastion_repo.go 和 manual_cmdb_repo.go）
 │   ├── service/                     # 业务编排 Service 层
 │   ├── mcp/                         # MCP Server 注册中心与工具实现
 │   ├── api/                         # Gin HTTP API (server.go, response/, middleware/, handlers/)
@@ -255,7 +255,7 @@ type Response struct {
 ### PostgreSQL 17 规范（主持久化库）
 
 - 驱动与迁移：`jackc/pgx/v5`（`pgxpool`）+ `golang-migrate/migrate/v4`
-- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000024`），**必须成对编写且可逆执行**
+- 迁移脚本落位：`internal/repository/migrations/0000NN_<name>.{up,down}.sql`（当前已有 `000001` ~ `000026`），**必须成对编写且可逆执行**
 - 字段约定：时间列统一 `TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)`；JSON 结构使用 `JSONB NOT NULL DEFAULT '{}'::jsonb` 或 `'[]'::jsonb`（API 出口严禁 `null`）
 - 写入约定：参数化 `$1, $2...`，幂等写入采用 `ON CONFLICT (...) DO UPDATE`；图属性增量合并采用 `props_jsonb = graph_nodes.props_jsonb || EXCLUDED.props_jsonb`；快照归档在 `snapshots.{graph_hash,compressed_graph_blob}` 持久化 Gzip 压缩 JSON（`pgSnapshotRepo.List()` 严禁 `SELECT compressed_graph_blob`，仅 `GetByName` 读取；`EnsureLoaded` 优先从 PG Blob 解压恢复，空时回退本地 YAML）
 - 装配顺序红线（v5 `spec_05` 起）：`pgPool` 初始化与 `RunMigrations` 须前置至 `GraphDB` 初始化之前，确保 `PGMemoryGraph` 启动即可预热 `default` 逻辑库
