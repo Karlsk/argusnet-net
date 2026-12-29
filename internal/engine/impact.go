@@ -19,6 +19,9 @@ var ErrNotImplemented = errors.New("engine: not implemented")
 var ErrNodeNotFound = errors.New("engine: source node not found")
 
 // ImpactResult 影响分析及爆炸半径评估结果。
+// 列表的输出顺序是固定的，同一请求每次返回的内容都相同：节点类列表按 URI 升序，
+// AffectedRels 依次按类型、起点、终点排序，SPOFRisks 按告警里的设备 URI 升序，
+// SPOFDevices 按 URI 升序且与 SPOFRisks 逐项对应；SuggestedActions 例外，它按紧急程度排列。
 type ImpactResult struct {
 	SourceNode       string         `json:"source_node"`        // 故障根源节点 URI
 	SourceLabel      string         `json:"source_label"`       // 根源节点标签 (Device / Interface / Link 等)
@@ -29,7 +32,8 @@ type ImpactResult struct {
 	PhysicalImpact   PhysicalImpact `json:"physical_impact"`    // 物理层波及 (设备、接口、链路)
 	ProtocolImpact   ProtocolImpact `json:"protocol_impact"`    // 路由协议层波及 (ISIS会话、BGP对等体)
 	ServiceImpact    ServiceImpact  `json:"service_layer"`      // 业务层波及 (完全中断业务 vs 降级切换业务)
-	SPOFRisks        []string       `json:"spof_risks"`         // 失去冗余退化为单挂或完全失联的邻居设备告警
+	SPOFRisks        []string       `json:"spof_risks"`         // 失去冗余退化为单挂或完全失联的邻居设备告警（给人看的文案）
+	SPOFDevices      []string       `json:"spof_devices"`       // SPOFRisks 各条告警对应的设备 URI，下标相同；页面按它定位节点
 	SuggestedActions []string       `json:"suggested_actions"`  // 算法给出的应急处置建议
 	AffectedNodes    []AffectedNode `json:"affected_nodes"`     // 受影响节点扁平列表 (保持向后兼容)
 	AffectedRels     []AffectedRel  `json:"affected_rels"`      // 受影响关系列表 (保持向后兼容)
@@ -161,6 +165,7 @@ func (e *ImpactEngine) AnalyzeWithDB(ctx context.Context, dbName string, nodeURI
 			AffectedVPNs:      make([]AffectedNode, 0),
 		},
 		SPOFRisks:        make([]string, 0),
+		SPOFDevices:      make([]string, 0),
 		SuggestedActions: make([]string, 0),
 	}
 
@@ -216,6 +221,9 @@ func (e *ImpactEngine) AnalyzeWithDB(ctx context.Context, dbName string, nodeURI
 	// 9. 计算综合风险指数与爆炸半径等级
 	e.calculateRiskAndRecommendations(res)
 
+	// 10. 各个列表按固定顺序输出：上面几步是从 map 里收集的，不排的话每次的顺序都可能不同
+	sortImpactResult(res)
+
 	slog.Info("blast radius analysis completed",
 		"source", nodeURI,
 		"level", res.BlastRadiusLevel,
@@ -250,12 +258,8 @@ func (e *ImpactEngine) traverseTopologyBFS(
 		if !ok {
 			return
 		}
-		key := r.Type + ":" + r.From + "->" + r.To
-		relMap[key] = AffectedRel{
-			Type: r.Type,
-			From: r.From,
-			To:   r.To,
-		}
+		rel := AffectedRel{Type: r.Type, From: r.From, To: r.To}
+		relMap[affectedRelKey(rel)] = rel
 		nextDist := currDist + 1
 		if existing, exists := nodeMap[peerURI]; !exists || nextDist < existing.Distance {
 			nodeMap[peerURI] = &AffectedNode{
@@ -432,12 +436,8 @@ func (e *ImpactEngine) traverseTransportAndServices(
 					Details:  v.Props,
 				}
 			}
-			key := "TUNNEL_FOR:" + t.URI + "->" + v.URI
-			relMap[key] = AffectedRel{
-				Type: "TUNNEL_FOR",
-				From: t.URI,
-				To:   v.URI,
-			}
+			rel := AffectedRel{Type: "TUNNEL_FOR", From: t.URI, To: v.URI}
+			relMap[affectedRelKey(rel)] = rel
 		}
 	}
 
@@ -600,10 +600,15 @@ type spofLinkCount struct {
 // 每台设备最多输出一条告警：剩余 1 条按降级告警，与故障源直连且剩余 0 条按完全失联告警。
 // 设备同时建模了 Link 节点时，剩余 0 条的场景以 Link 统计为准，避免重复告警或在链路仍有冗余时误报。
 func (e *ImpactEngine) evaluateSPOFRisks(idx *impactGraphIndex, sourceURI string, res *ImpactResult) {
+	// 告警文案与设备 URI 成对追加，保证 SPOFDevices 与 SPOFRisks 逐项对应
+	report := func(devURI, format string, args ...any) {
+		res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(format, append([]any{devURI}, args...)...))
+		res.SPOFDevices = append(res.SPOFDevices, devURI)
+	}
 	for _, dev := range res.PhysicalImpact.Devices {
 		edges := countDeviceEdges(idx, dev.URI, sourceURI)
 		if edges.remaining == 1 {
-			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgDegradedDirect, dev.URI, edges.remaining))
+			report(dev.URI, spofMsgDegradedDirect, edges.remaining)
 			continue
 		}
 
@@ -611,11 +616,11 @@ func (e *ImpactEngine) evaluateSPOFRisks(idx *impactGraphIndex, sourceURI string
 		linkRemaining := links.total - links.failed
 		switch {
 		case links.total > 0 && linkRemaining <= 0:
-			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgIsolatedLink, dev.URI, links.failed))
+			report(dev.URI, spofMsgIsolatedLink, links.failed)
 		case links.total > 0 && linkRemaining == 1:
-			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgDegradedLink, dev.URI, links.failed, linkRemaining))
+			report(dev.URI, spofMsgDegradedLink, links.failed, linkRemaining)
 		case links.total == 0 && edges.remaining == 0 && edges.lost > 0:
-			res.SPOFRisks = append(res.SPOFRisks, fmt.Sprintf(spofMsgIsolatedDirect, dev.URI))
+			report(dev.URI, spofMsgIsolatedDirect)
 		}
 	}
 }

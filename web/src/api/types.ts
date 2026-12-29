@@ -203,7 +203,10 @@ export interface BlastRadiusResult {
   physical_impact: PhysicalImpact;
   protocol_impact: ProtocolImpact;
   service_layer: ServiceImpact;
+  /** 失去冗余后退化为单挂或完全失联的告警文案，给人看的，不是节点 URI */
   spof_risks: string[];
+  /** spof_risks 各条告警对应的设备 URI，下标相同；拓扑页按它定位并高亮节点 */
+  spof_devices: string[];
   suggested_actions: string[];
   affected_nodes: AffectedNode[];
   affected_rels: AffectedRel[];

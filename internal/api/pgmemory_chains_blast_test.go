@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -20,9 +19,11 @@ import (
 // 以及四条读链路在图写锁被占用时的行为。
 
 const (
-	// chainBlockWindow 是持写锁期间观察读请求的时间，chainPollInterval 是轮询间隔。
+	// chainBlockWindow 是持写锁期间观察读请求的时间，chainPollInterval 是轮询间隔，
+	// chainBlastRepeats 是同一个爆炸半径请求重复的次数。
 	chainBlockWindow  = 300 * time.Millisecond
 	chainPollInterval = 10 * time.Millisecond
+	chainBlastRepeats = 20
 )
 
 // 引擎的 SPOF 提示文案没有导出，这里按接口契约原样写一遍：接口返回的就是这几句。
@@ -41,6 +42,7 @@ type chainBlastWant struct {
 	level    string
 	score    int
 	summary  engine.ImpactSummary
+	// spof 是 SPOF 告警按输出顺序（告警里的设备 URI 升序）排好的全文。
 	spof     []string
 	affected int
 	rels     int
@@ -76,7 +78,8 @@ func pinChainBlast(t *testing.T, res engine.ImpactResult, want chainBlastWant) {
 	require.Equal(t, want.level, res.BlastRadiusLevel)
 	require.Equal(t, want.score, res.RiskScore)
 	require.Equal(t, want.summary, res.Summary)
-	require.Equal(t, want.spof, slices.Sorted(slices.Values(res.SPOFRisks)))
+	// 告警按输出顺序逐字比较，不先排序。
+	require.Equal(t, want.spof, res.SPOFRisks)
 	require.Len(t, res.AffectedNodes, want.affected)
 	require.Len(t, res.AffectedRels, want.rels)
 }
@@ -89,8 +92,9 @@ func (e *chainEnv) blast(t *testing.T, query string) (json.RawMessage, engine.Im
 	return data, res
 }
 
-// engineJSON 在进程内持读锁做同样的分析并序列化，用来核对路由层原样返回了引擎的结果。
-func (e *chainEnv) engineJSON(t *testing.T, db string, depth int) json.RawMessage {
+// engineJSON 在进程内持读锁做同样的分析并序列化。引擎的各个列表按固定顺序输出，
+// 所以它的 JSON 应当和接口返回的 data 逐字节相同，用它核对路由层原样返回了引擎的结果。
+func (e *chainEnv) engineJSON(t *testing.T, db string, depth int) string {
 	t.Helper()
 	e.lock.RLock()
 	defer e.lock.RUnlock()
@@ -98,17 +102,17 @@ func (e *chainEnv) engineJSON(t *testing.T, db string, depth int) json.RawMessag
 	require.NoError(t, err)
 	raw, err := json.Marshal(res)
 	require.NoError(t, err)
-	return raw
+	return string(raw)
 }
 
 func TestPGMemoryChains_BlastRadius(t *testing.T) {
-	t.Run("default 图的结果与直接调用引擎逐字段一致", func(t *testing.T) {
+	t.Run("default 图的响应与直接调用引擎的结果逐字节相同", func(t *testing.T) {
 		env := newSyncedChainEnv(t)
 
 		raw, res := env.blast(t, "uri="+chainSource+"&depth=2")
 
 		pinChainBlast(t, res, chainBlastMock)
-		require.Equal(t, canonicalJSON(t, env.engineJSON(t, "default", 2)), canonicalJSON(t, raw))
+		require.Equal(t, env.engineJSON(t, "default", 2), string(raw))
 	})
 
 	t.Run("depth 缺省为 3，超过 5 按 5", func(t *testing.T) {
@@ -122,6 +126,19 @@ func TestPGMemoryChains_BlastRadius(t *testing.T) {
 		require.Equal(t, 5, res.MaxDepth)
 	})
 
+	// 同一个请求重复多次，响应必须逐字节相同：结果里的列表是从 map 里收集的，
+	// 接口返回之前不排好序的话，每次的元素顺序都可能不同。
+	t.Run("同一请求重复 20 次，响应逐字节相同", func(t *testing.T) {
+		env := newSyncedChainEnv(t)
+		env.attachEdgeDevice(t)
+
+		first, _ := env.blast(t, "uri="+chainSource+"&depth=3")
+		for range chainBlastRepeats {
+			raw, _ := env.blast(t, "uri="+chainSource+"&depth=3")
+			require.Equal(t, string(first), string(raw))
+		}
+	})
+
 	t.Run("snapshot 参数评估的是快照库", func(t *testing.T) {
 		env := newSyncedChainEnv(t)
 		env.createSnapshot(t, chainSnap)
@@ -131,13 +148,12 @@ func TestPGMemoryChains_BlastRadius(t *testing.T) {
 		snapRaw, snapRes := env.blast(t, "uri="+chainSource+"&depth=2&snapshot="+chainSnap)
 		liveRaw, liveRes := env.blast(t, "uri="+chainSource+"&depth=2")
 
-		require.Equal(t, canonicalJSON(t, beforeRaw), canonicalJSON(t, snapRaw),
-			"快照里还是补设备之前的状态")
+		require.Equal(t, string(beforeRaw), string(snapRaw), "快照里还是补设备之前的状态")
 		pinChainBlast(t, snapRes, chainBlastMock)
-		require.Equal(t, canonicalJSON(t, env.engineJSON(t, chainSnap, 2)), canonicalJSON(t, snapRaw))
+		require.Equal(t, env.engineJSON(t, chainSnap, 2), string(snapRaw))
 
 		pinChainBlast(t, liveRes, chainBlastLive)
-		require.Equal(t, canonicalJSON(t, env.engineJSON(t, "default", 2)), canonicalJSON(t, liveRaw))
+		require.Equal(t, env.engineJSON(t, "default", 2), string(liveRaw))
 	})
 
 	t.Run("缺 uri 返回 400", func(t *testing.T) {

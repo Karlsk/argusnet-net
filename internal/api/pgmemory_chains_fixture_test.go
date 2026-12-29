@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -265,58 +263,4 @@ func requireFail(t *testing.T, resp chainResp, wantStatus int, wantCode response
 func decodeJSON(t *testing.T, raw []byte, out any) {
 	t.Helper()
 	require.NoError(t, json.Unmarshal(raw, out), string(raw))
-}
-
-// canonicalJSON 返回 JSON 的规范化文本：对象键有序，数组按元素内容排序。
-// 爆炸半径里有从 map 展开的列表，元素顺序每次都可能不同，而接口语义上这些列表是无序的。
-func canonicalJSON(t *testing.T, raw []byte) string {
-	t.Helper()
-	var value any
-	decodeJSON(t, raw, &value)
-	sorted, err := sortJSONArray(value)
-	require.NoError(t, err)
-	text, err := json.Marshal(sorted)
-	require.NoError(t, err)
-	return string(text)
-}
-
-// sortJSONArray 递归地给 JSON 数组元素排序，返回新值，不改动入参。
-func sortJSONArray(value any) (any, error) {
-	switch v := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, elem := range v {
-			sorted, err := sortJSONArray(elem)
-			if err != nil {
-				return nil, err
-			}
-			out[key] = sorted
-		}
-		return out, nil
-	case []any:
-		type keyed struct {
-			key   string
-			value any
-		}
-		items := make([]keyed, 0, len(v))
-		for _, elem := range v {
-			sorted, err := sortJSONArray(elem)
-			if err != nil {
-				return nil, err
-			}
-			text, err := json.Marshal(sorted)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, keyed{key: string(text), value: sorted})
-		}
-		slices.SortFunc(items, func(a, b keyed) int { return strings.Compare(a.key, b.key) })
-		out := make([]any, len(items))
-		for i, item := range items {
-			out[i] = item.value
-		}
-		return out, nil
-	default:
-		return value, nil
-	}
 }

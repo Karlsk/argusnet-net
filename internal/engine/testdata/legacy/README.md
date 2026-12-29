@@ -34,7 +34,8 @@ testdata/legacy/
   物理层、协议层、业务层的各列表（节点记成 `label:uri:distance`，关系记成 `type:from->to`），
   `spof_risks`，以及 `risk_score`、`blast_radius_level`、`suggested_actions`。
 - **不比较的**：节点属性快照 `details`（属性直接来自图库，不含引擎逻辑，两个驱动返回的数值类型也不同）。
-- **与顺序无关**：两个引擎的节点与关系都出自 map 遍历，顺序不稳定，所以各列表都按集合比较。
+- **与顺序无关**：旧版引擎的节点与关系出自 map 遍历，顺序不稳定，所以各列表都按集合比较。
+  当前引擎已在返回前统一排序（`impact_order.go`），对比规则不依赖这一点。
   golden 文件本身已排好序，只为了可读和可复现。
 
 ### 归一化

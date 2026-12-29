@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"gitlab.com/pml/network-digital-twin/internal/assembler"
@@ -105,6 +106,74 @@ func sortedCopy(items []string) []string {
 	out := slices.Clone(items)
 	slices.Sort(out)
 	return out
+}
+
+// compareURI 和 compareRelOrder 是测试侧独立写出的输出顺序规则，不复用引擎的排序代码：
+// 节点按 URI 升序，关系依次按类型、起点、终点。
+func compareURI(a, b AffectedNode) int { return strings.Compare(a.URI, b.URI) }
+
+func compareRelOrder(a, b AffectedRel) int {
+	if c := strings.Compare(a.Type, b.Type); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.From, b.From); c != 0 {
+		return c
+	}
+	return strings.Compare(a.To, b.To)
+}
+
+// requireSortedImpactLists 断言结果的各个列表都按引擎约定的固定顺序输出：
+// 十个节点类列表按 URI 升序，affected_rels 按类型、起点、终点排序，
+// spof_risks 按告警里的设备 URI 升序，spof_devices 按 URI 升序且与 spof_risks 逐项对应。
+func requireSortedImpactLists(t *testing.T, res *ImpactResult) {
+	t.Helper()
+	for _, list := range []struct {
+		name  string
+		nodes []AffectedNode
+	}{
+		{"affected_nodes", res.AffectedNodes},
+		{"devices", res.PhysicalImpact.Devices},
+		{"interfaces", res.PhysicalImpact.Interfaces},
+		{"links", res.PhysicalImpact.Links},
+		{"isis", res.ProtocolImpact.ISIS},
+		{"bgp", res.ProtocolImpact.BGP},
+		{"interrupted_slices", res.ServiceImpact.InterruptedSlices},
+		{"degraded_slices", res.ServiceImpact.DegradedSlices},
+		{"affected_tunnels", res.ServiceImpact.AffectedTunnels},
+		{"affected_vpns", res.ServiceImpact.AffectedVPNs},
+	} {
+		if slices.IsSortedFunc(list.nodes, compareURI) {
+			continue
+		}
+		uris := make([]string, 0, len(list.nodes))
+		for _, n := range list.nodes {
+			uris = append(uris, n.URI)
+		}
+		t.Errorf("%s 没有按 URI 升序输出: %v", list.name, uris)
+	}
+	if !slices.IsSortedFunc(res.AffectedRels, compareRelOrder) {
+		keys := make([]string, 0, len(res.AffectedRels))
+		for _, r := range res.AffectedRels {
+			keys = append(keys, r.Type+":"+r.From+"->"+r.To)
+		}
+		t.Errorf("affected_rels 没有按类型、起点、终点排序: %v", keys)
+	}
+	if !slices.IsSorted(res.SPOFRisks) {
+		t.Errorf("spof_risks 没有按设备 URI 升序输出: %v", res.SPOFRisks)
+	}
+	if !slices.IsSorted(res.SPOFDevices) {
+		t.Errorf("spof_devices 没有按 URI 升序输出: %v", res.SPOFDevices)
+	}
+	for i, risk := range res.SPOFRisks {
+		if i >= len(res.SPOFDevices) || !strings.HasPrefix(risk, "设备 "+res.SPOFDevices[i]+" ") {
+			t.Errorf("spof_risks 与 spof_devices 第 %d 项对不上: %v / %v", i, res.SPOFRisks, res.SPOFDevices)
+			break
+		}
+	}
+	if len(res.SPOFRisks) != len(res.SPOFDevices) {
+		t.Errorf("spof_risks 有 %d 条而 spof_devices 有 %d 台: %v / %v",
+			len(res.SPOFRisks), len(res.SPOFDevices), res.SPOFRisks, res.SPOFDevices)
+	}
 }
 
 // spofDegraded 返回图边模型下降级告警的期望文案。

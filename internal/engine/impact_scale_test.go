@@ -87,6 +87,7 @@ func TestImpactEngine_Analyze_TenThousandNodes(t *testing.T) {
 func requireScaleResult(t *testing.T, res *ImpactResult, counter *engineReadCounter) {
 	t.Helper()
 	requireImpactStructure(t, res)
+	requireSortedImpactLists(t, res)
 	if res.Summary != impactScaleSummary {
 		t.Errorf("summary = %+v, want %+v", res.Summary, impactScaleSummary)
 	}

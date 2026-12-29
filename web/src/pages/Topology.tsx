@@ -116,7 +116,8 @@ export default function Topology() {
     setBlastHighlight({
       sourceNodeId: res.source_node,
       affectedNodeIds,
-      spofNodeIds: res.spof_risks,
+      // spof_risks 是告警文案而不是节点 ID，高亮要按设备 URI 来
+      spofNodeIds: res.spof_devices,
     });
     setIsBlastHighlighted(true);
     message.success(`已在拓扑画布中高亮爆炸半径（源节点 + ${affectedNodeIds.length} 个波及节点）`);

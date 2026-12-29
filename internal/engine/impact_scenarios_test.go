@@ -9,8 +9,9 @@ import (
 )
 
 // 场景用例逐字段回答“这种拓扑下引擎到底报什么”，覆盖环网、双归、Link 模型并行链路、孤立节点、
-// 跨层穿透与 mock_netbox 夹具。列表字段按顺序无关比较（引擎从 map 迭代输出，顺序不保证），
-// details 属性快照不参与比较。拓扑约定：A→B 表示一条 CONNECTS_TO 边，分析按无向处理。
+// 跨层穿透与 mock_netbox 夹具。列表字段的内容按顺序无关比较（期望值按集合写），
+// 输出顺序另由 requireSortedImpactLists 断言；details 属性快照不参与比较。
+// 拓扑约定：A→B 表示一条 CONNECTS_TO 边，分析按无向处理。
 // 现行为里不属于业务期望的部分（见 TestImpactEngine_KnownLimitations）在这些用例里按实际输出写死，并在出处处注明。
 
 // 处置建议文案字面量，防止无意改动。
@@ -62,6 +63,7 @@ func assertScenario(t *testing.T, e *ImpactEngine, source string, depth int, wan
 		t.Errorf("summary = %+v, want %+v", res.Summary, want.summary)
 	}
 	assertDistances(t, res.AffectedNodes, want.dist)
+	requireSortedImpactLists(t, res)
 
 	relKeys := make([]string, 0, len(res.AffectedRels))
 	for _, r := range res.AffectedRels {

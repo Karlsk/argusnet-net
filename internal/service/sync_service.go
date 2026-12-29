@@ -230,7 +230,8 @@ func (s *SyncService) FullSync(ctx context.Context) (*SyncResult, error) {
 	// 异步拉取设备运行配置 (Running-Config) 备份
 	if s.deviceConfigRepo != nil && s.deviceConfigSyncFunc != nil && s.deviceConfigSyncFunc() {
 		syncID := fmt.Sprintf("fullsync-%d", start.Unix())
-		go s.syncDeviceConfigsAsync(model.Nodes, snapshotName, syncID)
+		// 请求返回后继续备份，保留链路信息，使用独立的超时。
+		go s.syncDeviceConfigsAsync(context.WithoutCancel(ctx), model.Nodes, snapshotName, syncID)
 	}
 
 	return result, nil
@@ -455,8 +456,8 @@ func (s *SyncService) HandleWebhook(ctx context.Context, event events.SyncEvent)
 }
 
 // syncDeviceConfigsAsync 异步并发读取设备配置，基于 SHA-256 内容哈希去重保存到版本库。
-func (s *SyncService) syncDeviceConfigsAsync(nodes []assembler.Node, snapshotName, syncID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+func (s *SyncService) syncDeviceConfigsAsync(ctx context.Context, nodes []assembler.Node, snapshotName, syncID string) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	// 1. 查找所有支持配置读取的 Connector
@@ -691,19 +692,4 @@ func (s *SyncService) syncDeviceCredentials(ctx context.Context, result *SyncRes
 			"skipped_manual", result.CredentialsSkippedManual,
 		)
 	}
-}
-
-// createCheckpoint 仅在归档提交后才将快照名传给异步设备配置备份。
-func (s *SyncService) createCheckpoint(ctx context.Context, model *assembler.GraphModel) string {
-	if s.snapshotMgr == nil || !s.autoCheckpointFunc() {
-		return ""
-	}
-	name := fmt.Sprintf("fullsync-%s", time.Now().Format("20060102-150405"))
-	meta, err := s.snapshotMgr.CreateFromData(ctx, name, model.Nodes, model.Relations, "全量同步自动快照")
-	if err != nil {
-		slog.Warn("create snapshot after fullsync failed", "snapshot", name, "error", err)
-		return ""
-	}
-	slog.Info("snapshot created after fullsync", "snapshot", meta.Name)
-	return meta.Name
 }

@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -186,6 +188,8 @@ func (h *BatfishExportHandler) queryDevices(ctx context.Context, dbName string) 
 
 // fetchConfigs 通过 DeviceConfigRepository 拉取快照对应的配置文本。
 // 若 cfgRepo 为 nil 或该快照无配置记录，返回空 map（ZIP 中该设备的 .cfg 将为空）。
+// 查询失败时同样降级为空配置并记录 Warn 日志，不让导出失败：按快照列配置失败记一条，
+// 逐台读取配置内容失败汇总成一条。
 func (h *BatfishExportHandler) fetchConfigs(ctx context.Context, snapshotName string, devices []deviceInfo) (map[string]string, error) {
 	configMap := make(map[string]string) // hostname -> config text
 
@@ -196,7 +200,9 @@ func (h *BatfishExportHandler) fetchConfigs(ctx context.Context, snapshotName st
 	// 获取快照关联的配置历史（ListSnapshotConfigs 支持 "default" 语义）
 	histories, err := h.cfgRepo.ListSnapshotConfigs(ctx, snapshotName)
 	if err != nil {
-		// 配置查询失败不阻断导出，返回空配置
+		// 配置查询失败不阻断导出：ZIP 中各设备的 .cfg 为空。留下快照名和原因，便于排查“配置全空”的导出。
+		slog.Warn("batfish export: list snapshot configs failed, exporting without device configs",
+			"snapshot", snapshotName, "error", err)
 		return configMap, nil
 	}
 
@@ -209,6 +215,7 @@ func (h *BatfishExportHandler) fetchConfigs(ctx context.Context, snapshotName st
 	}
 
 	// 匹配设备并拉取配置内容
+	var failed []configReadFailure
 	for _, dev := range devices {
 		hash, ok := hashMap[dev.URI]
 		if !ok {
@@ -224,14 +231,53 @@ func (h *BatfishExportHandler) fetchConfigs(ctx context.Context, snapshotName st
 			continue
 		}
 
-		blob, err := h.cfgRepo.GetConfigByHash(ctx, hash)
-		if err != nil || blob == nil {
-			continue
+		content, err := h.readDeviceConfig(ctx, dev.Hostname, hash)
+		switch {
+		case err == nil:
+			configMap[dev.Hostname] = content
+		case !errors.Is(err, repository.ErrDeviceConfigNotFound):
+			// 快照没有这台设备的配置内容不算读取失败；其余失败留到循环结束汇总
+			failed = append(failed, configReadFailure{hostname: dev.Hostname, err: err})
 		}
-		configMap[dev.Hostname] = blob.Content
 	}
+	logConfigReadFailures(snapshotName, failed)
 
 	return configMap, nil
+}
+
+// errNilConfigBlob 表示配置库对一次成功的读取返回了空对象。
+var errNilConfigBlob = errors.New("config repository returned no blob")
+
+// readDeviceConfig 读取一台设备的配置文本；失败时错误带设备名和配置哈希，ErrDeviceConfigNotFound 原样返回。
+func (h *BatfishExportHandler) readDeviceConfig(ctx context.Context, hostname, hash string) (string, error) {
+	blob, err := h.cfgRepo.GetConfigByHash(ctx, hash)
+	switch {
+	case err != nil:
+		if errors.Is(err, repository.ErrDeviceConfigNotFound) {
+			return "", err
+		}
+		return "", fmt.Errorf("device %s (config hash %s): %w", hostname, hash, err)
+	case blob == nil:
+		return "", fmt.Errorf("device %s (config hash %s): %w", hostname, hash, errNilConfigBlob)
+	}
+	return blob.Content, nil
+}
+
+// configReadFailure 是一台在导出时读取配置内容失败的设备。
+type configReadFailure struct {
+	hostname string
+	err      error
+}
+
+// logConfigReadFailures 把逐台读取配置内容的失败汇总成一条 Warn 日志：
+// 导出仍然成功，但这些设备的 .cfg 是空的，不记日志就分不清“快照没有配置”和“配置库读取失败”。
+func logConfigReadFailures(snapshotName string, failed []configReadFailure) {
+	if len(failed) == 0 {
+		return
+	}
+	slog.Warn("batfish export: reading some device configs failed, their .cfg files are empty",
+		"snapshot", snapshotName, "failed_devices", len(failed),
+		"first_device", failed[0].hostname, "error", failed[0].err)
 }
 
 // ─── ZIP 组装 ──────────────────────────────────────────────────────────────────

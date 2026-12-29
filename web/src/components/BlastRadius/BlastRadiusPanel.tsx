@@ -429,9 +429,9 @@ export const BlastRadiusPanel: React.FC<BlastRadiusPanelProps> = ({
                       以下设备节点在失去当前路径后将退化为单挂状态，严禁并发对其执行下线或断开操作：
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                      {result.spof_risks.map((uri) => (
-                        <Tag key={uri} color="warning" style={{ fontSize: 11 }}>
-                          {uri}
+                      {result.spof_risks.map((risk) => (
+                        <Tag key={risk} color="warning" style={{ fontSize: 11 }}>
+                          {risk}
                         </Tag>
                       ))}
                     </div>
