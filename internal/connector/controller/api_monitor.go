@@ -118,10 +118,6 @@ type logPageResponse struct {
 func (c *ControllerClient) FetchDeviceMetrics(
 	ctx context.Context, device string, metrics []string, start, end time.Time,
 ) (*connector.MetricsResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch device metrics: %w", err)
-	}
-
 	params := map[string]string{
 		"namespace":   "system",
 		"metricNames": strings.Join(metrics, ","),
@@ -130,7 +126,7 @@ func (c *ControllerClient) FetchDeviceMetrics(
 	}
 	path := buildMonitorURL(c.apiPaths.DeviceMetrics, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch device metrics for %s: %w", device, err)
 	}
@@ -152,10 +148,6 @@ func (c *ControllerClient) FetchDeviceMetrics(
 func (c *ControllerClient) FetchPortMetrics(
 	ctx context.Context, device, port string, metrics []string, start, end time.Time,
 ) (*connector.MetricsResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch port metrics: %w", err)
-	}
-
 	params := map[string]string{
 		"namespace":          "port",
 		"metricNames":        strings.Join(metrics, ","),
@@ -168,7 +160,7 @@ func (c *ControllerClient) FetchPortMetrics(
 	}
 	path := buildMonitorURL(c.apiPaths.PortMetrics, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch port metrics for %s/%s: %w", device, port, err)
 	}
@@ -191,10 +183,6 @@ func (c *ControllerClient) FetchPortMetrics(
 func (c *ControllerClient) FetchVPNTraffic(
 	ctx context.Context, vpnID string, metrics []string, start, end time.Time,
 ) (*connector.MetricsResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch vpn traffic: %w", err)
-	}
-
 	params := map[string]string{
 		"namespace":          "traffic",
 		"metricNames":        strings.Join(metrics, ","),
@@ -205,7 +193,7 @@ func (c *ControllerClient) FetchVPNTraffic(
 	}
 	path := buildMonitorURL(c.apiPaths.VPNTraffic, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch vpn traffic for %s: %w", vpnID, err)
 	}
@@ -228,10 +216,6 @@ func (c *ControllerClient) FetchVPNTraffic(
 func (c *ControllerClient) FetchTunnelTraffic(
 	ctx context.Context, device, tunnel string, metrics []string, start, end time.Time,
 ) (*connector.MetricsResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch tunnel traffic: %w", err)
-	}
-
 	params := map[string]string{
 		"namespace":          "traffic",
 		"metricNames":        strings.Join(metrics, ","),
@@ -244,7 +228,7 @@ func (c *ControllerClient) FetchTunnelTraffic(
 	}
 	path := buildMonitorURL(c.apiPaths.TunnelTraffic, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch tunnel traffic for %s/%s: %w", device, tunnel, err)
 	}
@@ -268,10 +252,6 @@ func (c *ControllerClient) FetchTunnelTraffic(
 func (c *ControllerClient) FetchSystemLogs(
 	ctx context.Context, opts connector.LogQueryOptions,
 ) (*connector.LogResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch system logs: %w", err)
-	}
-
 	params := map[string]string{}
 	startTime := opts.StartTime
 	endTime := opts.EndTime
@@ -299,7 +279,7 @@ func (c *ControllerClient) FetchSystemLogs(
 
 	path := buildMonitorURL(c.apiPaths.SystemLogs, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch system logs: %w", err)
 	}
@@ -328,10 +308,6 @@ func (c *ControllerClient) FetchSystemLogs(
 func (c *ControllerClient) FetchLoginLogs(
 	ctx context.Context, opts connector.LogQueryOptions,
 ) (*connector.LogResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch login logs: %w", err)
-	}
-
 	params := map[string]string{}
 	startTime := opts.StartTime
 	endTime := opts.EndTime
@@ -358,7 +334,7 @@ func (c *ControllerClient) FetchLoginLogs(
 
 	path := buildMonitorURL(c.apiPaths.LoginLogs, params)
 
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch login logs: %w", err)
 	}
@@ -407,11 +383,7 @@ func (c *ControllerClient) FetchLogs(
 func (c *ControllerClient) FetchTopology(
 	ctx context.Context,
 ) (*connector.TopologyLiveResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch topology: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.Topology)
+	resp, err := c.doGet(ctx, c.apiPaths.Topology)
 	if err != nil {
 		return nil, fmt.Errorf("fetch topology: %w", err)
 	}
@@ -429,6 +401,12 @@ func (c *ControllerClient) FetchTopology(
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode topology response: %w", err)
 	}
+	if result.Nodes == nil {
+		result.Nodes = []map[string]any{}
+	}
+	if result.Links == nil {
+		result.Links = []map[string]any{}
+	}
 
 	return &connector.TopologyLiveResult{
 		Nodes: result.Nodes,
@@ -441,11 +419,7 @@ func (c *ControllerClient) FetchTopology(
 func (c *ControllerClient) FetchTopologyNodes(
 	ctx context.Context,
 ) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch topology nodes: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.TopologyNodes)
+	resp, err := c.doGet(ctx, c.apiPaths.TopologyNodes)
 	if err != nil {
 		return nil, fmt.Errorf("fetch topology nodes: %w", err)
 	}
@@ -467,11 +441,7 @@ func (c *ControllerClient) FetchTopologyNodes(
 func (c *ControllerClient) FetchTopologyLinks(
 	ctx context.Context,
 ) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch topology links: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.TopologyLinks)
+	resp, err := c.doGet(ctx, c.apiPaths.TopologyLinks)
 	if err != nil {
 		return nil, fmt.Errorf("fetch topology links: %w", err)
 	}
@@ -493,11 +463,7 @@ func (c *ControllerClient) FetchTopologyLinks(
 func (c *ControllerClient) FetchLinkMetrics(
 	ctx context.Context,
 ) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch link metrics: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.LinkMetrics)
+	resp, err := c.doGet(ctx, c.apiPaths.LinkMetrics)
 	if err != nil {
 		return nil, fmt.Errorf("fetch link metrics: %w", err)
 	}
@@ -519,12 +485,8 @@ func (c *ControllerClient) FetchLinkMetrics(
 func (c *ControllerClient) FetchL2Links(
 	ctx context.Context, topologyName string,
 ) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch l2 links: %w", err)
-	}
-
 	path := fmt.Sprintf(c.apiPaths.L2Links+"/%s/l2link", url.PathEscape(topologyName))
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch l2 links for %s: %w", topologyName, err)
 	}

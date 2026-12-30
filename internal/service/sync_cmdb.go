@@ -15,9 +15,20 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 )
 
+// ErrSyncBaselineChanged 表示全量同步采集期间活动图被并发修改，需调用方重试。
+var ErrSyncBaselineChanged = errors.New("active graph changed during collection; retry synchronization")
+
+// ErrSyncNoUpstreamData 表示当前活动图存在非手工节点，但本轮全量同步未采集到任何上游资源，已中止发布防止清空拓扑。
+var ErrSyncNoUpstreamData = errors.New("no upstream resources collected while active graph contains non-manual nodes")
+
 type collectionFailure struct{ cause error }
 
-func (e collectionFailure) Error() string         { return "upstream collection failed" }
+func (e collectionFailure) Error() string {
+	if e.cause != nil {
+		return "upstream collection failed: " + e.cause.Error()
+	}
+	return "upstream collection failed"
+}
 func (e collectionFailure) Unwrap() error         { return e.cause }
 func (e collectionFailure) ExternalFailure() bool { return true }
 
@@ -54,9 +65,21 @@ func (s *SyncService) verifyBaseline(ctx context.Context, before *assembler.Grap
 	sortGraph(before)
 	sortGraph(after)
 	if !reflect.DeepEqual(before, after) {
-		return errors.New("active graph changed during collection; retry synchronization")
+		return ErrSyncBaselineChanged
 	}
 	return nil
+}
+
+func hasNonManualNodes(m *assembler.GraphModel) bool {
+	if m == nil {
+		return false
+	}
+	for _, n := range m.Nodes {
+		if src, _ := n.Props["source_mode"].(string); src != "MANUAL" {
+			return true
+		}
+	}
+	return false
 }
 func (s *SyncService) collectNormalized(ctx context.Context, devicesOnly bool) ([]normalizer.NormalizedResource, []assembler.ValidationWarning, error) {
 	var items []normalizer.NormalizedResource
@@ -72,10 +95,16 @@ func (s *SyncService) collectNormalized(ctx context.Context, devicesOnly bool) (
 			}
 			resources, e := conn.Collect(ctx, kind)
 			if e != nil {
+				slog.Error("collect resource failed",
+					"connector", meta.Name,
+					"connector_type", meta.Type,
+					"entity_type", kind,
+					"error", e,
+				)
 				if meta.Type == "controller" || devicesOnly {
 					return nil, nil, collectionFailure{fmt.Errorf("collect %s from %s: %w", kind, meta.Name, e)}
 				}
-				warnings = append(warnings, assembler.ValidationWarning{Type: "collect_error", Detail: fmt.Sprintf("connector %s: collect %s failed", meta.Name, kind)})
+				warnings = append(warnings, assembler.ValidationWarning{Type: "collect_error", Detail: fmt.Sprintf("connector %s: collect %s failed: %v", meta.Name, kind, e)})
 				continue
 			}
 			for _, r := range resources {
@@ -146,6 +175,12 @@ func (s *SyncService) buildAndPublish(ctx context.Context) (*assembler.GraphMode
 	items, collectWarnings, err := s.collectNormalized(ctx, false)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if len(items) == 0 && hasNonManualNodes(before) {
+		slog.Warn("full sync aborted: no upstream resources collected while active graph contains non-manual nodes",
+			"baseline_nodes", len(before.Nodes),
+		)
+		return nil, nil, nil, ErrSyncNoUpstreamData
 	}
 	s.lock.Lock()
 	defer s.lock.Unlock()

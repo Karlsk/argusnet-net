@@ -30,6 +30,8 @@ const (
 // Sync 模块错误码 (MM=01)。
 const (
 	CodeSyncUnsupportedAction ErrorCode = 400011 // 不支持的同步动作
+	CodeSyncConflict          ErrorCode = 409011 // 同步冲突（并发写图或无可用上游采集源）
+	CodeSyncPayloadTooLarge   ErrorCode = 413011 // Webhook 请求体过大
 	CodeSyncQueueFull         ErrorCode = 503011 // Webhook 队列满
 )
 

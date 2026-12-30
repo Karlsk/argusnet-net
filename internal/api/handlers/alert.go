@@ -3,8 +3,10 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -49,6 +51,18 @@ func (h *AlertHandler) IngestAlerts(c *gin.Context) {
 			return
 		}
 		rawList = []alert.RawAlert{single}
+	}
+
+	if len(rawList) == 0 {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "alert list cannot be empty")
+		return
+	}
+	for i, a := range rawList {
+		if strings.TrimSpace(a.Source) == "" || strings.TrimSpace(a.Name) == "" {
+			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest,
+				fmt.Sprintf("alert[%d] missing required fields: source and name are required", i))
+			return
+		}
 	}
 
 	incidents, err := h.alertSvc.IngestAlerts(c.Request.Context(), rawList)

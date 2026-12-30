@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"crypto/des"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 )
@@ -66,6 +69,9 @@ func NewControllerClient(name string, client *connector.HTTPClient, cfg map[stri
 		}
 	}
 	deviceID, _ := cfg["device_id"].(string)
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = uuid.NewString()
+	}
 	baseURL, _ := cfg["base_url"].(string)
 	desSecretKey, _ := cfg["des_secret_key"].(string)
 	if desSecretKey == "" {
@@ -176,6 +182,70 @@ func (c *ControllerClient) ensureToken(ctx context.Context) error {
 	}
 
 	return c.fetchTokenLocked(ctx)
+}
+
+func (c *ControllerClient) currentToken() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token
+}
+
+// refreshTokenOnUnauthorized 在业务请求收到 401 时强制刷新 Token（并发安全去重，防止登录风暴）。
+func (c *ControllerClient) refreshTokenOnUnauthorized(ctx context.Context, failedToken string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.token != "" && c.token != failedToken {
+		return nil
+	}
+	c.token = ""
+	c.tokenExp = time.Time{}
+	slog.Warn("controller api returned 401, forcing token refresh", "connector", c.name)
+	return c.fetchTokenLocked(ctx)
+}
+
+// doGet 执行带自动鉴权与 401 单次刷新重试的 GET 请求。
+func (c *ControllerClient) doGet(ctx context.Context, path string) (*http.Response, error) {
+	if err := c.ensureToken(ctx); err != nil {
+		return nil, err
+	}
+	usedToken := c.currentToken()
+
+	resp, err := c.http.Get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+
+	if err := c.refreshTokenOnUnauthorized(ctx, usedToken); err != nil {
+		return nil, err
+	}
+	return c.http.Get(ctx, path)
+}
+
+// doPostJSON 执行带自动鉴权与 401 单次刷新重试的 POST JSON 请求。
+func (c *ControllerClient) doPostJSON(ctx context.Context, path string, body []byte) (*http.Response, error) {
+	if err := c.ensureToken(ctx); err != nil {
+		return nil, err
+	}
+	usedToken := c.currentToken()
+
+	resp, err := c.http.PostJSON(ctx, path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+
+	if err := c.refreshTokenOnUnauthorized(ctx, usedToken); err != nil {
+		return nil, err
+	}
+	return c.http.PostJSON(ctx, path, bytes.NewReader(body))
 }
 
 // fetchTokenLocked 调用 POST /oauth/token 获取新 Token。

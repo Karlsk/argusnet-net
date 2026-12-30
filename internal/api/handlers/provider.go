@@ -42,6 +42,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
+	if list == nil {
+		list = []provider.DataProvider{}
+	}
 	response.OK(c, list)
 }
 

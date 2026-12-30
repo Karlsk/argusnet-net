@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 )
 
 // ──────────────────────────────
@@ -17,10 +16,6 @@ import (
 // FetchISISNeighbors 查询单台设备的 ISIS 邻居，返回回显文本。
 // API: POST /restconf/operations/oper-rpc:isis-neighbor
 func (c *ControllerClient) FetchISISNeighbors(ctx context.Context, peName string) (string, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return "", fmt.Errorf("fetch isis neighbors for %s: %w", peName, err)
-	}
-
 	reqBody := isisRequest{}
 	reqBody.Input.PeName = peName
 	reqBody.Input.Process = 10
@@ -32,7 +27,7 @@ func (c *ControllerClient) FetchISISNeighbors(ctx context.Context, peName string
 		return "", fmt.Errorf("marshal isis request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, c.apiPaths.ISISNeighbors, strings.NewReader(string(bodyBytes)))
+	resp, err := c.doPostJSON(ctx, c.apiPaths.ISISNeighbors, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("fetch isis text for %s: %w", peName, err)
 	}
@@ -53,10 +48,6 @@ func (c *ControllerClient) FetchISISNeighbors(ctx context.Context, peName string
 // FetchBGPPeers 查询单台设备的 BGP 邻居，返回回显文本。
 // API: POST /restconf/operations/oper-rpc:bgp-peer-config
 func (c *ControllerClient) FetchBGPPeers(ctx context.Context, peName string) (string, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return "", fmt.Errorf("fetch bgp peers for %s: %w", peName, err)
-	}
-
 	reqBody := bgpRequest{}
 	reqBody.Input.PeName = peName
 	reqBody.Input.Scope = "IPv4"
@@ -66,7 +57,7 @@ func (c *ControllerClient) FetchBGPPeers(ctx context.Context, peName string) (st
 		return "", fmt.Errorf("marshal bgp request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, c.apiPaths.BGPPeers, strings.NewReader(string(bodyBytes)))
+	resp, err := c.doPostJSON(ctx, c.apiPaths.BGPPeers, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("fetch bgp text for %s: %w", peName, err)
 	}
@@ -87,10 +78,6 @@ func (c *ControllerClient) FetchBGPPeers(ctx context.Context, peName string) (st
 // FetchVPNConfig 查询单台设备的 VPN 配置。
 // API: POST /restconf/operations/oper-rpc:vpn-config
 func (c *ControllerClient) FetchVPNConfig(ctx context.Context, peName string) (string, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return "", fmt.Errorf("fetch vpn config for %s: %w", peName, err)
-	}
-
 	reqBody := RestconfRequest{
 		Input: map[string]any{"pe-name": peName},
 	}
@@ -99,7 +86,7 @@ func (c *ControllerClient) FetchVPNConfig(ctx context.Context, peName string) (s
 		return "", fmt.Errorf("marshal vpn config request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, c.apiPaths.VPNConfig, strings.NewReader(string(bodyBytes)))
+	resp, err := c.doPostJSON(ctx, c.apiPaths.VPNConfig, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("fetch vpn config for %s: %w", peName, err)
 	}
@@ -120,10 +107,6 @@ func (c *ControllerClient) FetchVPNConfig(ctx context.Context, peName string) (s
 // FetchCurrentConfig 查询单台设备当前运行配置。
 // API: POST /restconf/operations/oper-rpc:current-config
 func (c *ControllerClient) FetchCurrentConfig(ctx context.Context, peName string) (string, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return "", fmt.Errorf("fetch current config for %s: %w", peName, err)
-	}
-
 	reqBody := RestconfRequest{
 		Input: map[string]any{"pe-name": peName},
 	}
@@ -132,7 +115,7 @@ func (c *ControllerClient) FetchCurrentConfig(ctx context.Context, peName string
 		return "", fmt.Errorf("marshal current config request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, c.apiPaths.CurrentConfig, strings.NewReader(string(bodyBytes)))
+	resp, err := c.doPostJSON(ctx, c.apiPaths.CurrentConfig, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("fetch current config for %s: %w", peName, err)
 	}
@@ -153,10 +136,6 @@ func (c *ControllerClient) FetchCurrentConfig(ctx context.Context, peName string
 // FetchGlobalRoute 查询全局路由表。
 // API: POST /restconf/operations/oper-rpc:global-route
 func (c *ControllerClient) FetchGlobalRoute(ctx context.Context, peName string) (string, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return "", fmt.Errorf("fetch global route for %s: %w", peName, err)
-	}
-
 	reqBody := RestconfRequest{
 		Input: map[string]any{"pe-name": peName},
 	}
@@ -165,7 +144,7 @@ func (c *ControllerClient) FetchGlobalRoute(ctx context.Context, peName string) 
 		return "", fmt.Errorf("marshal global route request: %w", err)
 	}
 
-	resp, err := c.http.PostJSON(ctx, c.apiPaths.GlobalRoute, strings.NewReader(string(bodyBytes)))
+	resp, err := c.doPostJSON(ctx, c.apiPaths.GlobalRoute, bodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("fetch global route for %s: %w", peName, err)
 	}

@@ -83,7 +83,7 @@ func (h *SnapshotHandler) ListSnapshots(c *gin.Context) {
 	}
 
 	active := h.svc.ActiveSnapshot()
-	var list []snapshotItem
+	list := make([]snapshotItem, 0, len(metas))
 	for _, m := range metas {
 		list = append(list, snapshotItem{
 			Name:        m.Name,

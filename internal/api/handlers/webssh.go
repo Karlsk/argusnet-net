@@ -168,6 +168,23 @@ func (h *WebSSHHandler) IssueTicket(c *gin.Context) {
 		return
 	}
 
+	// 签发阶段校验目标设备存在性（同时兼容 device_ext_attrs.mgmt_ip_override 兜底）
+	if h.locator != nil {
+		_, _, locErr := h.locator.ResolveDevice(c.Request.Context(), uid)
+		if locErr != nil {
+			hasOverride := false
+			if h.repo != nil {
+				if ext, extErr := h.repo.GetDeviceExtAttr(c.Request.Context(), uid); extErr == nil && ext != nil && strings.TrimSpace(ext.MgmtIPOverride) != "" {
+					hasOverride = true
+				}
+			}
+			if !hasOverride {
+				response.Fail(c, http.StatusNotFound, response.CodeBastionDeviceOrIPNotFound, "target device not found")
+				return
+			}
+		}
+	}
+
 	var claims *auth.CustomClaims
 	if raw, ok := c.Get("currentUser"); ok {
 		if parsed, ok := raw.(*auth.CustomClaims); ok && parsed != nil {

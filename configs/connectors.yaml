@@ -20,7 +20,8 @@ connectors:
       username: "zhangsan"
       password: "tgb.258"
       des_secret_key: "9mng65v8jf4lxn93nabf981m"
-      device_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+      # 未配置 device_id 时按实例启动自动生成唯一 UUID，避免多实例共用同一 device_id 互相顶掉 Token
+      # device_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
       # api_paths 允许覆盖 Controller API 的请求路径，未配置的路径使用 Go 代码中的默认值
       api_paths:
         # ── 拓扑采集（映射 entity_types → API）──

@@ -82,6 +82,9 @@ func (h *DeviceConfigHandler) GetConfigHistory(c *gin.Context) {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
+	if list == nil {
+		list = []repository.DeviceConfigHistory{}
+	}
 
 	response.OK(c, gin.H{
 		"device_uri": uri,

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -21,6 +22,7 @@ import (
 type HTTPClient struct {
 	client  *http.Client
 	baseURL string
+	authMu  sync.RWMutex
 	auth    AuthConfig
 	limiter *rate.Limiter
 }
@@ -88,23 +90,27 @@ const (
 // applyAuth 注入认证 Header。
 // 双模式：直接值（token/password）优先，env 引用（token_env/password_env）兜底。
 func (c *HTTPClient) applyAuth(req *http.Request) {
-	switch c.auth.Type {
+	c.authMu.RLock()
+	auth := c.auth
+	c.authMu.RUnlock()
+
+	switch auth.Type {
 	case "token":
-		token := c.auth.Token // 直接值优先
-		if token == "" && c.auth.TokenEnv != "" {
-			token = os.Getenv(c.auth.TokenEnv)
+		token := auth.Token // 直接值优先
+		if token == "" && auth.TokenEnv != "" {
+			token = os.Getenv(auth.TokenEnv)
 		}
 		req.Header.Set("Authorization", "Token "+token)
 	case "basic":
-		password := c.auth.Password // 直接值优先
-		if password == "" && c.auth.PasswordEnv != "" {
-			password = os.Getenv(c.auth.PasswordEnv)
+		password := auth.Password // 直接值优先
+		if password == "" && auth.PasswordEnv != "" {
+			password = os.Getenv(auth.PasswordEnv)
 		}
-		req.SetBasicAuth(c.auth.Username, password)
+		req.SetBasicAuth(auth.Username, password)
 	case "bearer":
-		token := c.auth.Token // 直接值优先
-		if token == "" && c.auth.TokenEnv != "" {
-			token = os.Getenv(c.auth.TokenEnv)
+		token := auth.Token // 直接值优先
+		if token == "" && auth.TokenEnv != "" {
+			token = os.Getenv(auth.TokenEnv)
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -254,9 +260,13 @@ func (c *HTTPClient) Delete(ctx context.Context, path string) (*http.Response, e
 	return c.Do(ctx, req)
 }
 
-// SetAuthToken 动态更新认证 Token。
-// 用于 Bearer Token 自动刷新场景，线程安全由调用方保证。
+// SetAuthToken 线程安全地动态更新认证 Token（用于 Bearer Token 自动刷新场景）。
 func (c *HTTPClient) SetAuthToken(token string) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	if c.auth.Type == "" && token != "" {
+		c.auth.Type = "bearer"
+	}
 	c.auth.Token = token
 }
 

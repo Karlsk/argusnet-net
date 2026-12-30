@@ -18,11 +18,7 @@ import (
 // FetchDevices 获取设备全量列表。
 // API: GET /api/no/config/terra-pe:peInfos/peInfos
 func (c *ControllerClient) FetchDevices(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch devices: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.Devices)
+	resp, err := c.doGet(ctx, c.apiPaths.Devices)
 	if err != nil {
 		return nil, fmt.Errorf("fetch devices: %w", err)
 	}
@@ -45,11 +41,7 @@ func (c *ControllerClient) FetchDeviceCredentialsRaw(ctx context.Context) ([]map
 	if strings.TrimSpace(c.apiPaths.DeviceCredentials) == "" {
 		return c.FetchDevices(ctx)
 	}
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch device credentials: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.DeviceCredentials)
+	resp, err := c.doGet(ctx, c.apiPaths.DeviceCredentials)
 	if err != nil {
 		return nil, fmt.Errorf("fetch device credentials: %w", err)
 	}
@@ -106,12 +98,8 @@ func decodeRawRecordList(body []byte) ([]map[string]any, error) {
 // FetchDevicesPaged 分页获取设备列表。
 // API: GET /api/no/config/terra-pe:peInfos/page?pageNumber=N&pageSize=N
 func (c *ControllerClient) FetchDevicesPaged(ctx context.Context, page, size int) (*PagedResult, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch devices paged: %w", err)
-	}
-
 	path := fmt.Sprintf(strings.TrimSuffix(c.apiPaths.Devices, "/peInfos")+"/page?pageNumber=%d&pageSize=%d", page, size)
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch devices paged: %w", err)
 	}
@@ -131,12 +119,8 @@ func (c *ControllerClient) FetchDevicesPaged(ctx context.Context, page, size int
 // FetchPOPList 获取 POP 点列表。
 // API: GET /api/no/config/terra-pe:peInfos/popInfos
 func (c *ControllerClient) FetchPOPList(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch pop list: %w", err)
-	}
-
 	path := strings.TrimSuffix(c.apiPaths.Devices, "/peInfos") + "/popInfos"
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch pop list: %w", err)
 	}
@@ -156,12 +140,8 @@ func (c *ControllerClient) FetchPOPList(ctx context.Context) ([]map[string]any, 
 // FetchVendors 获取所有厂商及型号。
 // API: GET /api/no/config/terra-pe:peInfos/getAllVendorProdModel
 func (c *ControllerClient) FetchVendors(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch vendors: %w", err)
-	}
-
 	path := strings.TrimSuffix(c.apiPaths.Devices, "/peInfos") + "/getAllVendorProdModel"
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch vendors: %w", err)
 	}
@@ -181,11 +161,7 @@ func (c *ControllerClient) FetchVendors(ctx context.Context) ([]map[string]any, 
 // FetchLinks 获取链路全量列表。
 // API: GET /api/sr/config/network-topology:network-topology/topology/linksInfo
 func (c *ControllerClient) FetchLinks(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch links: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.Links)
+	resp, err := c.doGet(ctx, c.apiPaths.Links)
 	if err != nil {
 		return nil, fmt.Errorf("fetch links: %w", err)
 	}
@@ -205,11 +181,7 @@ func (c *ControllerClient) FetchLinks(ctx context.Context) ([]map[string]any, er
 // FetchAlarms 获取告警列表。
 // API: GET /monitor/alert/list?namespace=business&interval=1h
 func (c *ControllerClient) FetchAlarms(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch alarms: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.Alarms+"?namespace=business&interval=1h")
+	resp, err := c.doGet(ctx, c.apiPaths.Alarms+"?namespace=business&interval=1h")
 	if err != nil {
 		return nil, fmt.Errorf("fetch alarms: %w", err)
 	}
@@ -251,11 +223,7 @@ func (c *ControllerClient) FetchL2VPNs(ctx context.Context) ([]map[string]any, e
 // FetchTunnels 获取 SR-TE 隧道全量列表。
 // API: GET /api/sr/config/terra-te-svc:te-policy-instance/all
 func (c *ControllerClient) FetchTunnels(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch tunnels: %w", err)
-	}
-
-	resp, err := c.http.Get(ctx, c.apiPaths.Tunnels)
+	resp, err := c.doGet(ctx, c.apiPaths.Tunnels)
 	if err != nil {
 		return nil, fmt.Errorf("fetch tunnels: %w", err)
 	}
@@ -283,9 +251,13 @@ func (c *ControllerClient) paginateVPN(ctx context.Context, baseURL string, page
 
 	for {
 		path := fmt.Sprintf("%s?pageNo=%d&pageSize=%d", baseURL, pageNum-1, pageSize)
-		resp, err := c.http.Get(ctx, path)
+		resp, err := c.doGet(ctx, path)
 		if err != nil {
 			return nil, fmt.Errorf("paginate vpn page %d: %w", pageNum, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, fmt.Errorf("paginate vpn page %d: status %d", pageNum, resp.StatusCode)
 		}
 
 		var pageResp vpnPageResponse

@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -17,6 +18,9 @@ import (
 	"gitlab.com/pml/network-digital-twin/internal/snapshot"
 	"gitlab.com/pml/network-digital-twin/pkg/utils"
 )
+
+// ErrInvalidEntityLabel 表示传入的实体标签包含非法字符。
+var ErrInvalidEntityLabel = errors.New("invalid entity label")
 
 // TopologyResult 拓扑查询结果。
 type TopologyResult struct {
@@ -152,7 +156,7 @@ func (s *AnalysisService) QueryTopologyPaged(ctx context.Context, snapshotName s
 		label = "Device"
 	}
 	if !isValidLabel(label) {
-		return nil, fmt.Errorf("invalid entity label %q: must contain only alphanumeric characters and underscores", label)
+		return nil, fmt.Errorf("%w %q: must contain only alphanumeric characters and underscores", ErrInvalidEntityLabel, label)
 	}
 	limit = clampTopologyLimit(limit)
 	if offset < 0 {

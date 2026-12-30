@@ -157,7 +157,7 @@ func (h *MCPHandler) GetMCPTools(c *gin.Context) {
 		{
 			Name:        "sync_data",
 			DisplayName: "全量数据同步",
-			Description: "触发从所有已启用的外部 Connector 采集数据并全量归一化写入 Neo4j 数据库",
+			Description: "触发从所有已启用的外部 Connector 采集数据并全量归一化写入图数据库（仅支持 action=full）",
 			Category:    "数据同步",
 			Type:        "write",
 			RiskLevel:   "medium",

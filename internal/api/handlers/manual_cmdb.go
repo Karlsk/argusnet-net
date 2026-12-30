@@ -43,7 +43,7 @@ func cmdbError(c *gin.Context, err error) {
 	case errors.Is(err, fs.ErrExist):
 		response.Fail(c, 409, response.CodeManualCMDBConflict, "设备序列号已存在，请确认是否覆盖手工记录")
 	default:
-		slog.Error("cmdb operation failed", "route", c.FullPath())
+		slog.Error("cmdb operation failed", "route", c.FullPath(), "error", err)
 		response.Fail(c, 500, response.CodeInternalError, "设备操作失败，请刷新后重试")
 	}
 }

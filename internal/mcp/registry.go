@@ -73,7 +73,7 @@ func newServer(h *toolHandlers) *mcpsdk.Server {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "sync_data",
-		Description: "触发数据同步（默认全量同步）",
+		Description: "触发全量数据同步（仅支持 action=full；增量同步请通过 Webhook/Kafka 推送）",
 	}, h.handleSyncData)
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{

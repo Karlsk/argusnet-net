@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -79,6 +80,14 @@ func (h *SyncHandler) FullSync(c *gin.Context) {
 		if externalFailure(c, err) {
 			return
 		}
+		if errors.Is(err, service.ErrSyncBaselineChanged) {
+			response.Fail(c, http.StatusConflict, response.CodeSyncConflict, "同步期间拓扑已被并发更新，请重试全量同步")
+			return
+		}
+		if errors.Is(err, service.ErrSyncNoUpstreamData) {
+			response.Fail(c, http.StatusConflict, response.CodeSyncConflict, "无可用上游采集数据，已保留当前拓扑以防数据丢失")
+			return
+		}
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
 	}
@@ -114,10 +123,27 @@ type WebhookRequest struct {
 // @Router /api/v1/sync/webhook [post]
 //
 // POST /api/v1/sync/webhook
+const (
+	maxWebhookBodyBytes  = 2 << 20 // 单次 Webhook 请求体上限 2MB
+	maxWebhookBatchItems = 2000    // 单次 Webhook 批量条目上限
+)
+
 func (h *SyncHandler) Webhook(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxWebhookBodyBytes)
+
 	var req WebhookRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			response.Fail(c, http.StatusRequestEntityTooLarge, response.CodeSyncPayloadTooLarge, "webhook payload exceeds maximum allowed size")
+			return
+		}
 		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid request body")
+		return
+	}
+
+	if len(req.Data) > maxWebhookBatchItems || len(req.URIs) > maxWebhookBatchItems || len(req.Relations) > maxWebhookBatchItems {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "webhook batch size exceeds maximum limit of 2000 items")
 		return
 	}
 
@@ -190,6 +216,14 @@ func (h *SyncHandler) GetSyncLogs(c *gin.Context) {
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 		return
+	}
+	if logs == nil {
+		logs = []repository.SyncLogRecord{}
+	}
+	for i := range logs {
+		if len(logs[i].Warnings) == 0 {
+			logs[i].Warnings = json.RawMessage("[]")
+		}
 	}
 
 	response.OK(c, gin.H{"logs": logs, "count": len(logs)})

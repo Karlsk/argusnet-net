@@ -245,7 +245,7 @@ func CircuitBreaker(args ...any) gin.HandlerFunc {
 		}
 
 		status := c.Writer.Status()
-		if status >= 500 && status < 600 {
+		if status >= 500 && status < 600 && status != http.StatusNotImplemented {
 			recordFailure()
 		} else if status >= 200 && status < 400 {
 			recordSuccess()

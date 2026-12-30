@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 )
@@ -25,12 +24,8 @@ import (
 func (c *ControllerClient) FetchSRTEPathDetail(
 	ctx context.Context, instanceID string,
 ) (map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch srte path detail: %w", err)
-	}
-
 	path := fmt.Sprintf(c.apiPaths.SRTEPathDetail+"/%s", url.PathEscape(instanceID))
-	resp, err := c.http.Get(ctx, path)
+	resp, err := c.doGet(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("fetch srte path detail for %s: %w", instanceID, err)
 	}
@@ -87,10 +82,6 @@ func (c *ControllerClient) CreateSRTEPolicy(
 // 请求体为空 JSON {}，响应为 Spring Boot Page 格式: {content, total_pages, total_elements, ...}
 // 返回展平后的所有 tunnel policy 实例。
 func (c *ControllerClient) FetchTunnelsPaged(ctx context.Context) ([]map[string]any, error) {
-	if err := c.ensureToken(ctx); err != nil {
-		return nil, fmt.Errorf("fetch tunnels paged: %w", err)
-	}
-
 	var allItems []map[string]any
 	pageNum := 1
 	pageSize := 50
@@ -98,9 +89,13 @@ func (c *ControllerClient) FetchTunnelsPaged(ctx context.Context) ([]map[string]
 	for {
 		// pageNumber 为 1-based
 		path := fmt.Sprintf("%s?pageNumber=%d&pageSize=%d", c.apiPaths.SegmentLists, pageNum, pageSize)
-		resp, err := c.http.PostJSON(ctx, path, strings.NewReader("{}"))
+		resp, err := c.doPostJSON(ctx, path, []byte("{}"))
 		if err != nil {
 			return nil, fmt.Errorf("fetch tunnels paged page %d: %w", pageNum, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, fmt.Errorf("fetch tunnels paged page %d: status %d", pageNum, resp.StatusCode)
 		}
 
 		// Spring Boot Page 响应: content / total_pages / total_elements 与 PagedResult 兼容

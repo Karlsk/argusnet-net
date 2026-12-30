@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -21,7 +22,7 @@ type SyncLogRecord struct {
 	NodesCreated     int
 	RelationsCreated int
 	OrphanEdges      int
-	Warnings         []byte // JSON
+	Warnings         json.RawMessage // JSON
 	ErrorMessage     string
 	StartedAt        time.Time
 	CompletedAt      time.Time

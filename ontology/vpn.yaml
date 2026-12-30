@@ -21,7 +21,7 @@ spec:
       enum: [mpls-vpn, vxlan-evpn, vpls, vpws]
     tunnel_type:
       type: string
-      enum: [sr-mpls, srv6, mpls]
+      enum: [sr-mpls, srv6, srv6-l3vpn, mpls]
     topology:
       type: string
       enum: [any-to-any, hub-spoke]

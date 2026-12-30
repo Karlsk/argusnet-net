@@ -4,11 +4,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"gitlab.com/pml/network-digital-twin/internal/connector"
 )
+
+// ErrUnknownQueryType 表示传入的设备/监控 query_type 不受支持。
+var ErrUnknownQueryType = errors.New("unknown query type")
 
 // DeviceService 设备按需操作编排层。
 // 通过 ConnectorRegistry 获取 Connector，类型断言检查能力接口，
@@ -104,7 +108,7 @@ func (s *DeviceService) QueryMonitor(ctx context.Context, req MonitorRequest) (a
 		return logs, nil
 
 	default:
-		return nil, fmt.Errorf("unknown monitor query_type %q, expected device/port/vpn/tunnel/alerts/logs", req.QueryType)
+		return nil, fmt.Errorf("unknown monitor query_type %q, expected device/port/vpn/tunnel/alerts/logs: %w", req.QueryType, ErrUnknownQueryType)
 	}
 }
 
@@ -145,6 +149,6 @@ func (s *DeviceService) QueryDeviceInfo(ctx context.Context, req DeviceInfoReque
 	case "topology":
 		return op.QueryTopologyLive(ctx)
 	default:
-		return nil, fmt.Errorf("unknown device query_type %q", req.QueryType)
+		return nil, fmt.Errorf("unknown device query_type %q: %w", req.QueryType, ErrUnknownQueryType)
 	}
 }

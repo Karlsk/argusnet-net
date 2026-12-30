@@ -283,14 +283,30 @@ export default function Settings() {
     }
   };
 
-  const handleToggleConnector = async (record: ConnectorItem, checked: boolean) => {
-    try {
-      await toggleConnectorStatus(record.name, checked);
-      message.success(`连接器 "${record.name}" 已${checked ? '启用' : '禁用'}`);
-      loadConnectors();
-    } catch (err: unknown) {
-      message.error(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+  const handleToggleConnector = (record: ConnectorItem, checked: boolean) => {
+    const doToggle = async () => {
+      try {
+        await toggleConnectorStatus(record.name, checked);
+        message.success(`连接器 "${record.name}" 已${checked ? '启用' : '禁用'}`);
+        loadConnectors();
+      } catch (err: unknown) {
+        message.error(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+      }
+    };
+
+    if (!checked) {
+      Modal.confirm({
+        title: `确认禁用连接器 "${record.name}"？`,
+        content: '禁用将立即生效并持久化，该数据源将不再参与后续拓扑采集与同步。',
+        okText: '确认禁用',
+        okType: 'danger',
+        cancelText: '取消',
+        onOk: doToggle,
+      });
+      return;
     }
+
+    void doToggle();
   };
 
   // ---------------------------------------------------------------------------

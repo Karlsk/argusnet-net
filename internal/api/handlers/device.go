@@ -150,11 +150,14 @@ func parseMetrics(s string) []string {
 // respondDeviceError 根据错误类型返回对应的 HTTP 状态码和错误码。
 func respondDeviceError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrUnknownQueryType):
+		response.Fail(c, http.StatusBadRequest, response.CodeDeviceBadRequest, err.Error())
 	case errors.Is(err, connector.ErrConnectorNotFound):
 		response.Fail(c, http.StatusNotFound, response.CodeDeviceNotFound, err.Error())
 	case strings.Contains(err.Error(), "does not support"):
 		response.Fail(c, http.StatusNotImplemented, response.CodeDeviceUnsupported, err.Error())
 	default:
+		c.Set("skip_global_cb", true)
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 	}
 }
@@ -162,11 +165,14 @@ func respondDeviceError(c *gin.Context, err error) {
 // respondMonitorError 根据错误类型返回对应的 HTTP 状态码和错误码（Monitor 模块）。
 func respondMonitorError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrUnknownQueryType):
+		response.Fail(c, http.StatusBadRequest, response.CodeMonitorBadRequest, err.Error())
 	case errors.Is(err, connector.ErrConnectorNotFound):
 		response.Fail(c, http.StatusNotFound, response.CodeMonitorNotFound, err.Error())
 	case strings.Contains(err.Error(), "does not support"):
 		response.Fail(c, http.StatusNotImplemented, response.CodeMonitorUnsupported, err.Error())
 	default:
+		c.Set("skip_global_cb", true)
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, err.Error())
 	}
 }

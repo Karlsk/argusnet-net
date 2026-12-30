@@ -61,7 +61,7 @@ export const Providers: React.FC = () => {
     setLoading(true);
     try {
       const data = await fetchProviders();
-      setProviders(data);
+      setProviders(Array.isArray(data) ? data : []);
     } catch (err: any) {
       message.error(`加载数据源失败: ${err.message || '网络异常'}`);
     } finally {

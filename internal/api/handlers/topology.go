@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"gitlab.com/pml/network-digital-twin/internal/api/response"
+	"gitlab.com/pml/network-digital-twin/internal/connector"
 	"gitlab.com/pml/network-digital-twin/internal/engine"
 	"gitlab.com/pml/network-digital-twin/internal/repository"
 	"gitlab.com/pml/network-digital-twin/internal/service"
@@ -91,6 +93,10 @@ func (h *TopologyHandler) QueryTopology(c *gin.Context) {
 		result, err = h.analysisSvc.QueryTopology(c.Request.Context(), label, limit)
 	}
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidEntityLabel) {
+			response.Fail(c, http.StatusBadRequest, response.CodeTopologyBadRequest, err.Error())
+			return
+		}
 		response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
 		return
 	}
@@ -211,7 +217,15 @@ func (h *TopologyHandler) QueryTopologyLive(c *gin.Context) {
 		QueryType:     "topology",
 	})
 	if err != nil {
-		response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
+		switch {
+		case errors.Is(err, connector.ErrConnectorNotFound):
+			response.Fail(c, http.StatusNotFound, response.CodeDeviceNotFound, err.Error())
+		case strings.Contains(err.Error(), "does not support"):
+			response.Fail(c, http.StatusNotImplemented, response.CodeDeviceUnsupported, err.Error())
+		default:
+			c.Set("skip_global_cb", true)
+			response.Fail(c, http.StatusInternalServerError, response.CodeTopologyQueryFailed, err.Error())
+		}
 		return
 	}
 
